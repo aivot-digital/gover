@@ -15,6 +15,8 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
     private String fileName;
     private String group;
     private String uploadedByUserId;
+    /** Lists the retained earlier versions of attachments instead of the current attachments. */
+    private Boolean replaced;
 
     public static ProcessInstanceAttachmentFilter create() {
         return new ProcessInstanceAttachmentFilter();
@@ -30,11 +32,12 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
                 .withEquals("processInstanceTaskId", processInstanceTaskId)
                 .withContains("fileName", fileName)
                 .withEquals("group", group)
-                .withEquals("uploadedByUserId", uploadedByUserId)
-                // Attachments removed from an upload field are deleted when their task ends.
-                .withNull("removedAt");
+                .withEquals("uploadedByUserId", uploadedByUserId);
 
-        return builder.build();
+        // Attachments removed from an upload field are deleted when their task ends, unless they are retained.
+        return Boolean.TRUE.equals(replaced)
+                ? builder.withNotNull("removedAt").withEquals("retained", true).build()
+                : builder.withNull("removedAt").build();
     }
 
     public Long getProcessInstanceId() {
@@ -88,6 +91,15 @@ public class ProcessInstanceAttachmentFilter implements Filter<ProcessInstanceAt
 
     public ProcessInstanceAttachmentFilter setUploadedByUserId(String uploadedByUserId) {
         this.uploadedByUserId = uploadedByUserId;
+        return this;
+    }
+
+    public Boolean getReplaced() {
+        return replaced;
+    }
+
+    public ProcessInstanceAttachmentFilter setReplaced(Boolean replaced) {
+        this.replaced = replaced;
         return this;
     }
 }

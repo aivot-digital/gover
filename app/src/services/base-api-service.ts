@@ -73,6 +73,17 @@ export class BaseApiService {
         return await response.blob();
     }
 
+    public async postBlob<T>(path: string, body: T, options?: RequestOptions): Promise<Blob> {
+        const response = await this.fetch('POST', path, JSON.stringify(body), {
+            ...options,
+            headers: {
+                ...options?.headers,
+                'Accept': 'application/octet-stream',
+            },
+        });
+        return await response.blob();
+    }
+
     public async post<T, R>(path: string, body: T, options?: RequestOptions): Promise<R> {
         const response = await this.fetch('POST', path, JSON.stringify(body), options);
         return await response.json() as R;

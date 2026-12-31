@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -23,6 +24,9 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
     @Nullable
     private final Map<String, List<String>> queryParameters;
 
+    @Nonnull
+    private final ProcessExecutionData currentProcessExecutionData;
+
     @Nullable
     private final IdentityData newIdentity;
 
@@ -33,8 +37,10 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
                                                  @Nullable ProcessTestClaimEntity testClaim,
                                                  @Nullable String identityId,
                                                  @Nonnull NodeConfig configurationOfExecutingNode,
-                                                 @Nullable Map<String, List<String>> queryParameters) {
-        this(logger, thisNode, thisProcessInstance, thisTask, testClaim, identityId, configurationOfExecutingNode, queryParameters, null);
+                                                 @Nullable Map<String, List<String>> queryParameters,
+                                                 @Nonnull ProcessExecutionData currentProcessExecutionData) {
+        this(logger, thisNode, thisProcessInstance, thisTask, testClaim, identityId, configurationOfExecutingNode,
+                queryParameters, currentProcessExecutionData, null);
     }
 
     public ProcessNodeExecutionContextUICustomer(@Nonnull ProcessNodeExecutionLogger logger,
@@ -45,11 +51,13 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
                                                  @Nullable String identityId,
                                                  @Nonnull NodeConfig configurationOfExecutingNode,
                                                  @Nullable Map<String, List<String>> queryParameters,
+                                                 @Nonnull ProcessExecutionData currentProcessExecutionData,
                                                  @Nullable IdentityData newIdentity) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
         this.identityId = identityId;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.queryParameters = queryParameters;
+        this.currentProcessExecutionData = currentProcessExecutionData;
         this.newIdentity = newIdentity;
     }
 
@@ -75,5 +83,11 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
     @Nullable
     public IdentityData getNewIdentity() {
         return newIdentity;
+    }
+
+    /** Contains internal data, so the task view must not show it. Its elements are derived with it. */
+    @Nonnull
+    public ProcessExecutionData getCurrentProcessExecutionData() {
+        return currentProcessExecutionData;
     }
 }

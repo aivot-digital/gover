@@ -74,7 +74,7 @@ Result rules:
 - **Exceptions for a node that returns `true` from `runsOutsideTransaction()`:** The platform rejects a result with `processData`, because the data can be outdated by then, except for the first task of an instance. It also rejects a result with a communication request, because storing the result can be repeated and would send the message again, except for the message of a payment request (`ProcessNodeExecutionResultPaymentRequested`).
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
 - **Always name the port.** `new ProcessNodeExecutionResultTaskCompleted()` without `setViaPort(...)` completes via the port `default`.
-- On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match.
+- On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match. `TaskUpdated` applies the mappings as well. If the outputs are only final on completion, override `mapsOutputsOfUpdates()` with `false`.
 - The controllers only call `onEvent…` for events the current view offers. Still handle unknown events with `default -> throw unavailableStaffTaskEvent(event, update)` (staff) or a typed exception (customer).
 
 ## 4. Files and skeleton

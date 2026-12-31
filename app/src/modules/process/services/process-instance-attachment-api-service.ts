@@ -6,6 +6,8 @@ interface ProcessInstanceAttachmentFilter {
     processInstanceTaskId: number;
     fileName: string;
     uploadedByUserId: string;
+    /** Lists the retained earlier versions instead of the current attachments. */
+    replaced: boolean;
 }
 
 export class ProcessInstanceAttachmentApiService extends BaseReadApiService<

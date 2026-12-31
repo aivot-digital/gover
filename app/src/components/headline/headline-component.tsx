@@ -1,21 +1,32 @@
-import {Typography, useTheme} from '@mui/material';
+import {Typography} from '@mui/material';
 import Balancer from 'react-wrap-balancer';
 
-export function HeadlineComponent({
-                                      content,
-                                      small,
-                                      uppercase,
-                                  }: {content: string, small: boolean, uppercase?: boolean}) {
-    const theme = useTheme();
+interface HeadlineProps {
+    content: string;
+    small: boolean;
+    uppercase?: boolean;
+    presentation?: {
+        component: 'h2' | 'h3' | 'h4' | 'h5';
+        fontSize: string;
+        fontWeight: number;
+        mt: number;
+    };
+}
+
+export function HeadlineComponent({content, small, uppercase, presentation}: HeadlineProps) {
+    const {component, ...style} = presentation ?? {
+        component: 'h3',
+        fontSize: small ? '1.125rem' : '1.25rem',
+        margin: small ? '0.5rem 0' : '1.25rem 0 0.5rem',
+    };
     return (
         <Typography
             variant={small ? 'h5' : 'h4'}
-            component={'h3'} // we set h3 explicitly to avoid a user creating a wrong headline hierarchy (A11y)
+            component={component}
             className={"headline-component-content"}
             sx={{
-                fontSize: small ? "1.125rem" : "1.25rem",
+                ...style,
                 textTransform: uppercase ? "uppercase" : "none",
-                margin: small ? '0.5rem 0 0.5rem 0' : '1.25rem 0 0.5rem 0',
                 maxWidth: '660px',
             }}
         >

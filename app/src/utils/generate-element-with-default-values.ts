@@ -53,6 +53,7 @@ import {SummaryLayoutElement} from '../models/elements/form/layout/summary-layou
 import {ProcessDataKeyInputFieldElement} from '../models/elements/form/input/process-data-key-input-field-element';
 import {IdentityConfigElement} from '../models/elements/form/input/identity-config-element';
 import {ProcessAttachmentDisplayElement} from '../models/elements/form/content/process-attachment-display-element';
+import type {ReviewFrameLayout} from '../models/elements/form/layout/review-frame-layout';
 import type {ProcessExecutionSummaryElement} from '../models/elements/form/content/process-execution-summary-element';
 import {ProcessInstanceAttachmentSetSelectElement} from '../models/elements/form/input/process-instance-attachment-set-select-element';
 import {ProcessIdentityIdInputElement} from '../models/elements/form/input/process-identity-id-input-element';
@@ -70,6 +71,7 @@ import {OptionsSourceType} from '../models/elements/form/input/options-source-ty
 import {SelectFieldPresentation} from '../models/elements/form/input/select-field-presentation';
 import {PaymentConfigElement} from '../models/elements/form/input/payment-config-element';
 import {LinkButtonElement} from '../models/elements/form/content/link-button-element';
+import {UiStructureReferenceElement} from '../models/elements/form/content/ui-structure-reference-element';
 
 function makeBase<T extends ElementType>(t: T, id: string): BaseElement<T> {
     return {
@@ -165,6 +167,8 @@ const elementConstructors: {
     [ElementType.ProcessAttachmentDisplay]: (id: string) => ProcessAttachmentDisplayElement;
     [ElementType.LinkButton]: (id: string) => LinkButtonElement;
     [ElementType.ProcessExecutionSummary]: (id: string) => ProcessExecutionSummaryElement;
+    [ElementType.UiStructureReference]: (id: string) => UiStructureReferenceElement;
+    [ElementType.ReviewFrame]: (id: string) => ReviewFrameLayout;
 } = {
     [ElementType.FormLayout]: (id) => ({
         ...makeBase(ElementType.FormLayout, id),
@@ -585,6 +589,23 @@ const elementConstructors: {
         ...makeFormBase(ElementType.ProcessExecutionSummary, id),
         title: '',
         markdown: '',
+    }),
+    [ElementType.UiStructureReference]: (id) => ({
+        ...makeFormBase(ElementType.UiStructureReference, id),
+        sourceNodeDataKey: undefined,
+        sourceFieldId: undefined,
+        sourceElementId: undefined,
+    }),
+    [ElementType.ReviewFrame]: (id) => ({
+        ...makeInputBase(ElementType.ReviewFrame, id),
+        label: 'Prüfrahmen',
+        options: [],
+        pending: undefined,
+        showStatusLabel: undefined,
+        instruction: undefined,
+        details: undefined,
+        detailsTitle: undefined,
+        children: [],
     }),
 };
 

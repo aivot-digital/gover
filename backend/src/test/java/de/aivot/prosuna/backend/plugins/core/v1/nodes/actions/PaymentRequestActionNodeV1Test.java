@@ -1078,7 +1078,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig, "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
         var heading = layout.findChild("payment-confirmation-heading", HeadlineContentElement.class).orElseThrow();
@@ -1120,7 +1121,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
         assertEquals(replaced, layout.findChild("replaced-payment", AlertContentElement.class).isPresent());
@@ -1145,7 +1147,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         ));
 
         assertEquals(node.getKey() + "-customer-task-view", view.layout().getId());
@@ -1163,7 +1166,8 @@ class PaymentRequestActionNodeV1Test {
                 null,
                 null,
                 nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
-                null
+                null,
+                new ProcessExecutionData()
         ));
 
         var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();

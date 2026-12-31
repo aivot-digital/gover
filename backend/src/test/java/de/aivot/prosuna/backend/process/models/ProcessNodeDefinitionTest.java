@@ -634,7 +634,8 @@ class ProcessNodeDefinitionTest {
                 null,
                 null,
                 new AuthoredElementValues(),
-                null
+                null,
+                new ProcessExecutionData()
         );
     }
 

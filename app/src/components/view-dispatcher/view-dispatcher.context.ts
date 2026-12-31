@@ -15,6 +15,7 @@ export type TaskViewMode = 'staff' | 'customer';
 /** The values of a replicating container row around the rendered elements. */
 export interface ViewDispatcherRowScope {
     containerId: string;
+    rowKey: string | number;
     rowIndex?: number;
     authoredElementValues: AuthoredElementValues;
     derivedData: DerivedRuntimeElementData;

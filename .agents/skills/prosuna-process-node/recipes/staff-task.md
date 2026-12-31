@@ -42,11 +42,11 @@ The node assigns a task to a staff member and waits until that person completes 
 4. **`getStaffTaskView`:**
    - Build a `GroupLayoutElement` with stable, constant element IDs.
    - Clone the authored UI definition (`cloneDataDefinition`) instead of reusing the configuration object.
-   - Prefill values from process data, as in `ManualActionNodeV1#getStaffTaskView`.
-   - Return `ProcessNodeStaffView.of(context, layout, List.of(new TaskViewEvent("<button label>", EVENT_KEY)), initialData)`. Saved inputs are merged in by the platform.
+   - Prefill values from process data with `AuthoredInputValueService#toPrefilledValues` and return `ProcessNodeStaffView.ofPrefilled(...)`, as in `ManualActionNodeV1#getStaffTaskView`. List rows then have the same IDs each time and keep the data that the form does not show.
+   - Without process data, return `ProcessNodeStaffView.of(context, layout, List.of(new TaskViewEvent("<button label>", EVENT_KEY)), initialData)`. Saved inputs are merged in by the platform.
 5. **`onEventFromStaffTaskView`:**
    - Re-read the configuration. Throw `ResponseException.internalServerError` if it cannot be read.
-   - Derive the inputs with `ElementDerivationService`, then build the payload and updated process data with `ElementDataTransformService` (`buildPayload`, `buildUpdatedProcessData`).
+   - Derive the inputs with `ElementDerivationService`, then build the payload and updated process data with `ElementDataTransformService` (`buildPayload`, `buildUpdatedProcessData`). Pass the prefilled values to the derivation (`ElementDerivationOptions#setPrefilledValues`) and to `buildUpdatedProcessData`.
    - Write `nodeData`, including who acted (`context.getCallingUser().getId()`) and when.
    - Return `TaskCompleted` via the port that belongs to the event. Use `switch (event) { case … ; default -> throw unavailableStaffTaskEvent(event, update); }`.
    - If the event has to wait for an external service, return `ProcessNodeExecutionResultExternalCall` with the inputs to keep in its runtime data instead, as in `PaymentRequestActionNodeV1`; the platform runs the call after the commit, see „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md).

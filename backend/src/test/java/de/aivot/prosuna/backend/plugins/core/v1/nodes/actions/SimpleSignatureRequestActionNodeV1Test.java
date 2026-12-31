@@ -438,7 +438,7 @@ class SimpleSignatureRequestActionNodeV1Test {
     }
 
     private ProcessNodeExecutionContextUICustomer<SimpleSignatureRequestActionNodeV1Config> customerContext() {
-        return new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null, configuration, null);
+        return new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null, configuration, null, new ProcessExecutionData());
     }
 
     private Object sign(String name) throws Exception {
@@ -450,7 +450,7 @@ class SimpleSignatureRequestActionNodeV1Test {
         var identity = new IdentityData(null, key, IdentityType.Email, null, null, null, key + "@example.test", Map.of(), null, Map.of())
                 .withTitle("Titel " + key);
         var result = sign(name, new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null,
-                configuration, null, identity));
+                configuration, null, new ProcessExecutionData(), identity));
         instance.getIdentities().put(key, identity);
         return result;
     }

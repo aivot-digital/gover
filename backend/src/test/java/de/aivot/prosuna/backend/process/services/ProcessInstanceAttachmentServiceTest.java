@@ -242,6 +242,42 @@ class ProcessInstanceAttachmentServiceTest {
         verify(storageService, never()).requireWithinMaxFileSize(any(), anyLong());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            TransactionSynchronization.STATUS_COMMITTED + ", 0",
+            TransactionSynchronization.STATUS_ROLLED_BACK + ", 1",
+    })
+    void deleteFileAfterRollback_DeletesTheStoredFileOnlyIfTheTransactionRollsBack(int status, int deletions) throws Exception {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            var attachment = attachment();
+            service.deleteFileAfterRollback(attachment);
+            service.create(attachment);
+            TransactionSynchronizationManager.getSynchronizations().forEach(synchronization -> synchronization.afterCompletion(status));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(storageService, times(deletions)).deleteDocument(5, "/proc-7/42/attachments/file.pdf");
+    }
+
+    @Test
+    void deleteFileAfterRollback_IgnoresAnAttachmentThatWasNeverStored() {
+        when(systemConfigRepository.findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY)).thenReturn(Optional.empty());
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            var attachment = attachment();
+            service.deleteFileAfterRollback(attachment);
+            assertThrows(ResponseException.class, () -> service.create(attachment));
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(synchronization -> synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verifyNoInteractions(storageService);
+    }
+
     @Test
     void create_DoesNotLogSuccessWhenAttachmentPersistenceFails() {
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
@@ -366,6 +402,66 @@ class ProcessInstanceAttachmentServiceTest {
         verify(attachmentRepository, never()).save(unchanged);
         verify(attachmentRepository, never()).save(alreadyFlagged);
         assertEquals(removedAt, alreadyFlagged.getRemovedAt());
+    }
+
+    @Test
+    void replace_HidesAttachmentsOfAnyTaskOfTheInstanceButRetainsThem() {
+        var removedAt = Instant.parse("2026-10-28T08:00:00Z");
+        var submitted = uploadedAttachment(1, 1).setProcessInstanceTaskId(null);
+        var alreadyRemoved = uploadedAttachment(2, 2).setRemovedAt(removedAt);
+        var due = uploadedAttachment(3, 3).setRemovedAt(removedAt).setDeletionDueAt(removedAt);
+        var otherInstance = uploadedAttachment(4, 4).setProcessInstanceId(43L);
+        var keys = List.of(submitted.getKey(), alreadyRemoved.getKey(), due.getKey(), otherInstance.getKey());
+        when(attachmentRepository.findAllById(keys)).thenReturn(List.of(submitted, alreadyRemoved, due, otherInstance));
+
+        service.replace(42L, keys);
+
+        assertNotNull(submitted.getRemovedAt());
+        assertTrue(submitted.getRetained());
+        assertEquals(removedAt, alreadyRemoved.getRemovedAt());
+        assertTrue(alreadyRemoved.getRetained());
+        assertFalse(due.getRetained());
+        assertNull(otherInstance.getRemovedAt());
+        verify(attachmentRepository, times(2)).save(any());
+    }
+
+    @Test
+    void settleUploadsOfTask_RemovesAndMovesOnlyUploadsOfTheTask() {
+        var removed = uploadedAttachment(1, 1).setProcessInstanceId(42L);
+        var moved = uploadedAttachment(2, 1).setProcessInstanceId(42L).setAttachmentSetId(3);
+        var foreign = uploadedAttachment(3, 1).setProcessInstanceId(42L).setProcessInstanceTaskId(77L).setAttachmentSetId(4);
+        when(attachmentRepository.findAllById(any())).thenAnswer(invocation -> {
+            var keys = List.copyOf(invocation.<java.util.Collection<UUID>>getArgument(0));
+            return java.util.stream.Stream.of(removed, moved, foreign).filter(attachment -> keys.contains(attachment.getKey())).toList();
+        });
+
+        service.settleUploadsOfTask(42L, 9L, Set.of(removed.getKey(), foreign.getKey()), Map.of(moved.getKey(), 8, foreign.getKey(), 8));
+
+        assertNotNull(removed.getRemovedAt());
+        assertNull(foreign.getRemovedAt());
+        assertEquals(8, moved.getAttachmentSetId());
+        assertEquals(4, foreign.getAttachmentSetId());
+        verify(attachmentSetRepository).deleteById(3);
+
+        when(attachmentRepository.existsByAttachmentSetId(8)).thenReturn(true);
+        service.settleUploadsOfTask(42L, 9L, Set.of(), Map.of(moved.getKey(), 5));
+        verify(attachmentSetRepository, never()).deleteById(8);
+    }
+
+    @Test
+    void retain_KeepsAttachmentsInUse() {
+        var upload = uploadedAttachment(1, 1);
+        var otherInstance = uploadedAttachment(2, 2).setProcessInstanceId(43L);
+        var keys = List.of(upload.getKey(), otherInstance.getKey());
+        when(attachmentRepository.findAllById(keys)).thenReturn(List.of(upload, otherInstance));
+
+        service.retain(42L, keys);
+        service.retain(42L, keys);
+
+        assertTrue(upload.getRetained());
+        assertNull(upload.getRemovedAt());
+        assertFalse(otherInstance.getRetained());
+        verify(attachmentRepository, times(1)).save(any());
     }
 
     @Test
@@ -558,7 +654,7 @@ class ProcessInstanceAttachmentServiceTest {
 
     @Test
     void deleteRemovedUploadsOfTask_DoesNothingWithoutRemovedUploads() {
-        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L)).thenReturn(List.of());
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L)).thenReturn(List.of());
 
         service.deleteRemovedUploadsOfTask(new ProcessInstanceTaskEntity().setId(9L), "staff-user");
 
@@ -600,7 +696,7 @@ class ProcessInstanceAttachmentServiceTest {
     }
 
     private void mockRemovedUploads(ProcessInstanceAttachmentEntity removed) {
-        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(9L))
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(9L))
                 .thenReturn(List.of(removed));
         when(attachmentRepository.findByKeyAndDeletionDueAtIsNotNull(removed.getKey())).thenReturn(Optional.of(removed));
     }

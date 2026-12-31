@@ -22,6 +22,7 @@ export function isAnyElementWithChildren(obj: any): obj is AnyElementWithChildre
             ElementType.Step,
             ElementType.GroupLayout,
             ElementType.ReplicatingContainer,
+            ElementType.ReviewFrame,
             ElementType.IntroductionStep,
             ElementType.StepperLayout,
             ElementType.ConfigLayout,

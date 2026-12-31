@@ -4,7 +4,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ErrorAlert} from './error-alert';
 import {ElementType} from '../../data/element-type/element-type';
 import {type AnyElement} from '../../models/elements/any-element';
-import {createDerivedRuntimeElementData} from '../../models/element-data';
+import {createDerivedRuntimeElementData, literalAuthoredValue} from '../../models/element-data';
 
 const appInfo = vi.hoisted(() => ({mode: 'staff'}));
 vi.mock('../../app-info', () => ({AppInfo: appInfo}));
@@ -128,6 +128,29 @@ describe('ErrorAlert', () => {
             }})}/>);
         expect(within(screen.getByRole('alert')).getAllByRole('listitem')).toHaveLength(1);
         expect(screen.getByRole('alert')).toHaveTextContent('Anbieter nicht verfügbar.');
+    });
+
+    it('lists the errors of fields that only the displayed structure of a row contains', () => {
+        const list = {id: 'rows', type: ElementType.ReplicatingContainer, label: 'Adressen', children: []};
+        const group = {id: 'details', type: ElementType.GroupLayout, children: []};
+        const city = {id: 'city', type: ElementType.Text, label: 'Ort'};
+        render(<ErrorAlert
+            element={{id: 'root', type: ElementType.GroupLayout, children: [list]} as unknown as AnyElement}
+            authoredElementValues={{rows: literalAuthoredValue([{id: 'row-1', values: {}}])}}
+            derivedData={createDerivedRuntimeElementData({
+                effectiveValues: {rows: [{id: 'row-1', values: {}}]},
+                elementStates: {root: {}, rows: {
+                    override: {...list, children: [group]} as unknown as AnyElement,
+                    subStates: [{id: 'row-1', states: {
+                        details: {override: {...group, children: [city]} as unknown as AnyElement},
+                        city: {error: 'Bewertung fehlt.'},
+                    }}],
+                }},
+            })}
+        />);
+        const errors = within(screen.getByRole('alert')).getAllByRole('listitem');
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toHaveTextContent('Bewertung fehlt.');
     });
 
     it.each([ElementType.PaymentConfigElement, ElementType.IdentityConfigElement])('lists individual configuration errors for %s', (type) => {

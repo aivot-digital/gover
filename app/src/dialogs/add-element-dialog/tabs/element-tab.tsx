@@ -28,6 +28,9 @@ import {
 import {SelectionListRow} from '../../../components/selection-dialog/selection-list-row';
 import {getSingleUseSectionAddDisabledReason} from '../../../data/element-type/single-use-section-types';
 import {showExperimentalFeatures} from '../../../hooks/use-show-experimental-features';
+import {
+    useOptionalProcessNodeEditorContext,
+} from '../../../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 
 const defaultExpandedGroups: Record<ElementTypeGroups, boolean> = {
     [ElementTypeGroups.Display]: true,
@@ -98,6 +101,7 @@ export function ElementTab({
     const [search, setSearch] = useState('');
     const [expandedGroups, setExpandedGroups] = useState<Record<ElementTypeGroups, boolean>>(defaultExpandedGroups);
     const includeExperimentalElements = showExperimentalFeatures();
+    const isProcessNodeEditor = useOptionalProcessNodeEditorContext() != null;
 
     const options = useMemo<ElementOption[]>(() => {
         let childOptionSet: Set<ElementType> | null = null;
@@ -122,6 +126,8 @@ export function ElementTab({
         return childOptions
             .filter((type) => includeExperimentalElements || !experimentalElementTypes.has(type))
             .filter((type) => limitElementTypes == null || limitElementTypes.includes(type))
+            // Only process nodes have previous process nodes to refer to.
+            .filter((type) => type !== ElementType.UiStructureReference || isProcessNodeEditor)
             .flatMap((type) => {
                 const group = getElementGroupForType(type);
                 if (group == null) {
@@ -135,7 +141,7 @@ export function ElementTab({
                     description: getElementDescriptionForType(type),
                 }];
             });
-    }, [allParents, displayContext, includeExperimentalElements, limitElementTypes, parentType]);
+    }, [allParents, displayContext, includeExperimentalElements, isProcessNodeEditor, limitElementTypes, parentType]);
 
     const searchIndex = useMemo(() => (
         new Fuse(options, {

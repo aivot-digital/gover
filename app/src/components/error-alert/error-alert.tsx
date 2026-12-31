@@ -10,12 +10,16 @@ import KeyboardArrowDown from '@aivot/mui-material-symbols-400-n25-outlined/Keyb
 import {
     AuthoredElementValues,
     DerivedRuntimeElementData,
+    isReplicatingContainerElementValue,
     resolveAuthoredReplicatingContainerElementValues,
+    resolveReplicatingContainerElementValues,
 } from '../../models/element-data';
 import {isAnyElementWithChildren} from '../../models/elements/any-element-with-children';
+import {elementAnchorId, followElementAnchor} from '../../utils/element-anchor';
+import {stringOrDefault} from '../../utils/string-utils';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {IdentityCustomerInputKey} from '../../modules/identity/constants/identity-customer-input-key';
-import {resolveElementState, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
+import {resolveElementState, resolveOverride, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
 
 const noLinkKeys = [SummaryAttachmentsTooLargeKey];
 
@@ -33,6 +37,7 @@ interface ErrorAlertProps {
 
 interface CollectedError {
     id: string;
+    rowKeys?: (string | number)[];
     label: string;
     error: string;
     derivationFailed?: boolean | null;
@@ -71,10 +76,13 @@ export function collectErrors(
 }
 
 export function _collectErrors(
-    element: AnyElement,
+    definedElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
     derivedData: DerivedRuntimeElementData,
+    rowKeys?: (string | number)[],
 ): CollectedError[] {
+    // A dynamic structure can contain other children than the definition, also in each row.
+    const element = resolveOverride(definedElement, derivedData);
     const elementState = resolveElementState(element, derivedData);
 
     if (elementState == null) {
@@ -88,6 +96,7 @@ export function _collectErrors(
         for (const error of getConfigurationErrorMessages(element.type, [elementState.error], elementState.errorDetails)) {
             col.push({
                 id: element.id,
+                rowKeys,
                 label: resolveCollectedErrorLabel(element, elementState.errorDetails),
                 error,
                 derivationFailed: elementState.derivationFailed,
@@ -100,27 +109,32 @@ export function _collectErrors(
 
     if (isAnyElementWithChildren(element) && element.children != null) {
         if (element.type === ElementType.ReplicatingContainer) {
+            // The form shows these rows, which differ from the authored ones while the server keeps the rows fixed.
             const childElementValues = resolveValue(element, authoredElementValues, derivedData);
 
             if (Array.isArray(childElementValues)) {
                 for (let index = 0; index < childElementValues.length; index++) {
-                    const currentChildElementValues = resolveAuthoredReplicatingContainerElementValues(childElementValues[index]);
+                    const row = childElementValues[index];
+                    const currentChildElementValues = resolveAuthoredReplicatingContainerElementValues(row) ??
+                        resolveReplicatingContainerElementValues(row);
                     if (currentChildElementValues == null) {
                         continue;
                     }
 
                     const childDerivedData = resolveReplicatingContainerItemDerivedData(element, derivedData, index);
+                    const rowKey = isReplicatingContainerElementValue(row) ? row.id ?? index : index;
+                    const keys = [...(rowKeys ?? []), rowKey];
+                    const rowLabel = stringOrDefault(element.headlineTemplate, 'Datensatz #').replace('#', String(index + 1));
                     for (const child of element.children) {
-                        const childErrors = _collectErrors(child, currentChildElementValues, childDerivedData);
-                        if (childErrors.length > 0) {
-                            col.push(...childErrors);
+                        for (const error of _collectErrors(child, currentChildElementValues, childDerivedData, keys)) {
+                            col.push({...error, label: `${rowLabel} › ${error.label}`});
                         }
                     }
                 }
             }
         } else if (isAnyElementWithChildren(element)) {
             for (const child of element.children) {
-                const childErrors = _collectErrors(child, authoredElementValues, derivedData);
+                const childErrors = _collectErrors(child, authoredElementValues, derivedData, rowKeys);
                 if (childErrors.length > 0) {
                     col.push(...childErrors);
                 }
@@ -180,9 +194,10 @@ function ErrorList({title, description, errors}: {title: string; description: st
     );
 }
 
-function ErrorListItem({id, label, error, derivationFailed, diagnostic}: CollectedError) {
+function ErrorListItem({id, rowKeys, label, error, derivationFailed, diagnostic}: CollectedError) {
     const [expanded, setExpanded] = useState(false);
     const detailsId = useId();
+    const anchorId = elementAnchorId(id, rowKeys);
     const isLinked = !noLinkKeys.includes(id) && (!derivationFailed || AppInfo.mode === 'staff');
 
     return (
@@ -191,13 +206,11 @@ function ErrorListItem({id, label, error, derivationFailed, diagnostic}: Collect
                 <Box component="span" sx={{flex: '1 1 24rem', overflowWrap: 'anywhere'}}>
                     {isLinked ? (
                         <Link
-                            href={`#${id}`}
+                            href={`#${anchorId}`}
                             color="inherit"
                             onClick={event => {
                                 event.preventDefault();
-                                const target = document.getElementById(id);
-                                target?.scrollIntoView({behavior: 'smooth', block: 'start'});
-                                target?.focus();
+                                followElementAnchor(anchorId);
                             }}
                             title="Klicken Sie hier, um zu dieser Angabe zu springen"
                             sx={{fontWeight: 600}}

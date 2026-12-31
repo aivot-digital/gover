@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
@@ -1019,6 +1020,30 @@ class FormRequestActionNodeV1Test {
         assertEquals("kept", cleaned.getLiteral("portableValue"));
     }
 
+    @Test
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved() throws Exception {
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("list-root");
+        uiDefinition.setChildren(List.of(ListRowTestSupport.membersList()));
+        var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.recipientIdentityId = RECIPIENT_IDENTITY_ID;
+        configuration.uiDefinition = uiDefinition;
+        var context = context(configuration, ListRowTestSupport.PROCESS_DATA);
+        var view = node.getCustomerTaskView(context);
+        var bob = ListRowTestSupport.rows(view.data()).get(1);
+        var effectiveValues = new EffectiveElementValues();
+        effectiveValues.put("membersList", List.of(Map.of("id", bob.getId(), "values", Map.of("memberName", "Bob"))));
+
+        var options = new ElementDerivationOptions().setTrustedAuthoredValues(view.trustedData());
+        node.prepareCustomerTaskViewDerivation(context, view.data(), options);
+        var result = node.onEventFromCustomerTaskView(context, new AuthoredElementValues(),
+                new DerivedRuntimeElementData().setEffectiveValues(effectiveValues), "submit").orElseThrow();
+
+        // Expressions read the process data by the same rows as the submission.
+        assertSame(view.trustedData(), options.getPrefilledValues());
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
     private static FormRequestActionNodeV1.NodeConfig historyConfiguration(boolean automatic, String recipientMode) {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
         configuration.recipientMode = recipientMode;
@@ -1076,7 +1101,7 @@ class FormRequestActionNodeV1Test {
             FormRequestActionNodeV1.NodeConfig configuration, ProcessInstanceEntity instance) {
         return new ProcessNodeExecutionContextUICustomer<>(
                 new ProcessNodeExecutionLogger(PROCESS_INSTANCE_ID, PROCESS_INSTANCE_TASK_ID, null, RECIPIENT_IDENTITY_ID, historyRepository),
-                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null);
+                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null, new ProcessExecutionData());
     }
 
     private ProcessInstanceEventEntity captureHistoryEvent() {

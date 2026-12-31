@@ -93,6 +93,7 @@ public class AuthoredElementValues extends HashMap<String, AuthoredInputValue> i
             case NoCodeOperand operand -> operand.copy(AuthoredElementValues::copyValue);
             case ReplicatingContainerLayoutElementValue row -> new ReplicatingContainerLayoutElementValue()
                     .setId(row.getId())
+                    .setSourceId(row.getSourceId())
                     .setValues(row.getValues() == null ? null : row.getValues().clone());
             default -> item;
         });

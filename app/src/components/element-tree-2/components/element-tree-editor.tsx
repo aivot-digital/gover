@@ -34,6 +34,7 @@ import {mergeRecalculatedReferencedIds} from '../../../utils/ui-definition-utils
 
 interface ElementTreeEditorProps<T extends AnyElement> {
     open: boolean;
+    sourceDataKey?: string | null;
     parents: Array<AnyElement>;
     value: T;
     onChange: (value: T) => void;
@@ -449,6 +450,11 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                         </Breadcrumbs>
                     </Box>
 
+                    {props.sourceDataKey && (
+                        <Alert severity="info" sx={{mx: 2, my: 1}}>
+                            Dieses Element ist schreibgeschützt. Es ist über das Prozesselement mit dem Datenschlüssel „{props.sourceDataKey}“ eingebunden.
+                        </Alert>
+                    )}
                     <Tabs
                         value={currentEditorTab}
                         onChange={(_, newTab) => {
@@ -516,6 +522,8 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                             // The root of an element tree cannot have a dynamic structure.
                             !isRoot &&
                             displayContext != ElementDisplayContext.DataObjectSchema &&
+                            // The source defines the structure.
+                            shownElement.type !== ElementType.UiStructureReference &&
                             <Tab
                                 label="Dynamische Struktur"
                                 value={DefaultTabs.patch}
@@ -648,7 +656,7 @@ export function ElementTreeEditor<T extends AnyElement>(props: ElementTreeEditor
                                     icon: <Delete/>,
                                     iconPosition: 'start',
                                     label: 'Löschen',
-                                    visible: !isRoot && !panel?.detached,
+                                    visible: !isRoot && !panel?.detached && !props.sourceDataKey,
                                     onClick: onDelete,
                                     disabled: isBusy || !editable,
                                     variant: 'outlined',

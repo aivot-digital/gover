@@ -59,4 +59,6 @@ export enum ElementType {
     Email = 57,
     ProcessExecutionSummary = 58,
     IconSelectInput = 59,
+    UiStructureReference = 60,
+    ReviewFrame = 61,
 }

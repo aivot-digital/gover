@@ -197,7 +197,7 @@ public class SimpleSignatureActionNodeV1 implements ProcessNodeDefinition<Simple
     @Override
     public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<SimpleSignatureActionNodeV1Config> context) {
         var data = context.getThisTask().getNodeData();
-        return new ProcessNodeStaffView(signatureLayout(data), events(), new AuthoredElementValues());
+        return new ProcessNodeStaffView(signatureLayout(data), events(), new AuthoredElementValues(), null);
     }
 
     @Nonnull

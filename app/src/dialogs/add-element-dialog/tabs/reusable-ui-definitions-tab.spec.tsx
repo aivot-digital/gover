@@ -3,6 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {ElementType} from '../../../data/element-type/element-type';
 import {type AnyElement} from '../../../models/elements/any-element';
+import {HeadlineOrigin} from '../../../models/elements/form/content/headline-element';
 import {type GroupLayout} from '../../../models/elements/form/layout/group-layout';
 import {type TextFieldElement} from '../../../models/elements/form/input/text-field-element';
 import {
@@ -50,7 +51,56 @@ describe('ReusableUiDefinitionsTab', () => {
         expect(screen.getByText('Aus Prozesselement „Unbenanntes Prozesselement“')).toBeInTheDocument();
         expect(screen.getByText(/Alle Standardabschnitte mit ihren enthaltenen Elementen\./)).toBeInTheDocument();
         expect(screen.getByText('„Bearbeitungsoberfläche“ mit allen enthaltenen Elementen.')).toBeInTheDocument();
-        expect(screen.getByText(/Zusätzlicher Kontext/)).toBeInTheDocument();
+    });
+
+    it('shows additional context for a reusable section', () => {
+        const option = createOption(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.FormSection, 'Kontaktdaten', true);
+        option.definition.subLabel = 'Zusätzlicher Kontext';
+        render(<ReusableUiDefinitionsTab options={[option]} onAddElements={vi.fn()}/>);
+        expect(screen.getByText(/Zusätzlicher Kontext/)).toHaveTextContent('Aus Prozesselement „Antragstellung“');
+    });
+
+    it('shows the actual scope of the whole form and copies the custom introduction fields', () => {
+        const option = createOption(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm, 'Gesamtes Formular');
+        const hint = 'Alle Standardabschnitte und eigene Elemente aus „Allgemeine Informationen“.';
+        option.definition.subLabel = hint;
+        option.definition.uiDefinition = createGroup('rt_form', [
+            createGroup('gp_in_intro', [
+                {...generateElementWithDefaultValues(ElementType.Headline), origin: HeadlineOrigin.FormSection, content: 'Allgemeine Informationen'},
+                {...generateElementWithDefaultValues(ElementType.Text), id: 'tx_intro', label: 'Aktenzeichen'},
+            ]),
+            createGroup('st_person', [generateElementWithDefaultValues(ElementType.Text)]),
+        ]);
+        const onAddElements = vi.fn();
+        render(<ReusableUiDefinitionsTab options={[option]} onAddElements={onAddElements}/>);
+        expect(screen.getByText(hint)).toBeInTheDocument();
+        expect(screen.queryByText(/Alle Standardabschnitte mit ihren/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Kopieren und einfügen'}));
+        const [copy] = onAddElements.mock.calls[0][0];
+        expect(copy.children[0].children).toMatchObject([
+            {type: ElementType.Headline, origin: HeadlineOrigin.FormSection, content: 'Allgemeine Informationen'},
+            {type: ElementType.Text, label: 'Aktenzeichen'},
+        ]);
+        expect(copy.children[0].children[1].id).not.toBe('tx_intro');
+    });
+
+    it('reconnects dependent selects to a copied introduction field and keeps external references', () => {
+        const option = createOption(ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm, 'Gesamtes Formular');
+        const select = (id: string, dependsOnSelectFieldId?: string) => ({
+            ...generateElementWithDefaultValues(ElementType.Select), id, dependsOnSelectFieldId,
+        });
+        option.definition.uiDefinition = createGroup('form', [
+            createGroup('intro', [select('region')]),
+            createGroup('details', [select('city', 'region'), select('other', 'external')]),
+        ]);
+        const onAddElements = vi.fn();
+        render(<ReusableUiDefinitionsTab options={[option]} onAddElements={onAddElements}/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Kopieren und einfügen'}));
+        const [copy] = onAddElements.mock.calls[0][0];
+        const [intro, details] = copy.children;
+        expect(intro.children[0].id).not.toBe('region');
+        expect(details.children[0].dependsOnSelectFieldId).toBe(intro.children[0].id);
+        expect(details.children[1].dependsOnSelectFieldId).toBe('external');
     });
 
     it('does not repeat the generic UI definition label beside its category', () => {
@@ -164,9 +214,7 @@ function createOption(
 ): ReusableUiDefinitionOption {
     const definition: ProcessNodeDefinitionMetadataReusableUiDefinition = {
         label,
-        subLabel: kind === ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm ?
-            'Zusätzlicher Kontext' :
-            null,
+        subLabel: null,
         uiDefinition: createGroup(`gp_${kind}`, [
             generateElementWithDefaultValues(ElementType.Headline) as AnyElement,
             generateElementWithDefaultValues(ElementType.Text) as TextFieldElement,

@@ -7,6 +7,8 @@ export interface ElementTreeInlineEditorContextType {
     cloneElement: (element: AnyElement) => void;
     deleteElement: (element: AnyElement) => void;
     editable: boolean;
+    /** Elements that can be edited here. Elements of referenced UI structures are only part of the preview. */
+    ownElementIds?: ReadonlySet<string>;
 }
 
 export const ElementTreeInlineEditorContext = createContext<ElementTreeInlineEditorContextType | null>(null);

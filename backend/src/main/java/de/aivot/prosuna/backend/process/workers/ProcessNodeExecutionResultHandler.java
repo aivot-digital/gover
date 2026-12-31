@@ -861,6 +861,7 @@ public class ProcessNodeExecutionResultHandler {
 
     private <NodeConfig> void handleAssigned(@Nonnull HandlerContext<NodeConfig, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        boolean returnsFromParticipant = context.processInstanceTask.getStatus() == ProcessTaskStatus.AwaitingCustomer;
         var assignedUserId = context.result.getAssignedUserId();
 
         UserEntity assignedUser;
@@ -964,13 +965,14 @@ public class ProcessNodeExecutionResultHandler {
 
         ensureInstanceRunning(context.processInstance);
 
-        if (unchanged) {
+        // Someone who was assigned while a participant had the task must learn that they can continue now.
+        if (unchanged && !returnsFromParticipant) {
             return;
         }
 
         var previousUser = previousAssignedUser;
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+            sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null && !unchanged);
             return;
         }
         // The assignment can still roll back and may then be stored again, but a mail cannot be taken back. No mail is sent
@@ -978,7 +980,7 @@ public class ProcessNodeExecutionResultHandler {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+                sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null && !unchanged);
             }
         });
     }
@@ -1396,7 +1398,7 @@ public class ProcessNodeExecutionResultHandler {
             context.processInstanceTask.setStatus(ProcessTaskStatus.Running);
         }
         context.processInstanceTask.setUpdated(Instant.now());
-        assignAndSaveDataLayersAndStatusOverride(context, true);
+        assignAndSaveDataLayersAndStatusOverride(context, context.provider.mapsOutputsOfUpdates());
 
         if (context.triggeringUser != null && context.processInstance.getStatus() != ProcessInstanceStatus.Running) {
             context.processInstance.setStatus(ProcessInstanceStatus.Running);

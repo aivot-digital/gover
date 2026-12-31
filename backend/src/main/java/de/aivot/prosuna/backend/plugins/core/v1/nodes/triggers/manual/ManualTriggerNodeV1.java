@@ -177,7 +177,7 @@ public class ManualTriggerNodeV1 implements ProcessNodeDefinition<ManualTriggerC
     @Override
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity node, @Nonnull ManualTriggerConfigV1 configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
-        return ProcessNodeDefinitionMetadata.reuse(previousMetadata).withLayout(configuration.uiDefinition, node);
+        return ProcessNodeDefinitionMetadata.reuse(previousMetadata).withLayout(configuration.uiDefinition, node, ManualTriggerConfigV1.UI_DEFINITION_FIELD_ID);
     }
 
     @Nonnull

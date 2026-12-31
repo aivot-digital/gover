@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.communication.services.IdentityCommunicationService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
-import de.aivot.prosuna.backend.elements.dtos.ElementDerivationResponse;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -61,6 +60,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessInstanceAttachmentContentResponseUtils;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -103,7 +103,6 @@ import java.util.concurrent.atomic.AtomicReference;
         description = "Operations for managing process instance tasks."
 )
 public class CustomerProcessInstanceTaskViewController {
-    private static final String VALIDATION_MESSAGE = "Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.";
 
     private final ProcessTaskExecutionService execution;
     private final ProcessInstanceService processInstanceService;
@@ -188,7 +187,13 @@ public class CustomerProcessInstanceTaskViewController {
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
 
         var customerView = resolveCustomerTaskView(taskViewData, context);
-        return createTaskViewResponse(taskViewData, customerView, identitySessionId);
+        var identityState = customerTaskIdentityService.resolveIdentityState(
+                taskViewData.instance(),
+                taskViewData.node(),
+                customerView,
+                identitySessionId
+        );
+        return createTaskViewResponse(taskViewData, context, identityState, customerView);
     }
 
     @GetMapping("identity/start/")
@@ -549,6 +554,39 @@ public class CustomerProcessInstanceTaskViewController {
             @RequestParam(required = false) Map<String, List<String>> queryParameters,
             @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
     ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, null, download, queryParameters, identitySessionId);
+    }
+
+    @PostMapping("attachments/{key}/file/")
+    @Operation(
+            summary = "Download a stored attachment that unsaved inputs display",
+            description = "Streams a stored attachment like the GET endpoint, but finds it with the current inputs of the form, " +
+                    "because an edit can display the file of another upload field. The server derives the form from these inputs. " +
+                    "References in the inputs grant nothing by themselves. Requires the identities that the task view requires."
+    )
+    public ResponseEntity<InputStreamResource> downloadAttachmentOfInputs(
+            @Nonnull @PathVariable String procAccess,
+            @Nonnull @PathVariable String taskAccess,
+            @Nonnull @PathVariable UUID key,
+            @Nonnull @RequestBody AuthoredElementValues inputs,
+            @RequestParam(defaultValue = "true") boolean download,
+            @RequestParam(required = false) Map<String, List<String>> queryParameters,
+            @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
+    ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, inputs, download, queryParameters, identitySessionId);
+    }
+
+    /** @param inputs the unsaved inputs, or {@code null} for the data of the view */
+    @Nonnull
+    private ResponseEntity<InputStreamResource> downloadDisplayedAttachment(
+            @Nonnull String procAccess,
+            @Nonnull String taskAccess,
+            @Nonnull UUID key,
+            @Nullable AuthoredElementValues inputs,
+            boolean download,
+            @Nullable Map<String, List<String>> queryParameters,
+            @Nullable String identitySessionId
+    ) throws ResponseException {
         var taskViewData = fetchTaskViewData(procAccess, taskAccess);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
         var customerView = resolveCustomerTaskView(taskViewData, context);
@@ -564,12 +602,23 @@ public class CustomerProcessInstanceTaskViewController {
                 element instanceof ProcessAttachmentDisplayContentElement display && display.getTaskAttachments() != null
                         && display.getTaskAttachments().stream().anyMatch(attachment -> attachment.key().equals(key))
         ).isPresent();
-        // A reference that the customer saved in an upload field grants nothing by itself.
-        if (!displayedByProvider && (!fileUploadMultipartInputService
-                .findReferencedAttachmentKeys(customerView.layout(), customerView.data())
-                .contains(key)
-                || !findAuthorizedAttachmentKeys(taskViewData, customerView).contains(key))) {
-            throw ResponseException.notFound();
+        if (!displayedByProvider && inputs != null) {
+            var options = new ElementDerivationOptions();
+            var derived = deriveCustomerInputs(taskViewData, context, customerView, inputs, options);
+            var layout = ElementStreamUtils.collectRuntimeInputs(customerView.layout(), derived.getElementStates());
+            var displayedKeys = FileUploadMultipartInputService.findAttachmentKeys(
+                    JsonMapperFactory.getInstance().convertValue(derived.getEffectiveValues(), Object.class));
+            if (!displayedKeys.contains(key)
+                    || !findAuthorizedAttachmentKeys(taskViewData, layout, Objects.requireNonNull(options.getTrustedAuthoredValues())).contains(key)) {
+                throw ResponseException.notFound();
+            }
+        } else if (!displayedByProvider) {
+            var layout = findRuntimeLayout(taskViewData, context, customerView);
+            // A reference that the customer saved in an upload field grants nothing by itself.
+            if (!fileUploadMultipartInputService.findReferencedAttachmentKeys(layout, customerView.data()).contains(key)
+                    || !findAuthorizedAttachmentKeys(taskViewData, layout, customerView.trustedData()).contains(key)) {
+                throw ResponseException.notFound();
+            }
         }
 
         var attachment = processInstanceAttachmentService
@@ -683,16 +732,16 @@ public class CustomerProcessInstanceTaskViewController {
             throw ResponseException.badRequest("Ungültige Eingabedaten.", e);
         }
 
-        // Customers may keep references to attachments, but not add references to other attachments of the instance,
-        // which the download of the task view would grant.
-        if (!findAuthorizedAttachmentKeys(taskViewData, customerView)
-                .containsAll(fileUploadMultipartInputService.findReferencedAttachmentKeys(layout, inputs))) {
-            throw ResponseException.badRequest("Die übermittelten Angaben verweisen auf Anlagen, die in dieser Aufgabe nicht verfügbar sind.");
-        }
-
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
-        var submittedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        ElementDerivationResponse.requireValidCustomerForm(submittedElementData, VALIDATION_MESSAGE);
+        var submittedOptions = new ElementDerivationOptions();
+        var sentInputs = inputs.clone();
+        var submittedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, submittedOptions);
+        requireAuthorizedAttachments(taskViewData, layout, inputs, submittedElementData, submittedOptions);
+        try {
+            taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, submittedElementData, cleanEvent);
+        } catch (ResponseException e) {
+            throw e.withReplacedInputs(sentInputs, inputs);
+        }
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -703,12 +752,18 @@ public class CustomerProcessInstanceTaskViewController {
                 fileUris,
                 taskViewData.instance.getId(),
                 taskViewData.task.getId(),
-                null
+                null,
+                taskViewData.provider.retiresReplacedFiles() ? submittedOptions.getTrustedAuthoredValues() : null
         ).inputs();
 
         // The provider receives the stored attachments instead of the transient files.
-        var derivedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        ElementDerivationResponse.requireValidCustomerForm(derivedElementData, VALIDATION_MESSAGE);
+        var options = new ElementDerivationOptions();
+        var derivedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, options);
+        requireAuthorizedAttachments(taskViewData, layout, inputs, derivedElementData, options);
+        if (cleanEvent != null) {
+            FileUploadMultipartInputService.requireStoredFiles(derivedElementData);
+        }
+        taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -736,6 +791,8 @@ public class CustomerProcessInstanceTaskViewController {
         } catch (ProcessNodeExecutionExceptionTaskConflict e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.conflict(e.getMessage());
+        } catch (ResponseException e) {
+            throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
@@ -744,14 +801,18 @@ public class CustomerProcessInstanceTaskViewController {
         if (res.isEmpty()) {
             return createTaskViewResponse(
                     taskViewData,
+                    context,
                     identityState,
-                    layout,
-                    inputs,
-                    customerView.events()
+                    new ProcessNodeCustomerView(layout, customerView.events(), inputs, customerView.requiredExistingIdentityId(),
+                            customerView.requiredNewIdentitySlot(), customerView.trustedData())
             );
         }
 
         var executionResult = res.get();
+        if (cleanEvent != null && executionResult instanceof ProcessNodeExecutionResultTaskCompleted completed && !taskViewData.provider.retiresReplacedFiles()) {
+            fileUploadMultipartInputService.settleUploads(layout, inputs, derivedElementData, completed,
+                    taskViewData.instance.getId(), taskViewData.task.getId());
+        }
         var completingResult = customerTaskIdentityService.isCompletingResult(executionResult);
         // Saving a draft does not yet commit the participant to the identity they have given.
         var savesNewIdentity = newIdentity != null && (cleanEvent != null || completingResult);
@@ -819,42 +880,66 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId
         );
 
-        return createTaskViewResponse(
-                taskViewData,
-                updatedIdentityState,
-                updatedView.layout(),
-                updatedView.data(),
-                updatedView.events()
-        );
+        return createTaskViewResponse(taskViewData, context, updatedIdentityState, updatedView);
     }
 
     @Nonnull
     private Set<UUID> findAuthorizedAttachmentKeys(@Nonnull TaskViewData<?> taskViewData,
-                                                   @Nonnull ProcessNodeCustomerView customerView) throws ResponseException {
+                                                   @Nonnull BaseElement layout,
+                                                   @Nonnull AuthoredElementValues trustedData) throws ResponseException {
         return fileUploadMultipartInputService.findAuthorizedAttachmentKeys(
-                customerView.layout(),
-                customerView.trustedData(),
+                layout,
+                trustedData,
                 taskViewData.instance().getId(),
                 taskViewData.task().getId()
         );
     }
 
     /**
+     * Customers may keep references to attachments, but not add references to other attachments of the instance, which
+     * the download of the task view would grant.
+     */
+    private void requireAuthorizedAttachments(@Nonnull TaskViewData<?> taskViewData,
+                                              @Nonnull GroupLayoutElement layout,
+                                              @Nonnull AuthoredElementValues inputs,
+                                              @Nonnull DerivedRuntimeElementData derived,
+                                              @Nonnull ElementDerivationOptions options) throws ResponseException {
+        var runtimeLayout = ElementStreamUtils.collectRuntimeInputs(layout, derived.getElementStates());
+        if (!findAuthorizedAttachmentKeys(taskViewData, runtimeLayout, Objects.requireNonNull(options.getTrustedAuthoredValues()))
+                .containsAll(fileUploadMultipartInputService.findReferencedAttachmentKeys(runtimeLayout, inputs))) {
+            throw ResponseException.badRequest("Die übermittelten Angaben verweisen auf Anlagen, die in dieser Aufgabe nicht verfügbar sind.");
+        }
+    }
+
+    /** The layout of the view with the upload fields that its dynamic structures contain for its data. */
+    @Nonnull
+    private <NodeConfig> GroupLayoutElement findRuntimeLayout(@Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                              @Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                              @Nonnull ProcessNodeCustomerView customerView) throws ResponseException {
+        return ElementStreamUtils.hasDynamicStructure(customerView.layout())
+                ? ElementStreamUtils.collectRuntimeInputs(customerView.layout(), deriveCustomerInputs(
+                        taskViewData, context, customerView, customerView.data(), new ElementDerivationOptions()).getElementStates())
+                : customerView.layout();
+    }
+
+    /**
      * Expressions of the form may read the process data, so derive with the same data as the preview does. Disabled
      * and technical inputs keep the values the server prefilled, whatever the customer sends for them.
+     *
+     * @param options receive the trusted data and the changes by the provider
      */
     @Nonnull
-    private DerivedRuntimeElementData deriveCustomerInputs(@Nonnull ProcessNodeCustomerView customerView,
-                                                           @Nonnull AuthoredElementValues inputs,
-                                                           @Nonnull ProcessExecutionData processExecutionData) {
+    private <NodeConfig> DerivedRuntimeElementData deriveCustomerInputs(@Nonnull TaskViewData<NodeConfig> taskViewData,
+                                                                        @Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                                        @Nonnull ProcessNodeCustomerView customerView,
+                                                                        @Nonnull AuthoredElementValues inputs,
+                                                                        @Nonnull ElementDerivationOptions options) throws ResponseException {
+        options.setErrorContext(ElementDerivationOptions.ErrorContext.Customer)
+                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(customerView.trustedData());
+        taskViewData.provider().prepareCustomerTaskViewDerivation(context, inputs, options);
         return elementDerivationService.derive(
-                new ElementDerivationRequest(
-                        customerView.layout(),
-                        inputs,
-                        ElementDerivationOptions.forCustomer()
-                                .setTrustedAuthoredValues(customerView.trustedData()),
-                        processExecutionData
-                )
+                new ElementDerivationRequest(customerView.layout(), inputs, options, taskViewData.processExecutionData())
         );
     }
 
@@ -922,47 +1007,18 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId
         );
 
-        var elementDerivationRequest = new ElementDerivationRequest(
-                customerTaskView.layout(),
-                authoredElementValues,
-                ElementDerivationOptions.forCustomer()
-                        .setSkipErrorsForElementIds(skipErrorsFor)
-                        .setTrustedAuthoredValues(customerTaskView.trustedData()),
-                taskViewData.processExecutionData()
-        );
-
-        return elementDerivationService
-                .derive(elementDerivationRequest);
+        var sentInputs = authoredElementValues.clone();
+        return deriveCustomerInputs(taskViewData, context, customerTaskView, authoredElementValues,
+                new ElementDerivationOptions().setSkipErrorsForElementIds(skipErrorsFor))
+                .setReplacedInputs(sentInputs, authoredElementValues);
     }
 
     @Nonnull
     private <NodeConfig> TaskViewResponse createTaskViewResponse(
             @Nonnull TaskViewData<NodeConfig> taskViewData,
-            @Nonnull ProcessNodeCustomerView customerView,
-            @Nullable String identitySessionId
-    ) throws ResponseException {
-        var identityState = customerTaskIdentityService.resolveIdentityState(
-                taskViewData.instance(),
-                taskViewData.node(),
-                customerView,
-                identitySessionId
-        );
-        return createTaskViewResponse(
-                taskViewData,
-                identityState,
-                customerView.layout(),
-                customerView.data(),
-                customerView.events()
-        );
-    }
-
-    @Nonnull
-    private TaskViewResponse createTaskViewResponse(
-            @Nonnull TaskViewData<?> taskViewData,
+            @Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
             @Nonnull CustomerTaskIdentityService.CustomerTaskIdentityState identityState,
-            @Nonnull GroupLayoutElement layout,
-            @Nonnull AuthoredElementValues data,
-            @Nonnull List<TaskViewEvent> events
+            @Nonnull ProcessNodeCustomerView customerView
     ) throws ResponseException {
         TaskViewExistingIdentitySlot existingIdentitySlot = null;
         if (identityState.existingIdentity() != null) {
@@ -974,18 +1030,23 @@ public class CustomerProcessInstanceTaskViewController {
             );
         }
 
-        var removableAttachmentKeys = identityState.isReady()
-                ? fileUploadMultipartInputService.findRemovableAttachmentKeys(
-                        layout,
-                        taskViewData.instance().getId(),
-                        taskViewData.task().getId()
-                )
-                : null;
+        List<UUID> removableAttachmentKeys = null;
+        if (identityState.isReady()) {
+            var instanceId = taskViewData.instance().getId();
+            var taskId = taskViewData.task().getId();
+            // Staff can work on the same task, so its uploads can include internal files.
+            var layout = findRuntimeLayout(taskViewData, context, customerView);
+            var authorizedAttachmentKeys = findAuthorizedAttachmentKeys(taskViewData, layout, customerView.data());
+            removableAttachmentKeys = fileUploadMultipartInputService.findRemovableAttachmentKeys(layout, instanceId, taskId)
+                    .stream()
+                    .filter(authorizedAttachmentKeys::contains)
+                    .toList();
+        }
 
         return new TaskViewResponse(
-                identityState.isReady() ? layout : null,
-                identityState.isReady() ? data : null,
-                identityState.isReady() ? events : null,
+                identityState.isReady() ? customerView.layout() : null,
+                identityState.isReady() ? customerView.data() : null,
+                identityState.isReady() ? customerView.events() : null,
                 removableAttachmentKeys,
                 identityState.newIdentitySlot(),
                 existingIdentitySlot,
@@ -1044,6 +1105,7 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId,
                 taskViewData.nodeConfig(),
                 queryParameters,
+                taskViewData.processExecutionData(),
                 newIdentity
         );
     }
