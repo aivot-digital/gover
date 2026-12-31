@@ -2,14 +2,15 @@ package de.aivot.prosuna.backend.identity.services;
 
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.communication.services.IdentityCommunicationService;
+import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
+import de.aivot.prosuna.backend.identity.cache.entities.IdentityCacheEntity;
 import de.aivot.prosuna.backend.identity.dtos.IdentityProviderOptionResponseDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
 import de.aivot.prosuna.backend.identity.models.IdentityAuthenticationRedirect;
-import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import jakarta.annotation.Nonnull;
@@ -33,15 +34,18 @@ public class IdentitySlotService {
     private final IdentityProviderService identityProviderService;
     private final IdentityCommunicationService identityCommunicationService;
     private final CommunicationService communicationService;
+    private final IdentityEmailConfirmationService identityEmailConfirmationService;
 
     public IdentitySlotService(IdentityService identityService,
                                IdentityProviderService identityProviderService,
                                IdentityCommunicationService identityCommunicationService,
-                               CommunicationService communicationService) {
+                               CommunicationService communicationService,
+                               IdentityEmailConfirmationService identityEmailConfirmationService) {
         this.identityService = identityService;
         this.identityProviderService = identityProviderService;
         this.identityCommunicationService = identityCommunicationService;
         this.communicationService = communicationService;
+        this.identityEmailConfirmationService = identityEmailConfirmationService;
     }
 
     @Nonnull
@@ -121,10 +125,21 @@ public class IdentitySlotService {
             }
         }
 
-        var emailIdentityIsAllowed = identityData != null
-                && identityData.type() == IdentityType.Email
-                && Boolean.TRUE.equals(slot.getAllowsMail());
-        var ready = emailIdentityIsAllowed
+        var identityType = identityData == null ? null : identityData.type();
+        var emailAddress = identityData == null ? null : identityData.emailAddress();
+        var emailIdentityIsReady = identityType == IdentityType.Email && Boolean.TRUE.equals(slot.getAllowsMail());
+        if (slot.requiresConfirmedMail() && identityType != IdentityType.IdentityProvider) {
+            // The identity data neither contains pending identities nor tells whether an address was confirmed.
+            var emailIdentity = identityService.findEmailIdentity(identitySessionId, relatedProcessNodeId, identityId);
+            if (emailIdentity.isPresent()) {
+                identityType = IdentityType.Email;
+                emailAddress = emailIdentity.get().getEmailAddress();
+            }
+            emailIdentityIsReady = emailIdentityIsReady
+                    && emailIdentity.map(IdentityCacheEntity::isEmailConfirmed).orElse(false)
+                    && slot.allowsMailAddress(emailAddress);
+        }
+        var ready = emailIdentityIsReady
                 || (selectedProviderIsConfigured && communicationSelection != null && communicationSelection.ready());
 
         return new IdentitySlotResponseDTO(
@@ -133,10 +148,9 @@ public class IdentitySlotService {
                 slot.getDescription(),
                 Boolean.TRUE.equals(slot.getIsOptional()),
                 Boolean.TRUE.equals(slot.getAllowsMail()),
-                identityData == null ? null : identityData.type(),
-                identityData != null && identityData.type() == IdentityType.Email
-                        ? identityData.emailAddress()
-                        : null,
+                slot.requiresConfirmedMail(),
+                identityType,
+                emailAddress,
                 ready,
                 identityProviders,
                 communicationSelection
@@ -164,33 +178,81 @@ public class IdentitySlotService {
         );
     }
 
+    /**
+     * Stores a directly entered email address. If the slot requires a confirmation, the identity stays pending until
+     * {@link #confirmEmailIdentity} is called. The result does not reveal whether the address is allowed.
+     */
     @Nonnull
     public IdentitySlotMutationResult setEmailIdentity(@Nonnull IdentityConfigElementSlot slot,
                                                         @Nonnull String requestedIdentityId,
                                                         @Nullable String identitySessionId,
                                                         @Nonnull Integer relatedProcessNodeId,
-                                                        @Nullable String emailAddress) throws ResponseException {
+                                                        @Nullable String emailAddress,
+                                                        @Nonnull String clientIp) throws ResponseException {
         requireMatchingIdentityId(slot, requestedIdentityId);
         if (!Boolean.TRUE.equals(slot.getAllowsMail())) {
             throw ResponseException.badRequest("Die direkte E-Mail-Eingabe ist für diese Identität nicht erlaubt.");
         }
 
-        final IdentityData identity;
+        final String normalizedEmailAddress;
         try {
-            identity = IdentityData.from(identityService.setEmailIdentity(
-                    identitySessionId,
-                    relatedProcessNodeId,
-                    requestedIdentityId,
-                    emailAddress
-            ));
+            normalizedEmailAddress = EmailAddressUtils.normalizeTransportAddress(emailAddress);
         } catch (IllegalArgumentException e) {
             throw ResponseException.badRequest(e.getMessage());
         }
 
-        var identities = identityService.getIdentityDataMap(identity.sessionId(), relatedProcessNodeId);
+        var requiresConfirmation = slot.requiresConfirmedMail();
+        if (requiresConfirmation) {
+            identityEmailConfirmationService.registerCodeRequest(normalizedEmailAddress, clientIp);
+        }
+        var identity = identityService.setEmailIdentity(
+                identitySessionId,
+                relatedProcessNodeId,
+                requestedIdentityId,
+                normalizedEmailAddress,
+                requiresConfirmation
+        );
+        if (requiresConfirmation) {
+            identityEmailConfirmationService.createCode(
+                    identity.getId(),
+                    normalizedEmailAddress,
+                    slot.allowsMailAddress(normalizedEmailAddress)
+            );
+        }
+
+        return resolveMutationResult(slot, identity, relatedProcessNodeId);
+    }
+
+    /** Completes a pending email identity with the code sent to its address. */
+    @Nonnull
+    public IdentitySlotMutationResult confirmEmailIdentity(@Nonnull IdentityConfigElementSlot slot,
+                                                           @Nonnull String requestedIdentityId,
+                                                           @Nullable String identitySessionId,
+                                                           @Nonnull Integer relatedProcessNodeId,
+                                                           @Nonnull String code) throws ResponseException {
+        requireMatchingIdentityId(slot, requestedIdentityId);
+        var identity = identityService
+                .findEmailIdentity(identitySessionId, relatedProcessNodeId, requestedIdentityId)
+                .orElse(null);
+        // Every failure gets the same answer, so it does not reveal whether the address is allowed.
+        if (identity == null
+                || !identityEmailConfirmationService.redeemCode(identity.getId(), code)
+                || !slot.allowsMailAddress(identity.getEmailAddress())) {
+            throw ResponseException.badRequest(
+                    "Der Code ist falsch oder nicht mehr gültig. Prüfen Sie Ihre Eingabe oder fordern Sie einen neuen Code an."
+            );
+        }
+
+        return resolveMutationResult(slot, identityService.confirmEmailIdentity(identity), relatedProcessNodeId);
+    }
+
+    @Nonnull
+    private IdentitySlotMutationResult resolveMutationResult(@Nonnull IdentityConfigElementSlot slot,
+                                                             @Nonnull IdentityCacheEntity identity,
+                                                             @Nonnull Integer relatedProcessNodeId) throws ResponseException {
         return new IdentitySlotMutationResult(
-                resolveSlot(slot, identities, identity.sessionId(), relatedProcessNodeId),
-                identity.sessionId()
+                resolveSlot(slot, identity.getSessionId(), relatedProcessNodeId),
+                identity.getSessionId()
         );
     }
 

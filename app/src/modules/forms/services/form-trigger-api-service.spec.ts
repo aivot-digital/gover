@@ -32,6 +32,19 @@ describe('FormTriggerApiService', () => {
         });
     });
 
+    it('confirms the email address of an identity in the selected test form', async () => {
+        const post = vi.spyOn(BaseApiService.prototype, 'post').mockResolvedValue({id: 'applicant'});
+
+        await new FormTriggerApiService()
+            .confirmEmailIdentity('example process', 'application/form', 'applicant/id', '123456', 'test-claim');
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/public/form/example%20process/application%2Fform/identities/applicant%2Fid/email/verify/',
+            {code: '123456'},
+            {query: {'test-claim': 'test-claim'}, skipAuthCheck: true},
+        );
+    });
+
     it('loads runtime identity slots for the selected test form', async () => {
         const identitySlots = [{id: 'applicant'}];
         const get = vi

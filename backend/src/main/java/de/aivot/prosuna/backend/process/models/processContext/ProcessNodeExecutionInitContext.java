@@ -18,7 +18,6 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -130,9 +129,10 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      * starts under the instance lock, and only if the task has not ended meanwhile. Nothing is sent once staff have
      * terminated the instance.
      *
-     * <p>Every call and every repetition of it must go through this method. The call must only start the request, e.g.
-     * with {@code HttpClient.sendAsync}, and leave waiting for the answer to the element. Use {@link #runExternalCall}
-     * for a client that blocks until the answer arrives. Requests that only prepare the call, e.g. to convert an
+     * <p>Every call and every repetition of it must go through this method. Prepare the client and the request first. The
+     * call must only hand the request to its transport, e.g. with {@code HttpClient.sendAsync}, and leave waiting for the
+     * answer to the element. Use {@link #runExternalCall} for a client that blocks until the answer arrives. Requests that
+     * only prepare the call, e.g. to convert an
      * attachment, go through {@link ExternalRequestGuard#send}, which stores no element data.
      *
      * <p>Elements that run within the transaction cannot store anything early, so this only starts the call for them.
@@ -165,13 +165,16 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                                       @Nonnull Duration limit,
                                                       @Nonnull ExternalRequestGuard.Request<T, E> call)
             throws E, ProcessNodeExecutionException, InterruptedException, TimeoutException {
-        var answer = new FutureTask<T>(call::send);
+        var answer = ExternalRequestGuard.task(call);
         startExternalCall(nodeData, () -> Thread.ofVirtual().name("external-call").start(answer));
         reportStep(step);
         try {
             return answer.get(limit.toMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException exception) {
-            throw ExternalRequestGuard.<E>failureOf(exception);
+            if (exception.getCause() instanceof Error error) throw error;
+            @SuppressWarnings("unchecked") // The call throws nothing else.
+            var failure = (E) exception.getCause();
+            throw failure;
         } finally {
             // Interrupts the client if it is still waiting.
             answer.cancel(true);

@@ -6,12 +6,16 @@ import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.exceptions.HttpResponseTooLargeException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.utils.MultipartUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.http.client.FilteredHostException;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
@@ -24,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -210,6 +215,46 @@ class AuthoredTargetHttpServiceTest {
 
         assertEquals(302, get(service, "/loop").getStatusCode().value());
         assertEquals(expectedRequests, requests.get());
+    }
+
+    /** The body takes a while to prepare, and the task of the element ends meanwhile. */
+    @Test
+    void request_ShouldNotSendAnythingIfTheTaskEndsWhileTheRequestIsPrepared() throws Exception {
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.0/8"), List.of()));
+        var uri = uri("/ok");
+        var ended = new AtomicBoolean();
+        var body = new ByteArrayResource("Akte".getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public long contentLength() {
+                ended.set(true);
+                return super.contentLength();
+            }
+        };
+        List<Executable> calls = List.of(
+                () -> service.request(HttpMethod.POST, uri, body, null),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, () -> {}),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, null),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, SslBundle.of(null), () -> {}),
+                () -> service.postMultipart(uri, new MultipartUtils.MultipartBodyPublisher().addPart("files", "akte.txt", "Akte")),
+                () -> service.get(uri),
+                () -> service.post(uri, "Akte"),
+                () -> service.put(uri, "Akte", String.class),
+                () -> service.delete(uri, null));
+        for (var call : calls) {
+            // The calls without a slow body find the task of the previous one ended.
+            if (calls.indexOf(call) < 4) ended.set(false);
+            try (var ignored = ExternalRequestGuard.startWith(request -> {
+                if (ended.get()) return false;
+                request.run();
+                return true;
+            })) {
+                assertThrows(ExternalRequestGuard.RefusedException.class, call);
+            }
+        }
+        assertEquals(0, requests.get());
+
+        service.request(HttpMethod.POST, uri, body, null);
+        assertEquals(1, requests.get());
     }
 
     private URI uri(String path) {

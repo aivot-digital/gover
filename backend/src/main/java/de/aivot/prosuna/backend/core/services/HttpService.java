@@ -69,13 +69,17 @@ public class HttpService {
 
     protected HttpService(@Nonnull HttpClientSettings settings) {
         this.settings = settings;
-        this.httpClient = RestClient
+        this.httpClient = restClient(clientHttpRequestFactory(settings));
+        this.httpClientWithoutRedirects = restClient(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)));
+    }
+
+    /** The gate comes last, when the headers and the body are ready. */
+    @Nonnull
+    private static RestClient restClient(@Nonnull ClientHttpRequestFactory requestFactory) {
+        return RestClient
                 .builder()
-                .requestFactory(clientHttpRequestFactory(settings))
-                .build();
-        this.httpClientWithoutRedirects = RestClient
-                .builder()
-                .requestFactory(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)))
+                .requestFactory(requestFactory)
+                .defaultRequest(spec -> spec.httpRequest(request -> ExternalRequestGuard.beforeDispatch()))
                 .build();
     }
 
@@ -423,11 +427,7 @@ public class HttpService {
             if (certificateSettings.readTimeout() != null) {
                 requestFactory.setReadTimeout(certificateSettings.readTimeout());
             }
-            var client = RestClient
-                    .builder()
-                    .requestFactory(requestFactory)
-                    .build();
-            return exchangeWithRedirects(client, method, uri, body, headers, maxResponseBytes, onRedirect);
+            return exchangeWithRedirects(restClient(requestFactory), method, uri, body, headers, maxResponseBytes, onRedirect);
         }
     }
 

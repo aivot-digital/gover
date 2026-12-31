@@ -331,7 +331,7 @@ class CustomerTaskIdentityServiceTest {
         when(identityService.getIdentityDataMap("current-session", PROCESS_NODE_ID)).thenReturn(cachedIdentities);
         when(identitySlotService.resolveSlot(slot, cachedIdentities, "current-session", PROCESS_NODE_ID))
                 .thenReturn(new IdentitySlotResponseDTO(
-                        identity.identityId(), "Vertretung", null, false, true, type,
+                        identity.identityId(), "Vertretung", null, false, true, false, type,
                         identity.emailAddress(), true, List.of(), null
                 ));
         var state = service.resolveIdentityState(
@@ -385,6 +385,7 @@ class CustomerTaskIdentityServiceTest {
                 null,
                 null,
                 optional,
+                false,
                 false,
                 identityType,
                 null,

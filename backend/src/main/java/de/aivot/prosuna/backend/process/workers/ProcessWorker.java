@@ -715,14 +715,14 @@ public class ProcessWorker {
     private void startExternalCall(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> nodeData,
                                    @Nonnull Runnable call) throws ProcessNodeExecutionException {
         if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)))
-                || !startWhileExecuting(instanceId, taskId, call)) {
+                || !startWhileExecuting(instanceId, taskId, () -> ExternalRequestGuard.withoutGate(call))) {
             throw endedBeforeRequest();
         }
     }
 
     /**
-     * Starts a call under the instance lock, unless the task has ended. The call only starts the request, so the lock
-     * is not held while the element waits for the answer.
+     * Starts a call under the instance lock, unless the task has ended. The call only hands the request to its transport
+     * or waits for the thread that does, so the lock is not held while the element waits for the answer.
      */
     private boolean startWhileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Runnable call) {
         var started = new AtomicBoolean();

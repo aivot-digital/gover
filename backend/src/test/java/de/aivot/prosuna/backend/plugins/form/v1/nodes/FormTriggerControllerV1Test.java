@@ -10,13 +10,20 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.SummaryStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.cache.repositories.IdentityCacheRepository;
+import de.aivot.prosuna.backend.identity.controllers.IdentityController;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityProviderOptionResponseDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
 import de.aivot.prosuna.backend.identity.enums.IdentityProviderType;
@@ -54,10 +61,13 @@ import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -70,6 +80,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -94,7 +105,7 @@ class FormTriggerControllerV1Test {
         when(fixture.identityService().getIdentityDataMap("session", 500)).thenReturn(identities);
         when(fixture.identitySlotService().resolveSlots(isNull(), eq("session"), eq(500)))
                 .thenReturn(List.of(new IdentitySlotResponseDTO(
-                        "applicant", "Antragstellende Person", null, false, true, type,
+                        "applicant", "Antragstellende Person", null, false, true, false, type,
                         identity.emailAddress(), true, List.of(), null
                 )));
         when(fixture.elementDerivationService().derive(
@@ -126,8 +137,27 @@ class FormTriggerControllerV1Test {
     }
 
     @Test
-    void retrieveShouldObfuscateStepChildrenWhileRequiredIdentityIsMissing() throws Exception {
-        var fixture = createFixture(formLayoutWithGenericStep());
+    void retrieveShouldOnlyReturnFormTitlesWhileRequiredIdentityIsMissing() throws Exception {
+        var introductionStep = new IntroductionStepElement()
+                .setTeaserText("Protected teaser")
+                .setPrivacyText("Protected privacy text")
+                .setChildren(List.of(new HeadlineContentElement().setContent("Protected introduction element")));
+        var submitStep = new SubmitStepElement()
+                .setTextPreSubmit("Protected text before submission")
+                .setTextPostSubmit("Protected text after submission")
+                .setDocumentsToReceive(List.of("Protected document"));
+        var layout = new FormLayoutElement()
+                .setPublicTitle("Example form")
+                .setTabTitle("Example tab")
+                .setOfflineSubmissionText("Protected offline text")
+                .setChildren(List.of(
+                        introductionStep,
+                        new GenericStepElement().setTitle("Protected step title"),
+                        new SummaryStepElement(),
+                        submitStep
+                ));
+        layout.setId("form-layout");
+        var fixture = createFixture(layout);
         when(fixture.identitySlotService().resolveSlots(isNull(), eq("identity-session"), eq(500)))
                 .thenReturn(List.of(requiredIdentitySlot(false, null, false, List.of())));
 
@@ -139,8 +169,12 @@ class FormTriggerControllerV1Test {
                 "identity-session"
         );
 
-        var step = (GenericStepElement) result.layoutElement().getChildren().getFirst();
-        assertTrue(step.getChildren().isEmpty());
+        assertEquals("form-layout", result.layoutElement().getId());
+        assertEquals("Example form", result.layoutElement().getPublicTitle());
+        assertEquals("Example tab", result.layoutElement().getTabTitle());
+        assertTrue(result.layoutElement().getChildren().isEmpty());
+        assertEquals(1, result.identitySlots().size());
+        assertFalse(JsonMapperTestUtils.createMapper().writeValueAsString(result).contains("Protected"));
     }
 
     @Test
@@ -217,6 +251,97 @@ class FormTriggerControllerV1Test {
 
         var step = (GenericStepElement) result.layoutElement().getChildren().getFirst();
         assertEquals(1, step.getChildren().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // allows email, requires confirmation, identity type, ready, form content is hidden
+            "true, false, , false, false",
+            "true, true, , false, true",
+            "true, true, Email, false, true",
+            "true, true, Email, true, false",
+            "false, false, , false, true",
+    })
+    void hiddenStepsAreNeitherDeliveredNorEvaluatedNorSubmitted(boolean allowsEmail,
+                                                                boolean requiresEmailConfirmation,
+                                                                IdentityType identityType,
+                                                                boolean isReady,
+                                                                boolean isHidden) throws Exception {
+        var fixture = createFixture(formLayoutWithGenericStep());
+        when(fixture.identitySlotService().resolveSlots(isNull(), eq("identity-session"), eq(500)))
+                .thenReturn(List.of(requiredIdentitySlot(allowsEmail, requiresEmailConfirmation, identityType, isReady, List.of())));
+        when(fixture.elementDerivationService().derive(
+                any(ElementDerivationRequest.class), any(), any(ElementDerivationLogger.class)
+        )).thenReturn(new DerivedRuntimeElementData());
+
+        var retrieved = fixture.controller().retrieve(
+                null, fixture.processSlug(), fixture.formSlug(), null, "identity-session");
+        assertEquals(isHidden, retrieved.layoutElement().getChildren().isEmpty());
+
+        Executable derive = () -> fixture.controller().derive(
+                null, fixture.processSlug(), fixture.formSlug(), null, "identity-session",
+                new AuthoredElementValues(), null, null, null, null);
+        Executable calculateCosts = () -> fixture.controller().calculateCosts(
+                null, fixture.processSlug(), fixture.formSlug(), null, "identity-session", new AuthoredElementValues());
+        if (!isHidden) {
+            assertDoesNotThrow(derive);
+            assertDoesNotThrow(calculateCosts);
+            return;
+        }
+
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class, derive).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class, calculateCosts).getStatus());
+        verifyNoInteractions(fixture.elementDerivationService());
+
+        var previousMapper = JsonMapperTestUtils.installMapper();
+        try {
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseException.class, () -> fixture.controller().submit(
+                    null, fixture.processSlug(), fixture.formSlug(), null, "identity-session",
+                    "{}", null, null, new MockHttpServletResponse())).getStatus());
+        } finally {
+            JsonMapperTestUtils.restoreMapper(previousMapper);
+        }
+        verify(fixture.processInstanceService(), never()).create(any());
+    }
+
+    @Test
+    void codeRequestLimitIgnoresTheClientAddressClaimedInTheHeader() throws Exception {
+        var fixture = createFixture(baseFormLayout());
+        var slot = new IdentityConfigElementSlot().setId("applicant").setAllowsMail(true).setRequiresMailConfirmation(true);
+        fixture.triggerConfig().identities = List.of(slot);
+        when(fixture.identitySlotService().setEmailIdentity(
+                slot, "applicant", null, 500, "person@example.org", "203.0.113.7"
+        )).thenReturn(new IdentitySlotService.IdentitySlotMutationResult(
+                requiredIdentitySlot(true, true, IdentityType.Email, false, List.of()), "pending-session"));
+        var request = new MockHttpServletRequest();
+        // Tomcat has already resolved the address and only leaves the entries in the header that nobody vouches for.
+        request.setRemoteAddr("203.0.113.7");
+        request.addHeader("X-Forwarded-For", "198.51.100.1");
+        var response = new MockHttpServletResponse();
+
+        fixture.controller().setEmailIdentity(
+                null, fixture.processSlug(), fixture.formSlug(), "applicant", null, null,
+                new EmailIdentityRequestDTO("person@example.org"), request, response);
+
+        assertEquals("pending-session", response.getCookie(IdentityController.IDENTITY_COOKIE_NAME).getValue());
+    }
+
+    @Test
+    void confirmedEmailIdentityContinuesInANewIdentitySession() throws Exception {
+        var fixture = createFixture(baseFormLayout());
+        var slot = new IdentityConfigElementSlot().setId("applicant").setAllowsMail(true).setRequiresMailConfirmation(true);
+        fixture.triggerConfig().identities = List.of(slot);
+        var confirmed = requiredIdentitySlot(true, true, IdentityType.Email, true, List.of());
+        when(fixture.identitySlotService().confirmEmailIdentity(slot, "applicant", "pending-session", 500, "123456"))
+                .thenReturn(new IdentitySlotService.IdentitySlotMutationResult(confirmed, "confirmed-session"));
+        var response = new MockHttpServletResponse();
+
+        var result = fixture.controller().confirmEmailIdentity(
+                null, fixture.processSlug(), fixture.formSlug(), "applicant", null, "pending-session",
+                new EmailIdentityConfirmationRequestDTO("123456"), response);
+
+        assertSame(confirmed, result);
+        assertEquals("confirmed-session", response.getCookie(IdentityController.IDENTITY_COOKIE_NAME).getValue());
     }
 
     @Test
@@ -999,12 +1124,23 @@ class FormTriggerControllerV1Test {
             boolean isReady,
             List<IdentityProviderOptionResponseDTO> providers
     ) {
+        return requiredIdentitySlot(allowsEmail, false, identityType, isReady, providers);
+    }
+
+    private IdentitySlotResponseDTO requiredIdentitySlot(
+            boolean allowsEmail,
+            boolean requiresEmailConfirmation,
+            IdentityType identityType,
+            boolean isReady,
+            List<IdentityProviderOptionResponseDTO> providers
+    ) {
         return new IdentitySlotResponseDTO(
                 "applicant",
                 null,
                 null,
                 false,
                 allowsEmail,
+                requiresEmailConfirmation,
                 identityType,
                 null,
                 isReady,

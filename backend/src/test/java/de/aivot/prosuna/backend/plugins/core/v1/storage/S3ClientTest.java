@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import com.sun.net.httpserver.HttpServer;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
@@ -20,19 +22,24 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class S3ClientTest {
@@ -214,6 +222,54 @@ class S3ClientTest {
 
             assertInstanceOf(SocketTimeoutException.class, exception.getCause());
         }
+    }
+
+    /** The library asks for the region of the bucket first, repeats a request the storage could not handle and follows a redirect. */
+    @ParameterizedTest
+    @ValueSource(ints = {200, 307, 503})
+    void sendsNoFurtherRequestOfACallAfterTheTaskHasEnded(int firstStatus) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var ended = new AtomicBoolean();
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.createContext("/", exchange -> {
+            received.add(exchange.getRequestURI().toString());
+            ended.set(true);
+            var body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">eu-central-1</LocationConstraint>".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Location", "/moved");
+            exchange.sendResponseHeaders(firstStatus, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        storage.start();
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (ended.get()) return false;
+            request.run();
+            return true;
+        })) {
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getAddress().getPort())
+                    .credentials("access-key", "secret-key").httpClient(S3Client.newHttpClient()).build());
+
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
+
+            assertEquals(List.of("/bucket?location="), received);
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> client.listObjects(ListObjectsArgs.builder().bucket(BUCKET).build()).iterator().hasNext());
+            assertEquals(1, received.size());
+        } finally {
+            storage.stop(0);
+        }
+    }
+
+    @Test
+    void asksForTheTaskAfterTheClientWasSetUp() {
+        var minioClient = mock(MinioClient.class);
+        var client = new S3Client(minioClient);
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
+        }
+        verifyNoInteractions(minioClient);
     }
 
     /** A client that is built like the one of the storage provider. */
