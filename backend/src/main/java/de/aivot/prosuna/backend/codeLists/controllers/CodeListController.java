@@ -15,6 +15,7 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.user.services.UserService;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -282,6 +283,9 @@ public class CodeListController {
                 .requireSystemPermission(jwt, CodeListPermissionProvider.CODE_LIST_UPDATE);
 
         try {
+            if (!FileFormatUtils.matchesContent("csv", file)) {
+                throw ResponseException.badRequest("Die ausgewählte Datei ist keine CSV-Datei. Speichern Sie die Tabelle im Format CSV und importieren Sie sie erneut.");
+            }
             return service.importCSV(codeListKey, file.getInputStream());
         } catch (IOException e) {
             throw ResponseException.badRequest("Die CSV-Datei konnte nicht gelesen werden. Prüfen Sie das Dateiformat.", e);

@@ -233,6 +233,8 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
 
                 Optional richten Sie Identitäten ein, um Angaben über Beteiligte für die weitere Mitwirkung im Vorgang zu erfassen. Dabei bestimmen Sie, welche Angaben verpflichtend sind und welche Anmeldedienste oder E-Mail-Eingaben zugelassen werden. Bei Bedarf konfigurieren Sie außerdem eine Zahlung und eine Zahlungsfrist.
 
+                Soll nur ein festgelegter Personenkreis das Formular nutzen, richten Sie eine verpflichtende Identität ein und hinterlegen Sie dort unter „Erlaubte E-Mail-Adressen“ einzelne Adressen oder ganze Domains. Die Schritte des Formulars werden erst angezeigt, nachdem eine Person ihre E-Mail-Adresse mit einem zugesendeten Code bestätigt hat. Lassen Sie zusätzlich Identitätsanbieter zu, gilt die Liste für Anmeldungen darüber nicht.
+
                 ### Was passiert bei der Ausführung?
 
                 Die ausfüllende Person übermittelt das Formular. Prosuna prüft die erforderlichen Identitäten und Eingaben, legt den Vorgang an und verarbeitet die vorgesehenen Angaben und Anlagen. Zusätzlich wird eine „Kopie der Angaben“ als PDF erstellt und beim Vorgang gespeichert.
@@ -253,7 +255,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
 
                 Der öffentliche Formularlink verwendet die veröffentlichte Prozessversion. Verwenden Sie zum Erproben eines Entwurfs den Testlink aus dem Testmodus; dessen Übermittlung erzeugt einen Testvorgang.
 
-                Die erfassten Identitäten beschreiben Beteiligte. Diese müssen nicht mit der Person übereinstimmen, die das Formular ausfüllt. Eine direkt angegebene E-Mail-Adresse wird dabei nicht durch eine Bestätigungs-E-Mail überprüft.
+                Die erfassten Identitäten beschreiben Beteiligte. Diese müssen nicht mit der Person übereinstimmen, die das Formular ausfüllt. Eine direkt angegebene E-Mail-Adresse wird nur dann mit einem zugesendeten Code überprüft, wenn Sie „E-Mail-Adresse bestätigen lassen“ aktivieren oder erlaubte E-Mail-Adressen festlegen.
 
                 Ist „Aufgabe bei Fristüberschreitung beenden“ aktiviert, wird nach Ablauf der Zahlungsfrist über „Fristüberschreitung: Zahlung“ fortgesetzt. Ohne diese Option bleibt die Aufgabe nach Fristablauf wartend. Die Formularübermittlung liegt zu diesem Zeitpunkt bereits vor.
                 """;

@@ -1,0 +1,36 @@
+<mjml lang="de">
+    <mj-head>
+        <mj-include path="../partials/head.mjml"/>
+
+        <mj-preview>Code zur Bestätigung Ihrer E-Mail-Adresse</mj-preview>
+    </mj-head>
+    <mj-body>
+        <mj-include path="../partials/header.mjml"/>
+
+        <mj-section>
+            <mj-column>
+                <mj-text>
+                    <p>
+                        Hallo,
+                        <br/>
+                        mit diesem Code bestätigen Sie Ihre E-Mail-Adresse:
+                    </p>
+                    <p style="font-size: 28px; line-height: 36px; letter-spacing: 4px;">
+                        <b th:text="${code}">123456</b>
+                    </p>
+                    <p>
+                        Geben Sie den Code auf der Seite ein, auf der Sie Ihre E-Mail-Adresse angegeben haben.
+                        Er ist eine Stunde lang gültig.
+                    </p>
+                    <p>
+                        Geben Sie den Code nicht an andere Personen weiter. Wenn Sie keinen Code angefordert haben,
+                        können Sie diese E-Mail ignorieren.
+                    </p>
+                </mj-text>
+            </mj-column>
+        </mj-section>
+
+        <mj-include path="../partials/default-mail-signature.mjml"/>
+        <mj-include path="../partials/auto-generate-hint.mjml"/>
+    </mj-body>
+</mjml>

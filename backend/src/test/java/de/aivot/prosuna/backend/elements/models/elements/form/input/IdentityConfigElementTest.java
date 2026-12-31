@@ -18,6 +18,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -53,6 +54,29 @@ class IdentityConfigElementTest {
         var exception = assertThrows(ValidationException.class, () -> element.performValidation(List.of(slot)));
 
         assertEquals(MISSING_TITLE_MESSAGE, exception.getMessage());
+    }
+
+    @Test
+    void shouldRejectInvalidAllowedMailAddressesOnlyWhileMailIsAllowed() {
+        var element = new IdentityConfigElement();
+        var slot = new IdentityConfigElementSlot()
+                .setTitle(VALID_TITLE)
+                .setAllowsMail(true)
+                .setAllowedMailAddresses(List.of("max@partner.de", "*@partner.de", "partner.de", "m*@partner.de"));
+
+        var exception = assertThrows(ValidationException.class, () -> element.performValidation(List.of(slot)));
+
+        assertTrue(exception.getMessage().contains("Der Eintrag „partner.de“"));
+        assertTrue(exception.getMessage().contains("Der Eintrag „m*@partner.de“"));
+        assertFalse(exception.getMessage().contains("„max@partner.de“"));
+        assertFalse(exception.getMessage().contains("„*@partner.de“"));
+
+        slot.setAllowedMailAddresses(List.of("max@partner.de", "*@partner.de"));
+        assertDoesNotThrow(() -> element.performValidation(List.of(slot)));
+
+        slot.setAllowsMail(false).setAllowedMailAddresses(List.of("partner.de"));
+        assertEquals(MISSING_OPTION_MESSAGE,
+                assertThrows(ValidationException.class, () -> element.performValidation(List.of(slot))).getMessage());
     }
 
     @Test

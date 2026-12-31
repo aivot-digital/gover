@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -205,24 +205,29 @@ public class ElementDataTransformService {
      * @param decidingList the list that decides the rows of the same array, although someone changed the rows of this list
      *                     differently. It is {@code null} if the process data would lose data because nothing shows to which
      *                     of their rows a row of this list belongs.
+     * @param isComputed   whether a function has computed the rows
      */
     public record RowConflict(@Nonnull ReplicatingContainerLayoutElement list,
                               @Nonnull ComputedElementState state,
-                              @Nullable ReplicatingContainerLayoutElement decidingList) {
+                              @Nullable ReplicatingContainerLayoutElement decidingList,
+                              boolean isComputed) {
     }
 
     /** Finds the lists for which {@link #buildUpdatedProcessData} would lose something with the same arguments. */
     @Nonnull
-    public List<RowConflict> findRowConflicts(@Nonnull BaseElement rootElement,
+    public List<RowConflict> findRowConflicts(@Nonnull List<? extends BaseElement> rootElements,
                                               @Nonnull DerivedRuntimeElementData derivedRuntimeData,
                                               @Nonnull Map<String, Object> currentProcessData,
-                                              @Nonnull AuthoredElementValues currentValues) {
+                                              @Nonnull AuthoredElementValues currentValues,
+                                              @Nonnull List<BaseFormElement> currentInputs) {
         var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
         var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
         var conflicts = new ArrayList<RowConflict>();
         var elementStates = derivedRuntimeData.getElementStates();
-        alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, List.of(), currentProcessData)),
-                new RowAlignment(List.of(rootElement), new HashMap<>(), new HashMap<>(), findUuids(currentProcessData), conflicts, false));
+        var alignment = new RowAlignment(rootElements, new HashMap<>(), new HashMap<>(), findUuids(currentProcessData), conflicts, !currentInputs.isEmpty());
+        for (var rootElement : rootElements) {
+            alignRows(List.of(RowScope.of(rootElement, effectiveValues, elementStates, processDataCopy, currentValues, currentInputs, currentProcessData)), alignment);
+        }
         return conflicts;
     }
 
@@ -260,36 +265,63 @@ public class ElementDataTransformService {
     }
 
     /**
-     * @param indices      the original positions of the rows, with -1 for new rows
-     * @param originalSize the number of original rows that the list has shown
-     * @param list         the list that decides these rows
+     * The order of the rows in an array. All lists that address the array share it, and each of them can add rows to it.
+     *
+     * @param indices      the original positions of the rows, with {@link #NEW_ROW} for new rows and {@link #UNRELATED_ROW}
+     *                     for rows that only write to other arrays
+     * @param originalSize the number of original rows that the list deciding the order has shown
+     * @param decidedSize  the number of rows that this list has decided, before other lists added theirs
+     * @param list         the list that decides the order
+     * @param newRecords   what the new rows write into the array, by their position in the order
+     * @param lists        the lists that write the whole array, which would drop the rows that another list adds
      */
-    private record RowOrder(@Nonnull List<Integer> indices, int originalSize, @Nonnull ScopedList list) {
-        /**
-         * Another list can also address longer arrays. The deciding list has not removed their further rows, so they stay.
-         * They take the place of its new rows, which would otherwise leave empty entries in the longer arrays, unless the
-         * other list has a new row for them as well.
-         *
-         * @param separateIndices the further rows that must not take the place of a new row
-         */
+    private record RowOrder(@Nonnull List<Integer> indices,
+                            int originalSize,
+                            int decidedSize,
+                            @Nonnull ScopedList list,
+                            @Nonnull Map<Integer, Object> newRecords,
+                            @Nonnull List<OrderedList> lists) {
+        private static final int NEW_ROW = -1;
+        private static final int UNRELATED_ROW = -2;
+
         @Nonnull
-        private RowOrder withFurtherRows(@Nonnull List<Integer> otherIndices, @Nonnull Set<Integer> separateIndices) {
-            var furtherIndices = new ArrayList<>(otherIndices.stream().filter(index -> index >= originalSize).toList());
-            var pairingIndices = new LinkedList<>(furtherIndices.stream().filter(index -> !separateIndices.contains(index)).toList());
-            var pairedRows = Collections.frequency(otherIndices, -1);
-            var allIndices = new ArrayList<Integer>();
-            for (var index : indices) {
-                allIndices.add(index >= 0 || pairedRows-- > 0 || pairingIndices.isEmpty() ? index : pairingIndices.removeFirst());
-            }
-            furtherIndices.removeAll(allIndices);
-            allIndices.addAll(furtherIndices);
-            return new RowOrder(allIndices, originalSize, list);
+        private List<Integer> decidedIndices() {
+            return List.copyOf(indices.subList(0, decidedSize));
         }
 
         /** Whether other lists have given another array a different order, so that the rows of a list cannot follow both. */
         private boolean contradicts(@Nonnull RowOrder other) {
-            return IntStream.range(0, Math.min(indices.size(), other.indices().size())).anyMatch(row -> !indices.get(row).equals(other.indices().get(row)));
+            return IntStream.range(0, Math.min(indices.size(), other.indices().size())).anyMatch(row -> indices.get(row) != UNRELATED_ROW
+                    && other.indices().get(row) != UNRELATED_ROW && !indices.get(row).equals(other.indices().get(row)));
         }
+
+        private void addRow(int index, @Nullable Object newRecord) {
+            newRecords.put(indices.size(), newRecord);
+            indices.add(index);
+            for (var list : lists) {
+                list.rows().add(MISSING_ROW);
+                // A list without rows has no value.
+                list.effectiveValues().put(list.id(), list.rows());
+            }
+        }
+
+        /**
+         * A computed list can also address longer arrays. The deciding list has not removed their further rows, so they stay.
+         * They take the place of its new rows, which would otherwise leave empty entries in the longer arrays.
+         */
+        @Nonnull
+        private RowOrder withFurtherRows(int count) {
+            var furtherIndices = new LinkedList<>(IntStream.range(originalSize, count).boxed().filter(index -> !indices.contains(index)).toList());
+            var allIndices = new ArrayList<Integer>();
+            for (var index : indices) {
+                allIndices.add(index != NEW_ROW || furtherIndices.isEmpty() ? index : furtherIndices.removeFirst());
+            }
+            allIndices.addAll(furtherIndices);
+            return new RowOrder(allIndices, originalSize, allIndices.size(), list, newRecords, List.of());
+        }
+    }
+
+    private record OrderedList(@Nonnull Map<String, Object> effectiveValues, @Nonnull String id, @Nonnull List<Object> rows) {
     }
 
     /**
@@ -343,6 +375,11 @@ public class ElementDataTransformService {
         @Nullable
         private ReplicatingContainerLayoutElement computedBy() {
             return state != null && state.getValueSource() == EffectiveValueSource.Derived ? element : scope.computedBy();
+        }
+
+        @Nonnull
+        private RowConflict conflict(@Nullable ReplicatingContainerLayoutElement decidingList) {
+            return new RowConflict(element, Objects.requireNonNull(state), decidingList, computedBy() != null);
         }
 
         private boolean hasCurrentRows() {
@@ -412,7 +449,7 @@ public class ElementDataTransformService {
         var scope = list.scope();
         var element = list.element();
         // A list without rows has no value.
-        var rows = scope.effectiveValues().get(element.getId()) instanceof List<?> values ? values : List.of();
+        var rows = new ArrayList<Object>(scope.effectiveValues().get(element.getId()) instanceof List<?> values ? values : List.of());
         var writtenRows = scope.originalPayload() == null
                 ? OriginalRows.of(List.of())
                 : readOriginalRows(element, list.state(), scope.originalPayload(), scope.originalIndices());
@@ -436,29 +473,38 @@ public class ElementDataTransformService {
         var openItems = new LinkedHashMap<List<String>, List<?>>();
         rowListSegments.stream().filter(segments -> !alignment.rowOrders().containsKey(append(scope.payloadPath(), segments)))
                 .forEach(segments -> openItems.put(segments, readItems(scope.payload(), segments)));
+        var originalSize = sharedOrder == null ? originals.ids().size() : Math.max(sharedOrder.originalSize(), originals.ids().size());
         List<Integer> currentIndices;
         if (sharedOrder != null) {
             var sharedArrays = rowListSegments.stream()
                     .filter(segments -> alignment.rowOrders().containsKey(append(scope.payloadPath(), segments)))
                     .collect(Collectors.toSet());
+            var sharedIndices = List.copyOf(sharedOrder.indices());
             if (alignment.conflicts() != null && list.state() != null && sharedArrays.stream()
                     .anyMatch(segments -> sharedOrder.contradicts(alignment.rowOrders().get(append(scope.payloadPath(), segments))))) {
-                alignment.conflicts().add(new RowConflict(element, list.state(), list.editable() && list.computedBy() == null ? sharedOrder.list().element() : null));
+                alignment.conflicts().add(list.conflict(list.editable() && list.computedBy() == null ? sharedOrder.list().element() : null));
             }
-            var rowIndices = list.computedBy() == null ? findRowIndices(rows, currentRows) : IntStream.range(0, originals.ids().size()).boxed().toList();
-            var order = sharedOrder.withFurtherRows(rowIndices, list.computedBy() == null
-                    ? findSeparateRows(list, rows, rowIndices, sharedOrder, sharedArrays) : Set.of());
-            currentIndices = order.indices();
-            arrangeItems(list, rowListSegments, new RowOrder(currentIndices, Math.max(sharedOrder.originalSize(), originals.ids().size()), sharedOrder.list()), alignment);
-            rows = list.computedBy() == null
-                    ? followRows(list, rows, currentRows, sharedOrder, order, alignment)
-                    : followComputedRows(list, rows, originals, order, sharedArrays, alignment);
-            keepNewRows(list, rows, sharedOrder, order, sharedArrays);
-            scope.effectiveValues().put(element.getId(), rows);
+            if (list.computedBy() == null) {
+                var rowIndices = findRowIndices(rows, currentRows);
+                reportOtherChanges(list, rows, currentRows, rowIndices, sharedOrder, alignment);
+                currentIndices = followOrder(list, rows, rowIndices, rowListSegments, sharedOrder, sharedArrays, alignment);
+            } else {
+                var order = sharedOrder.withFurtherRows(originals.ids().size());
+                currentIndices = order.indices();
+                arrangeItems(list, rowListSegments, List.of(), currentIndices, originalSize, sharedOrder.list(), alignment);
+                var arrangedRows = followComputedRows(list, rows, originals, order, sharedArrays, alignment);
+                rows.clear();
+                rows.addAll(arrangedRows);
+                for (var array : sharedArrays) {
+                    var arrayOrder = alignment.rowOrders().get(append(scope.payloadPath(), array));
+                    currentIndices.stream().skip(arrayOrder.indices().size()).forEach(index -> arrayOrder.addRow(index, null));
+                }
+            }
+            keepNewRows(list, rows, sharedIndices, currentIndices, sharedArrays, findRowListSegments(sharedOrder.list()));
         } else if (list.computedBy() == null) {
             currentIndices = findRowIndices(rows, currentRows);
             if (redirected && alignment.conflicts() != null && list.state() != null && hidesRows(list, currentRows, writtenRows, rowListSegments)) {
-                alignment.conflicts().add(new RowConflict(element, list.state(), null));
+                alignment.conflicts().add(list.conflict(null));
             }
         } else {
             // A computation that does not read the rows cannot move them either, but it can return the IDs of other rows.
@@ -471,16 +517,23 @@ public class ElementDataTransformService {
             if (alignment.conflicts() != null && list.state() != null
                     && (!keepsPositions && hasAmbiguousRows(comparison, currentIndices, rowListSegments) || hidesRowsFromComputation(list, rowListSegments)
                     || followsUnreadArray(comparison, currentIndices, Set.of(), alignment))) {
-                alignment.conflicts().add(new RowConflict(element, list.state(), null));
+                alignment.conflicts().add(list.conflict(null));
             }
         }
-        arrangeItems(list, rowListSegments, new RowOrder(currentIndices, originals.ids().size(), list), alignment);
+        if (!rows.isEmpty() || scope.effectiveValues().get(element.getId()) != null) {
+            scope.effectiveValues().put(element.getId(), rows);
+        }
+        var hasOwnRows = StringUtils.isNotNullOrEmpty(element.getDestinationKey());
+        arrangeItems(list, rowListSegments, rows, currentIndices, originalSize, sharedOrder == null ? list : sharedOrder.list(), alignment);
+        if (hasOwnRows) {
+            rowListSegments.forEach(segments -> alignment.rowOrders().get(append(scope.payloadPath(), segments)).lists()
+                    .add(new OrderedList(scope.effectiveValues(), element.getId(), rows)));
+        }
         if (alignment.conflicts() != null && list.state() != null
                 && losesItems(list, sharedOrder, rows, currentIndices, originals, openItems, alignment)) {
-            alignment.conflicts().add(new RowConflict(element, list.state(), null));
+            alignment.conflicts().add(list.conflict(null));
         }
 
-        var hasOwnRows = StringUtils.isNotNullOrEmpty(element.getDestinationKey());
         var alignedItems = resolveExistingReplicatingContainerItems(scope.payload(), element, scope.replicationIndices());
         var originalItems = scope.originalPayload() == null ? List.of()
                 : resolveExistingReplicatingContainerItems(scope.originalPayload(), element, scope.originalIndices());
@@ -528,15 +581,32 @@ public class ElementDataTransformService {
         return rowScopes;
     }
 
-    /** Brings the items of the arrays that no other list has decided yet into the order. */
-    private void arrangeItems(@Nonnull ScopedList list, @Nonnull Set<List<String>> rowListSegments, @Nonnull RowOrder order, @Nonnull RowAlignment alignment) {
+    /**
+     * Brings the items of the arrays that no other list has decided yet into the order.
+     *
+     * @param decidingList the list that decides these rows
+     */
+    private void arrangeItems(@Nonnull ScopedList list,
+                              @Nonnull Set<List<String>> rowListSegments,
+                              @Nonnull List<?> rows,
+                              @Nonnull List<Integer> indices,
+                              int originalSize,
+                              @Nonnull ScopedList decidingList,
+                              @Nonnull RowAlignment alignment) {
         var scope = list.scope();
         for (var segments : rowListSegments) {
-            if (alignment.rowOrders().putIfAbsent(append(scope.payloadPath(), segments), order) == null
-                    && readPayloadValue(scope.payload(), segments, 0) instanceof List<?> items) {
-                alignment.itemIds().put(append(scope.payloadPath(), segments), items.stream().map(this::findItemId).toList());
+            var path = append(scope.payloadPath(), segments);
+            if (alignment.rowOrders().containsKey(path)) {
+                continue;
+            }
+            var newRecords = new HashMap<Integer, Object>();
+            IntStream.range(0, rows.size()).filter(index -> indices.get(index) == RowOrder.NEW_ROW)
+                    .forEach(index -> newRecords.put(index, buildRecord(list, rows.get(index), segments)));
+            alignment.rowOrders().put(path, new RowOrder(new ArrayList<>(indices), originalSize, indices.size(), decidingList, newRecords, new ArrayList<>()));
+            if (readPayloadValue(scope.payload(), segments, 0) instanceof List<?> items) {
+                alignment.itemIds().put(path, items.stream().map(this::findItemId).toList());
                 var arrangedItems = new LinkedList<Object>();
-                for (var currentIndex : order.indices()) {
+                for (var currentIndex : indices) {
                     arrangedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
                 }
                 // Rows without a value must not leave empty entries. Writing a value extends the array again.
@@ -566,7 +636,7 @@ public class ElementDataTransformService {
                         .filter(array -> !readArrays.contains(array))
                         .anyMatch(array -> !decidedArrays.contains(append(scope.payloadPath(), array)) && hasUnseenRows(list, array, alignment)
                                 || hasOtherOrder(list, array, readArrays, alignment))) {
-                    alignment.conflicts().add(new RowConflict(list.element(), list.state(), null));
+                    alignment.conflicts().add(list.conflict(null));
                 }
             }
             findRowListSegments(list).forEach(array -> decidedArrays.add(append(scope.payloadPath(), array)));
@@ -709,7 +779,7 @@ public class ElementDataTransformService {
             var itemId = isFilled ? itemIds.get(index) : null;
             var knownIds = Stream.concat(Stream.ofNullable(rowIds.get(row)),
                     otherIds.stream().filter(ids -> index >= 0 && index < ids.size() && ids.get(index) != null).map(ids -> ids.get(index))).toList();
-            var takesFurtherItem = isFilled && sharedOrder != null && row < sharedOrder.indices().size() && sharedOrder.indices().get(row) < 0;
+            var takesFurtherItem = isFilled && sharedOrder != null && row < sharedOrder.indices().size() && sharedOrder.indices().get(row) == RowOrder.NEW_ROW;
             if (itemId != null && knownIds.contains(itemId)) {
                 isConfirmed |= hasMoved;
             } else if (takesFurtherItem || !(readsByPosition && keepsItems && index == row)
@@ -993,31 +1063,120 @@ public class ElementDataTransformService {
         });
     }
 
-    /** The rows of a list in the order that another list for the same array has decided. */
-    @Nonnull
-    private List<?> followRows(@Nonnull ScopedList list,
-                               @Nonnull List<?> rows,
-                               @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
-                               @Nonnull RowOrder sharedOrder,
-                               @Nonnull RowOrder order,
-                               @Nonnull RowAlignment alignment) {
-        var currentIndices = findRowIndices(rows, currentRows);
-        var isNewRow = Predicate.isEqual(-1);
-        // Someone changed both lists in the same way. The new rows then come before the further ones of this list.
-        if (sharedOrder.indices().equals(currentIndices.stream().filter(index -> index < sharedOrder.originalSize()).toList())
-                && order.indices().stream().filter(isNewRow.negate()).toList().equals(currentIndices.stream().filter(isNewRow.negate()).toList())) {
-            return arrangeRows(rows, currentIndices, order.indices());
+    /** Reports a list that someone has changed differently than the list which decides the rows of the same array. */
+    private void reportOtherChanges(@Nonnull ScopedList list,
+                                    @Nonnull List<?> rows,
+                                    @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
+                                    @Nonnull List<Integer> indices,
+                                    @Nonnull RowOrder sharedOrder,
+                                    @Nonnull RowAlignment alignment) {
+        if (alignment.conflicts() == null || list.state() == null) {
+            return;
+        }
+
+        var decidedIndices = sharedOrder.decidedIndices();
+        var furtherIndices = indices.stream().filter(index -> index >= sharedOrder.originalSize()).toList();
+        var allIndices = Stream.concat(decidedIndices.stream(), furtherIndices.stream()).toList();
+        // Someone changed both lists in the same way. New rows can come before or after the further ones of this list.
+        if (decidedIndices.equals(indices.stream().filter(index -> index < sharedOrder.originalSize()).toList())
+                && allIndices.stream().filter(index -> index >= 0).toList().equals(indices.stream().filter(index -> index >= 0).toList())) {
+            return;
         }
         // A new row of the other list would take the position of a further row of this one.
-        var movesFurtherRows = sharedOrder.indices().contains(-1) && currentIndices.stream().anyMatch(index -> index >= sharedOrder.originalSize());
-        if (alignment.conflicts() != null && list.state() != null && (movesFurtherRows || list.editable() && list.state().isAuthoredValueAdopted()
-                && hasChangedRows(list.element(), list.state(), rows, currentRows, order.indices()))) {
-            alignment.conflicts().add(new RowConflict(list.element(), list.state(), sharedOrder.list().element()));
+        var movesFurtherRows = decidedIndices.contains(RowOrder.NEW_ROW) && !furtherIndices.isEmpty();
+        if (movesFurtherRows || list.editable() && list.state().isAuthoredValueAdopted()
+                && hasChangedRows(list.element(), list.state(), rows, currentRows, allIndices)) {
+            alignment.conflicts().add(list.conflict(sharedOrder.list().element()));
         }
-        return arrangeRows(rows, currentIndices, order.indices());
     }
 
-    /** Like {@link #followRows}, for rows that a function has computed. */
+    /**
+     * Brings the rows of a list into the order that another list has decided for the arrays which both address. Rows are
+     * only left out if somebody removed them from the deciding list and they have no data in another array.
+     *
+     * @param rows         the rows, which get {@link #MISSING_ROW} for those that this list does not have
+     * @param sharedArrays the arrays with an order, which gets the rows that only this list has
+     * @return the original positions of the arranged rows
+     */
+    @Nonnull
+    private List<Integer> followOrder(@Nonnull ScopedList list,
+                                      @Nonnull List<Object> rows,
+                                      @Nonnull List<Integer> currentIndices,
+                                      @Nonnull Set<List<String>> rowListSegments,
+                                      @Nonnull RowOrder order,
+                                      @Nonnull Set<List<String>> sharedArrays,
+                                      @Nonnull RowAlignment alignment) {
+        var scope = list.scope();
+        var orders = sharedArrays.stream().collect(Collectors.toMap(Function.identity(), segments -> alignment.rowOrders().get(append(scope.payloadPath(), segments))));
+        var sharedIds = IntStream.range(0, rows.size()).mapToObj(row -> findRowInputs(list, rows, row, sharedArrays).toList()).toList();
+        var arrangedRows = new ArrayList<Object>();
+        var arrangedIndices = new ArrayList<Integer>();
+        var openRows = IntStream.range(0, rows.size()).boxed().collect(Collectors.toCollection(ArrayList::new));
+        for (var index = 0; index < order.indices().size(); index++) {
+            var position = index;
+            var orderedIndex = order.indices().get(position);
+            var row = openRows.stream()
+                    // New rows of both lists belong together, unless they contradict each other.
+                    .filter(open -> currentIndices.get(open).equals(orderedIndex) && (orderedIndex != RowOrder.NEW_ROW
+                            || orders.entrySet().stream().noneMatch(entry -> contradicts(entry.getValue().newRecords().get(position),
+                            buildRecord(list, rows.get(open), entry.getKey())))))
+                    .findFirst()
+                    // The deciding list can address a shorter array. The further rows of this list take the place of its new
+                    // rows, which would otherwise leave empty entries in the longer arrays, unless they have a value there.
+                    .or(() -> openRows.stream()
+                            .filter(open -> orderedIndex == RowOrder.NEW_ROW && currentIndices.get(open) >= order.originalSize()
+                                    && !hasValue(rows.get(open), sharedIds.get(open)))
+                            .findFirst())
+                    .orElse(null);
+            openRows.remove(row);
+            arrangedRows.add(row == null ? MISSING_ROW : rows.get(row));
+            arrangedIndices.add(row == null ? orderedIndex : currentIndices.get(row));
+        }
+
+        for (var row : openRows) {
+            var index = currentIndices.get(row);
+            // Somebody removed the row from the deciding list, but its data in other arrays are still there.
+            var isUnrelated = index >= 0 && index < order.originalSize();
+            if (isUnrelated) {
+                if (rowListSegments.stream().noneMatch(segments -> !orders.containsKey(segments)
+                        && readPayloadValue(scope.payload(), segments, 0) instanceof List<?> items && index < items.size() && items.get(index) != null)) {
+                    continue;
+                }
+                if (resolveReplicatingContainerItemValues(rows.get(row)) instanceof Map<String, Object> values) {
+                    sharedIds.get(row).forEach(values::remove);
+                }
+            }
+            arrangedRows.add(rows.get(row));
+            arrangedIndices.add(index);
+            orders.forEach((segments, shared) -> shared.addRow(isUnrelated ? RowOrder.UNRELATED_ROW : index,
+                    index == RowOrder.NEW_ROW ? buildRecord(list, rows.get(row), segments) : null));
+        }
+        rows.clear();
+        rows.addAll(arrangedRows);
+        return arrangedIndices;
+    }
+
+    private boolean hasValue(@Nullable Object row, @Nonnull List<String> ids) {
+        return resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values && ids.stream().anyMatch(id -> values.get(id) != null);
+    }
+
+    /** What a row writes into one of its arrays, which tells whether new rows of two lists can be the same one. */
+    @Nullable
+    private Object buildRecord(@Nonnull ScopedList list, @Nullable Object row, @Nonnull List<String> segments) {
+        var payload = new LinkedHashMap<String, Object>();
+        mergeReplicatingContainerPayload(list.element(), Map.of(list.element().getId(), Collections.singletonList(row)), payload, list.scope().replicationIndices(), list.state());
+        var record = readPayloadValue(payload, append(segments, List.of("0")), 0);
+        return record == PAYLOAD_VALUE_NOT_FOUND ? null : record;
+    }
+
+    private static boolean contradicts(@Nullable Object first, @Nullable Object second) {
+        if (first instanceof Map<?, ?> firstMap && second instanceof Map<?, ?> secondMap) {
+            return firstMap.entrySet().stream().anyMatch(entry -> contradicts(entry.getValue(), secondMap.get(entry.getKey())));
+        }
+        return first != null && second != null && !first.equals(second);
+    }
+
+    /** The rows that a function has computed, in the order that another list for the same array has decided. */
     @Nonnull
     private List<?> followComputedRows(@Nonnull ScopedList list,
                                        @Nonnull List<?> rows,
@@ -1044,7 +1203,7 @@ public class ElementDataTransformService {
                 : hasOriginalPositions && rows.size() <= readRows.ids().size());
         if (alignment.conflicts() != null && list.state() != null && (positions.contains(-1) || followsUnreadArray(comparison, positions, sharedArrays, alignment))) {
             var canBeResolved = list.editable() && list.scope().computedBy() == null && positions.contains(-1);
-            alignment.conflicts().add(new RowConflict(list.element(), list.state(), canBeResolved ? order.list().element() : null));
+            alignment.conflicts().add(list.conflict(canBeResolved ? order.list().element() : null));
         }
         if (!seesChanges) {
             positions.replaceAll(index -> index < 0 ? -1 : order.indices().indexOf(index));
@@ -1661,35 +1820,17 @@ public class ElementDataTransformService {
                 .flatMap(entry -> entry.getValue().stream());
     }
 
-    /**
-     * The further rows of a list that also have a value for the array of the deciding list. They are other rows than the
-     * new ones there.
-     */
-    @Nonnull
-    private Set<Integer> findSeparateRows(@Nonnull ScopedList list,
-                                          @Nonnull List<?> rows,
-                                          @Nonnull List<Integer> rowIndices,
-                                          @Nonnull RowOrder sharedOrder,
-                                          @Nonnull Set<List<String>> sharedArrays) {
-        return IntStream.range(0, rows.size())
-                .filter(index -> rowIndices.get(index) >= sharedOrder.originalSize()
-                        && resolveReplicatingContainerItemValues(rows.get(index)) instanceof Map<String, Object> values
-                        && findRowInputs(list, rows, index, sharedArrays).anyMatch(id -> values.get(id) != null))
-                .mapToObj(rowIndices::get)
-                .collect(Collectors.toSet());
-    }
-
     /** A new row of the deciding list keeps its values. A further row in its place has none for them, and an empty new row must not clear them. */
     private void keepNewRows(@Nonnull ScopedList list,
                              @Nonnull List<?> rows,
-                             @Nonnull RowOrder sharedOrder,
-                             @Nonnull RowOrder order,
-                             @Nonnull Set<List<String>> sharedArrays) {
-        var decidingArrays = findRowListSegments(sharedOrder.list());
-        for (var rowIndex = 0; rowIndex < sharedOrder.indices().size(); rowIndex++) {
-            if (sharedOrder.indices().get(rowIndex) < 0 && rows.get(rowIndex) != MISSING_ROW
+                             @Nonnull List<Integer> sharedIndices,
+                             @Nonnull List<Integer> indices,
+                             @Nonnull Set<List<String>> sharedArrays,
+                             @Nonnull Set<List<String>> decidingArrays) {
+        for (var rowIndex = 0; rowIndex < sharedIndices.size(); rowIndex++) {
+            if (sharedIndices.get(rowIndex) == RowOrder.NEW_ROW && rows.get(rowIndex) != MISSING_ROW
                     && resolveReplicatingContainerItemValues(rows.get(rowIndex)) instanceof Map<String, Object> values) {
-                if (order.indices().get(rowIndex) >= 0) {
+                if (indices.get(rowIndex) >= 0) {
                     findRowInputs(list, rows, rowIndex, sharedArrays).forEach(values::remove);
                 } else {
                     findRowInputs(list, rows, rowIndex, decidingArrays).filter(id -> values.get(id) == null).forEach(values::remove);
@@ -1996,7 +2137,9 @@ public class ElementDataTransformService {
             mappedItems.removeLast();
         }
 
-        writePayloadValue(payload, replicatingContainer.getDestinationKey(), mappedItems, replicationIndices);
+        // A list without rows of its own has no value.
+        var value = mappedItems.isEmpty() && !rawItems.isEmpty() ? null : mappedItems;
+        writePayloadValue(payload, replicatingContainer.getDestinationKey(), value, replicationIndices);
     }
 
     @Nonnull

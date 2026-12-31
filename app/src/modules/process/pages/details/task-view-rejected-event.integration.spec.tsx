@@ -277,4 +277,27 @@ describe('Rating errors of a rejected event in list rows', () => {
         expect(screen.queryByText('Bewertung fehlt (Schule).')).not.toBeInTheDocument();
         expect(screen.queryByText('Bewertung fehlt (Vorname).')).not.toBeInTheDocument();
     });
+
+    // The bulk action skips a field whose value is invalid. The server can leave out its rating or return it without a value.
+    it.each([
+        ['without a value', {'choice-school': literalAuthoredValue(null)}, true],
+        ['left out', {}, true],
+        ['left out and nothing rated before', {}, false],
+    ])('keeps the error of a rating in a computed row that the bulk action returns %s', async (_, schoolRating: AuthoredElementValues, ratesFirst) => {
+        const {view, send} = await openRejectedTask('staff', {});
+        if (ratesFirst) await rate('Vorname');
+        send.mockImplementation(async (inputs) => ({
+            ...view,
+            layout: structuredClone(view.layout),
+            data: {...inputs, children: literalAuthoredValue([{id: 'row-1', values: {
+                firstName: literalAuthoredValue('Kim'), 'choice-firstName': literalAuthoredValue('correct'), ...schoolRating,
+            }}])},
+        }));
+
+        fireEvent.click(screen.getByRole('button', {name: 'Übrige Felder als korrekt markieren'}));
+
+        await waitFor(() => expect(screen.getByRole('button', {name: 'Bewertung: Vorname: Korrekt'})).toBeEnabled());
+        await waitFor(() => expect(screen.queryByText('Bewertung fehlt (Vorname).')).not.toBeInTheDocument());
+        expect(screen.getAllByText('Bewertung fehlt (Schule).')).not.toHaveLength(0);
+    });
 });

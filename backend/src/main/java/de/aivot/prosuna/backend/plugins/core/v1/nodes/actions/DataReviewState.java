@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
  * @param inputFields the key of the field by the key of each input at the last hand-over, see {@link DataReviewForm#inputFields}
- * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of the corrected input.
+ * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of what they corrected: an
+ *                  input, a row that they added or removed, or a list whose rows they moved.
  *                An objection leaves the corrected value in place, so the correction stays open until the participant agrees
  *                to it or changes the value. Values that are hidden or replaced lose their correction.
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
@@ -155,10 +156,10 @@ record DataReviewState(
         var nextFields = fields.stream().flatMap(field -> {
             var shown = shownInputs.getOrDefault(field.elementId(), List.of());
             var rated = shown.stream().filter(key -> field.elementId().equals(inputFields.get(key)) && hasSameData(key, bindings)).count();
-            return shown.isEmpty() || rated == shown.size() || rated > 0 && field.rating() != Action.Correct ? Stream.of(field)
-                    // Nobody has confirmed the other values of the group.
-                    : rated > 0 ? Stream.of(new Field(field.elementId(), field.label(), Action.NotRated, field.note()))
-                    : Stream.empty();
+            // Nobody has confirmed the other values of the group.
+            var rating = shown.isEmpty() || rated == shown.size() || field.rating() != Action.Correct ? field.rating() : Action.NotRated;
+            return !shown.isEmpty() && rated == 0 ? Stream.empty()
+                    : Stream.of(new Field(field.elementId(), field.label(), rating, field.note(), lacksData(field.elementId(), bindings, nextInputFields)));
         }).toList();
         return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
     }
@@ -170,10 +171,29 @@ record DataReviewState(
      */
     @Nonnull
     Map<String, Proposal> proposalsIn(@Nonnull Map<String, String> nextInputFields) {
-        var nextProposals = new HashMap<>(proposals);
-        nextProposals.keySet().retainAll(nextInputFields.keySet());
-        nextProposals.replaceAll((key, proposal) -> new Proposal(nextInputFields.get(key), proposal.elementId(), proposal.label()));
+        var nextProposals = new HashMap<String, Proposal>();
+        proposals.forEach((key, proposal) -> {
+            // The list of an added or removed row is an input, but the row itself is not.
+            var decidedBy = nextInputFields.get(isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key);
+            if (decidedBy != null) {
+                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow()));
+            }
+        });
         return nextProposals;
+    }
+
+    /** The key of an input is {@code <input>} or {@code <list>/<row>/<input>}, and the one of a row is {@code <list>/<row>}. */
+    static boolean isRowKey(@Nonnull String key) {
+        return key.chars().filter(character -> character == '/').count() % 2 == 1;
+    }
+
+    /** Whether a field shows other data for one of its inputs than at the last hand-over, or no longer contains it. Rows can come and go. */
+    private boolean lacksData(@Nonnull String fieldKey, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, String> nextInputFields) {
+        return inputFields.entrySet().stream()
+                .filter(entry -> entry.getValue().equals(fieldKey))
+                .map(Map.Entry::getKey)
+                .anyMatch(key -> nextInputFields.containsKey(key) ? !fieldKey.equals(nextInputFields.get(key)) || !hasSameData(key, bindings)
+                        : key.lastIndexOf('/') == fieldKey.lastIndexOf('/'));
     }
 
     /** Whether an input and the lists around it have the data keys of the last hand-over. */
@@ -194,6 +214,11 @@ record DataReviewState(
         return proposals.values().stream().filter(proposal -> proposal.decidedBy().equals(elementId)).toList();
     }
 
+    /** Whether a comment on a field from the last hand-over is about the data that the field shows now. */
+    boolean isAboutSameData(@Nonnull String elementId) {
+        return fields.stream().anyMatch(field -> field.elementId().equals(elementId) && !Boolean.TRUE.equals(field.hasOtherData()));
+    }
+
     /** {@code null} if the field was not visible at the last hand-over. */
     @Nullable
     Action rating(@Nonnull String elementId) {
@@ -209,17 +234,23 @@ record DataReviewState(
         return value == null ? null : JsonMapperFactory.getInstance().convertValue(value, Object.class);
     }
 
-    record Field(@Nonnull String elementId, @Nonnull String label, @Nonnull Action rating, @Nullable String note) {
+    /** @param hasOtherData whether the field shows other data by now, see {@link #forInputs}. A hand-over never contains it. */
+    record Field(@Nonnull String elementId, @Nonnull String label, @Nonnull Action rating, @Nullable String note,
+                 @Nullable @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean hasOtherData) {
+        Field(@Nonnull String elementId, @Nonnull String label, @Nonnull Action rating, @Nullable String note) {
+            this(elementId, label, rating, note, null);
+        }
     }
 
     /**
-     * A value that staff corrected. The field that contains it can change, for example if a list is locked by now.
+     * Something that staff corrected. The field that contains it can change, for example if a list is locked by now.
      *
-     * @param decidedBy the key of the field that contains the value
-     * @param elementId the key of the field in which staff corrected it
-     * @param label     the label of the field in which staff corrected it
+     * @param decidedBy  the key of the field that contains it
+     * @param elementId  the key of the field in which staff corrected it
+     * @param label      the label of the field in which staff corrected it
+     * @param removedRow the values of a row that staff removed. A browser cannot restore a row, but add one with these values.
      */
-    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label) {
+    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow) {
     }
 
     /**

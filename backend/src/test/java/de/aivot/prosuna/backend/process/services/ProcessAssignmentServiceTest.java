@@ -27,6 +27,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -563,8 +564,11 @@ class ProcessAssignmentServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void instanceAssignmentTasksRequireTheRecipientsOwnReassignPermission(boolean systemAccess) throws Exception {
+    @CsvSource({"false, Running, Running", "true, Running, Running", "false, Running, Paused", "false, Failed, AwaitingStaff"})
+    void instanceAssignmentTasksRequireTheRecipientsOwnReassignPermission(boolean systemAccess, ProcessInstanceStatus instanceStatus,
+                                                                          ProcessTaskStatus taskStatus) throws Exception {
+        instance.setStatus(instanceStatus);
+        task.setStatus(taskStatus);
         useNodeDefinition(new InstanceAssignmentActionNodeV1(null, null, null));
         grant("actor", PROCESS_INSTANCE_EDIT_TASK);
         grant("recipient", PROCESS_INSTANCE_READ);

@@ -1712,6 +1712,14 @@ class DataChangeActionNodeV1Test {
         return ((List<?>) items).stream().map(item -> String.join(" ", Arrays.stream(keys).map(key -> String.valueOf(((Map<?, ?>) item).get(key))).toList())).toList();
     }
 
+    private static List<?> withoutLabels(Object members) {
+        return ((List<?>) members).stream().map(member -> {
+            var copy = new HashMap<Object, Object>((Map<?, ?>) member);
+            copy.remove("label");
+            return copy;
+        }).toList();
+    }
+
     @Test
     void computedRowsThatFollowAnotherListDoNotRemoveOrMixItemsOfAFurtherArray() throws Exception {
         var allMembers = List.of(ADA, BOB, CEM);
@@ -1746,10 +1754,13 @@ class DataChangeActionNodeV1Test {
             var filtered = ListRowTestSupport.computedMembersList("$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))");
             var shownLabels = listOf("labelsList", "members[*].label", "profiles[*].role");
             shownLabels.setDisabled(true);
-            for (var second : List.of(labels, shownLabels)) {
-                var computed = staffContext(configuration(List.of(filtered, second), null), Map.of("members", allMembers, "staging", STAGING, "profiles", profiles));
-                assertTrue(rejectedStates(computed, node.getStaffTaskView(computed).data()).get("labelsList").getError().startsWith("Die Datensätze dieser Liste"), source);
-            }
+            var computed = staffContext(configuration(List.of(filtered, labels), null), Map.of("members", allMembers, "staging", STAGING, "profiles", profiles));
+            assertTrue(rejectedStates(computed, node.getStaffTaskView(computed).data()).get("labelsList").getError().startsWith("Die Datensätze dieser Liste"), source);
+            // A list that only shows the profiles keeps the one of Ada.
+            var shown = staffContext(configuration(List.of(filtered, shownLabels), null), Map.of("members", allMembers, "profiles", profiles));
+            var shownData = node.onEventFromStaffTaskView(shown, node.getStaffTaskView(shown).data(), "complete").orElseThrow().getProcessData();
+            assertEquals(List.of(BOB, CEM), withoutLabels(shownData.get("members")), source);
+            assertEquals(Set.copyOf(profiles), Set.copyOf((List<?>) shownData.get("profiles")), source);
         }
     }
 

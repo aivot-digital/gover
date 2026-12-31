@@ -17,17 +17,25 @@ describe('ProcessInstanceTaskApiService', () => {
             submittedFormData = formData;
             return {} as never;
         });
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['content']))));
-        const proof = {
-            name: 'proof.pdf',
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(new Blob(['content']))));
+        // A default copied the file into a field that stores it under another name.
+        const copy = {
+            name: 'Kopie.pdf',
+            originalFileName: ' scan.pdf',
             size: 7,
             uri: 'blob:proof',
+        };
+        const proof = {
+            name: 'proof.pdf',
+            originalFileName: ' ',
+            size: 7,
+            uri: 'blob:other',
         };
         const payload = {
             attachments: literalAuthoredValue([{
                 id: 'row-1',
                 values: {
-                    file: literalAuthoredValue([proof]),
+                    file: literalAuthoredValue([copy, proof]),
                     hiddenFile: literalAuthoredValue([{
                         name: 'hidden.pdf',
                         size: 3,
@@ -37,10 +45,10 @@ describe('ProcessInstanceTaskApiService', () => {
             }]),
         };
 
-        await service.putStaffTaskView(10, 20, payload, [proof]);
+        await service.putStaffTaskView(10, 20, payload, [copy, proof]);
 
-        expect(submittedFormData?.getAll('fileUris')).toEqual(['blob:proof']);
-        expect(submittedFormData?.getAll('files')).toHaveLength(1);
+        expect(submittedFormData?.getAll('fileUris')).toEqual(['blob:proof', 'blob:other']);
+        expect(submittedFormData?.getAll('files').map((file) => (file as File).name)).toEqual([' scan.pdf', 'proof.pdf']);
         expect(submittedFormData?.get('inputs')).toBe(JSON.stringify(payload));
     });
 });

@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.exceptions.RequiredValidationException;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
+import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -81,7 +82,7 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
             if (!item.requiresUpload() || StringUtils.toNullableTrimmedString(item.getName()) == null) {
                 continue;
             }
-            var originalFileName = Objects.requireNonNullElse(StringUtils.toNullableTrimmedString(item.getOriginalFileName()), item.getName());
+            var originalFileName = Objects.requireNonNull(item.resolveSelectedFileName());
             var storedFileName = resolveStoredFileName(originalFileName, index + 1, usedFileNames);
             usedFileNames.add(storedFileName);
             formattedItems.set(index, new FileUploadInputElementItem()
@@ -166,7 +167,9 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
                     throw new ValidationException(this, "Datei-URI fehlt.");
                 }
 
-                if (file.getSize() == null || file.getSize() <= 0) {
+                // Stored attachments were checked during the upload, and mappings can reference them without a size.
+                var isSizeRequired = FileUploadMultipartInputService.parseAttachmentKey(file.getUri()) == null;
+                if (file.getSize() == null ? isSizeRequired : file.getSize() <= 0) {
                     throw new ValidationException(this, "Dateigröße fehlt oder ist ungültig.");
                 }
                 // No size limit here: uploads are limited by the storage provider and the system-wide upload limit.

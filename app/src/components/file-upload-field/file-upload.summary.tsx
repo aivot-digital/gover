@@ -104,7 +104,7 @@ export function FileUploadSummary({
                                             }}
                                         >
                                             <Typography variant="body2">
-                                                {item.name} ({humanizeFileSize(item.size)})
+                                                {item.name}{item.size != null && ` (${humanizeFileSize(item.size)})`}
                                             </Typography>
 
                                             {

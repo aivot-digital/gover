@@ -5,6 +5,7 @@ import {showApiErrorSnackbar, showErrorSnackbar} from '../../slices/snackbar-sli
 import {humanizeFileSize} from '../../utils/humanization-utils';
 import {formatMegabytes} from '../../utils/bytes-megabytes-conversion';
 import {BaseViewProps} from '../../views/base-view';
+import {useOptionalProcessTaskViewAttachmentContext} from '../../modules/process/pages/details/process-task-view-attachment-context';
 import {hasDerivableAspects} from '../../utils/has-derivable-aspects';
 import Delete from '@aivot/mui-material-symbols-400-n25-outlined/Delete';
 import Download from '@aivot/mui-material-symbols-400-n25-outlined/Download';
@@ -40,6 +41,7 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
     const dispatch = useAppDispatch();
     const removableAttachmentKeys = useRemovableFileUploadAttachments();
     const downloadAttachment = useFileUploadAttachmentDownload();
+    const attachmentContext = useOptionalProcessTaskViewAttachmentContext();
     const inputRef = useRef<HTMLInputElement | null>(null);
     const [isFocused, setIsFocused] = useState(false);
     const [isDraggedOver, setIsDraggedOver] = useState(false);
@@ -191,6 +193,9 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
             maxFiles={element.maxFiles}
             items={(value ?? []).map(file => {
                 const isPersistedAttachment = isProcessInstanceAttachment(file);
+                // Mappings and scripts can reference stored attachments without their size.
+                const size = file.size ?? attachmentContext?.attachments
+                    .find((attachment) => attachment.key === resolveProcessInstanceAttachmentKey(file))?.sizeInBytes;
                 const actions: FileUploadListItemAction[] = [];
                 if (isPersistedAttachment) {
                     actions.push({
@@ -212,7 +217,7 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
                 return {
                     key: file.uri,
                     name: file.name,
-                    size: humanizeFileSize(file.size),
+                    size: size != null ? humanizeFileSize(size) : undefined,
                     detail: isPersistedAttachment && file.originalFileName != null
                         ? `Hochgeladen als ${file.originalFileName}`
                         : undefined,

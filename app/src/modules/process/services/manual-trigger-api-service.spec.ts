@@ -38,7 +38,7 @@ describe('ManualTriggerApiService', () => {
             const layout = generateElementWithDefaultValues(ElementType.GroupLayout);
             layout.children = ['proof', 'hidden'].map(id => ({...generateElementWithDefaultValues(ElementType.FileUpload), id}));
             const inputs = {
-                proof: literalAuthoredValue([{name: 'proof.pdf', uri: 'blob:proof', size: 5}]),
+                proof: literalAuthoredValue([{name: 'Nachweis.pdf', originalFileName: 'scan.pdf', uri: 'blob:proof', size: 5}]),
                 hidden: literalAuthoredValue([{name: 'hidden.pdf', uri: 'blob:hidden', size: 5}]),
             };
             const fetch = vi.fn().mockResolvedValue(new Response(new Blob(['proof'])));
@@ -55,7 +55,7 @@ describe('ManualTriggerApiService', () => {
             const data = submit.mock.calls[0]![1];
             expect(data.get('inputs')).toBe(JSON.stringify(inputs));
             expect(data.getAll('fileUris')).toEqual(['blob:proof']);
-            expect(data.getAll('files')).toHaveLength(1);
+            expect(data.getAll('files').map(file => (file as File).name)).toEqual(['scan.pdf']);
         },
     );
 });

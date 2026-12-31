@@ -4,6 +4,7 @@ import {type ReactNode, useEffect, useState} from 'react';
 import {UsersApiService} from '../../users/users-api-service';
 import {resolveUserName} from '../../users/utils/resolve-user-name';
 import {type User} from '../../users/models/user';
+import {type IdentityDataMap} from '../../identity/models/identity-data';
 import {useAppSelector} from '../../../hooks/use-app-selector';
 import {selectUser} from '../../../slices/user-slice';
 import {useHasSystemPermission} from '../../permissions/hooks/use-permissions';
@@ -14,9 +15,31 @@ import {getProcessDeputyLabel} from '../utils/process-deputy-label';
 interface ProcessAssigneeProps {
     userId: string | null;
     deputies?: ProcessDeputy[];
+    identityId?: string | null;
+    identities?: IdentityDataMap;
 }
 
-export function ProcessAssignee({userId, deputies = []}: ProcessAssigneeProps): ReactNode {
+export function getExternalAssigneeLabel(identityId: string, identities?: IdentityDataMap): ReactNode {
+    const identity = Object.values(identities ?? {}).find((value) => value.identityId === identityId);
+    if (identity == null) return <ProcessEmptyValue>Zugewiesen · Angaben nicht verfügbar</ProcessEmptyValue>;
+
+    const attributes = identity.attributes;
+    const name =
+        attributes.name?.trim() ||
+        [attributes.given_name, attributes.family_name]
+            .map((part) => part?.trim())
+            .filter(Boolean)
+            .join(' ');
+    return (
+        name ||
+        identity.emailAddress?.trim() ||
+        identity.title?.trim() || <ProcessEmptyValue>Zugewiesen · Name nicht hinterlegt</ProcessEmptyValue>
+    );
+}
+
+export function ProcessAssignee({userId, deputies = [], identityId, identities}: ProcessAssigneeProps): ReactNode {
+    // Handing a task over to a participant clears its staff assignment.
+    if (userId == null && identityId != null) return getExternalAssigneeLabel(identityId, identities);
     if (deputies.length === 0) return <AssigneeName userId={userId} />;
     return (
         <Box component="span" sx={{display: 'block'}}>
