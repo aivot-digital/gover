@@ -67,7 +67,11 @@ final class DataReviewWriteCheck {
     private final Map<List<String>, Set<String>> labels = new HashMap<>();
     private final Set<String> affected = new LinkedHashSet<>();
 
-    private record Write(boolean isReviewed, @Nonnull List<String> path, @Nonnull String label, @Nullable Object value) {
+    private record Write(boolean isReviewed, @Nonnull List<String> path, @Nonnull String label, @Nullable Object value, @Nonnull BaseInputElement<?> input) {
+        /** Whether the field shows these data as its value. It rounds numbers and reads them from texts, which is no edit. */
+        private boolean shows(@Nullable Object data) {
+            return Objects.equals(value, ComparableElementValue.of(value instanceof Number ? input.formatValue(data) : data));
+        }
     }
 
     /** A row that adds a record to an array. */
@@ -176,7 +180,7 @@ final class DataReviewWriteCheck {
                     computedPaths.add(pattern(located.path()));
                     continue;
                 }
-                addWrite(located.newRow(), new Write(scope.isReviewed(), located.path(), label, ComparableElementValue.of(values.get(input.getId()))));
+                addWrite(located.newRow(), new Write(scope.isReviewed(), located.path(), label, ComparableElementValue.of(values.get(input.getId())), bound));
             }
         }
     }
@@ -348,8 +352,10 @@ final class DataReviewWriteCheck {
             var isMissing = record == null || records.containsKey(record)
                     ? write.value() != null && read(record == null ? written : records.get(record), path) == null
                     && writesAt(write.path()).stream().allMatch(other -> other.value() != null)
-                    : !Objects.equals(write.value(), ComparableElementValue.of(read(earlierRecords.get(record), path)));
-            if (isMissing) {
+                    : !write.shows(read(earlierRecords.get(record), path));
+            // A table writes the whole array, so its records have no marks anymore but keep their positions.
+            var isInTable = isMissing && prefixes(write.path()).skip(1).anyMatch(prefix -> !writesAt(prefix).isEmpty()) && write.shows(read(written, write.path()));
+            if (isMissing && !isInTable) {
                 affected.add(write.label());
             }
         });
@@ -382,10 +388,8 @@ final class DataReviewWriteCheck {
             // Several fields can have the same data key. The reviewed data win over the internal information, but nobody
             // would notice that one reviewed field undoes the correction of another one. Fields can also address parts of
             // the value.
-            var value = ComparableElementValue.of(written);
-            var earlierValue = ComparableElementValue.of(earlier);
-            if (!outerPaths.contains(path) && (fields.stream().noneMatch(field -> Objects.equals(field.value(), value))
-                    || fields.stream().anyMatch(field -> field.isReviewed() && !Objects.equals(field.value(), value) && !Objects.equals(field.value(), earlierValue)))) {
+            if (!outerPaths.contains(path) && (fields.stream().noneMatch(field -> field.shows(written))
+                    || fields.stream().anyMatch(field -> field.isReviewed() && !field.shows(written) && !field.shows(earlier)))) {
                 fields.forEach(field -> affected.add(field.label()));
             }
         } else if (computedPaths.contains(pattern(path))) {

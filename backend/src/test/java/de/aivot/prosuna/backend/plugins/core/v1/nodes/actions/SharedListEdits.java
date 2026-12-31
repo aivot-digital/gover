@@ -36,7 +36,8 @@ final class SharedListEdits {
     private boolean areRowsChanged;
 
     SharedListEdits(long seed) {
-        random = new Random(seed);
+        // The first numbers of consecutive seeds are nearly the same, so that all of them would create three lists.
+        random = new Random(seed * 7919000003L);
     }
 
     /** Three people, of whom only two have an address, with different numbers of jobs. */
