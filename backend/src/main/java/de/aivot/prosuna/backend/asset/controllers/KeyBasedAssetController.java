@@ -56,6 +56,6 @@ public class KeyBasedAssetController {
 
         return storageIndexItemWithAssetRepository
                 .findByAssetKey(key)
-                .orElseThrow(ResponseException::notFound);
+                .orElseThrow(() -> ResponseException.notFound("Die ausgewählte Datei wurde nicht gefunden. Wählen Sie eine andere Datei aus."));
     }
 }

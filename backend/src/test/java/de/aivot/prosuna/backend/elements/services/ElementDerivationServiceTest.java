@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.elements.services;
 
 import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
@@ -64,9 +65,12 @@ import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.models.NoCodeInstanceDataReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -86,6 +90,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
@@ -98,6 +103,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -2396,6 +2402,106 @@ class ElementDerivationServiceTest {
         assertEquals("visible value", firstRow.getValues().get("visible_child"));
         assertFalse(firstRow.getValues().containsKey("hidden_child"));
         assertFalse(result.getElementStates().get("rows").getSubStates().getFirst().getStates().get("hidden_child").getVisible());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            // provider, visible for business accounts, any identity, provider read by No-Code, attribute read by Low-Code, error
+            "bundid, false, true, bundid, Erika, Bitte melden Sie sich mit dem Unternehmenskonto an.",
+            "muk, true, true, muk, Erika, null",
+            // Nobody signed in, or the identity was removed again.
+            "null, false, false, null, unbekannt, Bitte melden Sie sich mit dem Unternehmenskonto an."
+    }, nullValues = "null")
+    void formRulesShouldReadTheAccountUsedToSignIn(String provider, boolean business, boolean anyIdentity,
+                                                   String readProvider, String readName, String error) {
+        var isBusinessAccount = NoCodeExpression.of("identity-provider-present", NoCodeStaticValue.of("muk"));
+
+        var organisation = new TextInputElement();
+        organisation.setId("organisation");
+        organisation.setVisibility(ElementVisibilityFunctions.of(isBusinessAccount));
+        organisation.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of("Organisation")));
+
+        var signedIn = new CheckboxInputElement();
+        signedIn.setId("signedIn");
+        signedIn.setValue(new ElementValueFunctions().setNoCode(NoCodeExpression.of("identity-present")));
+
+        var usedProvider = new TextInputElement();
+        usedProvider.setId("usedProvider");
+        usedProvider.setValue(new ElementValueFunctions().setNoCode(
+                new NoCodeInstanceDataReference("identities.applicant.metadataIdentifier")));
+
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setValue(new ElementValueFunctions().setJavascriptCode(
+                JavascriptCode.of("$$.identities.applicant?.attributes.given_name ?? 'unbekannt'")));
+
+        var kind = new TextInputElement();
+        kind.setId("kind");
+        kind.setValidation(ElementValidationFunctions.of(
+                isBusinessAccount, "Bitte melden Sie sich mit dem Unternehmenskonto an."));
+
+        var identities = new IdentityDataMap();
+        if (provider != null) {
+            identities.put("applicant", new IdentityData("session", "applicant", IdentityType.IdentityProvider,
+                    UUID.randomUUID(), provider, "unique-id", null, Map.of("given_name", "Erika"), null, Map.of()));
+        }
+
+        var result = createService().derive(
+                new ElementDerivationRequest(
+                        createRoot(List.of(organisation, signedIn, usedProvider, name, kind)),
+                        new AuthoredElementValues().putLiteral("kind", "x")
+                ),
+                identities,
+                new ElementDerivationLogger()
+        );
+
+        assertEquals(business, result.getElementStates().get("organisation").getVisible());
+        assertEquals(business ? "Organisation" : null, result.getEffectiveValues().get("organisation"));
+        assertEquals(anyIdentity, result.getEffectiveValues().get("signedIn"));
+        assertEquals(readProvider, result.getEffectiveValues().get("usedProvider"));
+        assertEquals(readName, result.getEffectiveValues().get("name"));
+        assertEquals(error, result.getElementStates().get("kind").getError());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"true, Vertrieb", "false, null"}, nullValues = "null")
+    void formRulesShouldReadIdentitiesWhoseKeysCannotBeWrittenAsPath(boolean signedIn, String expected) {
+        NoCodeOperand unit = new NoCodeInstanceDataReference("identities");
+        for (var key : List.of("7applicant", "attributes", "company.unit")) {
+            unit = NoCodeExpression.of("object-get", unit, NoCodeStaticValue.of(key));
+        }
+        var field = new TextInputElement();
+        field.setId("unit");
+        field.setValue(new ElementValueFunctions().setNoCode(unit));
+
+        var identities = new IdentityDataMap();
+        if (signedIn) {
+            identities.put("7applicant", new IdentityData("session", "7applicant", IdentityType.IdentityProvider,
+                    UUID.randomUUID(), "muk", "unique-id", null, Map.of("company.unit", "Vertrieb"), null, Map.of()));
+        }
+
+        var result = createService().derive(
+                new ElementDerivationRequest(createRoot(List.of(field)), new AuthoredElementValues()),
+                identities,
+                new ElementDerivationLogger()
+        );
+
+        assertEquals(expected, result.getEffectiveValues().get("unit"));
+        assertNull(result.getElementStates().get("unit").getError());
+    }
+
+    @Test
+    void identitiesOfARunningProcessInstanceShouldNotBeReplaced() {
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setValue(new ElementValueFunctions().setNoCode(new NoCodeInstanceDataReference("identities.applicant.title")));
+        var processData = new ProcessExecutionData()
+                .addProcessMetadata(Map.of("identities", Map.of("applicant", Map.of("title", "Antragstellende"))));
+
+        var result = derive(createRoot(List.of(name)), new AuthoredElementValues(), new ElementDerivationOptions(),
+                processData, InputModeEvaluationContext.Runtime);
+
+        assertEquals("Antragstellende", result.getEffectiveValues().get("name"));
     }
 
     private static DerivedRuntimeElementData derive(

@@ -9,6 +9,7 @@ import {InputVariableSource} from '../../../models/input-mode';
 import {
     useOptionalProcessNodeEditorContext,
 } from '../../process/pages/details/components/process-node-editor/process-node-editor-context';
+import {useFormIdentityVariables} from '../hooks/use-form-identity-variables';
 
 const SOURCES = [InputVariableSource.ProtectedProcessData];
 
@@ -22,10 +23,11 @@ export function NoCodeProtectedDataReferenceInput(props: {
 }) {
     const view = useContext(ViewDispatcherContext);
     const process = useOptionalProcessNodeEditorContext();
+    const identityVariables = useFormIdentityVariables();
     const [open, setOpen] = useState(false);
-    const variables = useMemo(() => (view?.inputModeVariables ?? process?.incomingMetadata?.inputVariables ?? [])
+    const variables = useMemo(() => (identityVariables ?? view?.inputModeVariables ?? process?.incomingMetadata?.inputVariables ?? [])
             .filter(variable => variable.source === InputVariableSource.ProtectedProcessData),
-        [view?.inputModeVariables, process?.incomingMetadata?.inputVariables]);
+        [identityVariables, view?.inputModeVariables, process?.incomingMetadata?.inputVariables]);
     const selectedReference = useMemo(() => ({
         source: InputVariableSource.ProtectedProcessData,
         path: props.value.path ?? '',

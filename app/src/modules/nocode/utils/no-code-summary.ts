@@ -12,7 +12,7 @@ import {ElementWithParents} from '../../../utils/flatten-elements';
 import {generateComponentTitle} from '../../../utils/generate-component-title';
 import {formatNoCodeValue} from './format-no-code-value';
 import {humanizeNoCode, NoCodePresentationContext} from './humanize-no-code';
-import {getNoCodeParameterSuggestions, getReferencedElementOptions} from './no-code-options';
+import {getNoCodeParameterSuggestions, getReferencedElementOptions, withIdentityProviderSuggestions} from './no-code-options';
 import {getNoCodeReadableTemplate, resolveNoCodeExpressionPresentation} from './no-code-parameter-presentation';
 
 export interface NoCodeSummaryDetail {
@@ -76,7 +76,8 @@ export function summarizeNoCode(
             const element = child?.type === 'NoCodeReference' ? allElements.find(({element}) => element.id === child.elementId)?.element : undefined;
             return element == null ? [] : getReferencedElementOptions(element, context.codeListOptions ?? new Map());
         });
-        const suggestions = getNoCodeParameterSuggestions(parameters, referenceOptions);
+        const suggestions = withIdentityProviderSuggestions(node.operatorIdentifier,
+            getNoCodeParameterSuggestions(parameters, referenceOptions), context.identityProviderOptions);
         const result = {
             operator,
             parameters,

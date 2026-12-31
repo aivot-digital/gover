@@ -13,6 +13,8 @@ import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeNotOperator
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.*;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.date.*;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.identity.NoCodeIdentityPresentOperator;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.identity.NoCodeIdentityProviderPresentOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.list.*;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.math.*;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.object.NoCodeObjectGetOperator;
@@ -87,17 +89,20 @@ public class CommonOperatorsV1 implements NoCodeOperatorsProvider {
         return """
                 Diese Sammlung stellt die grundlegenden Funktionen für den No-Code-Ausdruckseditor von Prosuna bereit.
 
-                Enthalten sind Funktionen für boolesche Logik, Vergleiche, Datums- und Zeitwerte, Listen, Mathematik, Objekte, Telefonnummern, Geheimnisse, Texte und Daten zu Mitarbeiter:innen. Sie können miteinander kombiniert werden, um Werte ohne eigenen Programmcode zu prüfen, umzuwandeln und zu berechnen.
+                Enthalten sind Funktionen für boolesche Logik, Vergleiche, Datums- und Zeitwerte, Listen, Mathematik, Objekte, Telefonnummern, Geheimnisse, Identitäten, Texte und Daten zu Mitarbeiter:innen. Sie können miteinander kombiniert werden, um Werte ohne eigenen Programmcode zu prüfen, umzuwandeln und zu berechnen.
                 """;
     }
 
     /**
-     * All core operators are pure except those reading secrets or user accounts. New operators that use a service
-     * or repository must be excluded here as well.
+     * All core operators are pure except those reading secrets, user accounts or identities. New operators that use a
+     * service or repository must be excluded here as well. The test data of a dry run contain no identities, so the
+     * identity operators would always report that none is present.
      */
     @Override
     public boolean supportsDryRun(@Nonnull NoCodeOperator operator) {
         return !(operator instanceof NoCodeSecretsGetOperator
+                || operator instanceof NoCodeIdentityPresentOperator
+                || operator instanceof NoCodeIdentityProviderPresentOperator
                 || operator instanceof NoCodeUserEmailOperator
                 || operator instanceof NoCodeUserFullNameOperator);
     }
@@ -147,6 +152,10 @@ public class CommonOperatorsV1 implements NoCodeOperatorsProvider {
                 new NoCodeCreateDurationOperator(),
                 new NoCodeConvertDurationOperator(),
                 new NoCodeFormatDurationOperator(),
+
+                // Identity
+                new NoCodeIdentityPresentOperator(),
+                new NoCodeIdentityProviderPresentOperator(),
 
                 // List
                 new NoCodeListAvgOperator(),

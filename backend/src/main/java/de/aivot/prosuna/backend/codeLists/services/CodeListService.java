@@ -740,7 +740,7 @@ public class CodeListService implements EntityService<CodeListEntity, String> {
     private SourceData readAssetSource(@Nonnull UUID assetKey) throws ResponseException {
         var asset = assetService
                 .retrieve(assetKey)
-                .orElseThrow(ResponseException::notFound);
+                .orElseThrow(() -> ResponseException.notFound("Die CSV-Datei der Codeliste wurde nicht gefunden. Wählen Sie eine andere Datei aus."));
 
         try (var inputStream = storageService.getDocumentContent(asset.getStorageProviderId(), asset.getStoragePathFromRoot())) {
             return readCsvSource(inputStream);

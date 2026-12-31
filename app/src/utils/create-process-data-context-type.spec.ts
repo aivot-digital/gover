@@ -144,34 +144,42 @@ describe('createProcessDataContextType', () => {
         });
     });
 
-    it('declares only the values of the form and empty protected and element data before the Vorgang exists', () => {
+    it('declares only the values and identities of the form before the Vorgang exists', () => {
         const name = {...generateElementWithDefaultValues(ElementType.Text), id: 'name', destinationKey: 'antrag.name'};
         const form = {...generateElementWithDefaultValues(ElementType.GroupLayout), children: [name]} as AnyElement;
         // The metadata of a trigger describes the data after the start, which its form does not receive.
         const triggerMetadata = {
             inputVariables: [
                 {source: InputVariableSource.ProtectedProcessData, path: 'caseNumber', label: 'Vorgangskennung', typeDefinition: 'string'},
+                {source: InputVariableSource.ProtectedProcessData, path: 'identities', label: 'Identitäten', typeDefinition: 'Record<string, {metadataIdentifier: string | null}>'},
                 {source: InputVariableSource.ElementData, nodeDataKey: 'start', path: 'formData', label: 'Formulardaten', typeDefinition: 'Record<string, unknown>'},
+            ],
+            forwardedIdentities: [
+                {identityId: 'applicant', label: 'Antragstellende', subLabel: null, identityProviderKeys: [], origin: origin('Formular')},
             ],
         };
 
         const {errors, types} = compile(createProcessDataContextType(triggerMetadata, form, true), {
             name: '$.antrag.name',
-            caseNumber: '$$.caseNumber',
+            provider: '$$.identities.applicant?.metadataIdentifier',
             formData: '_.start',
         });
 
         expect(errors).toEqual([]);
         expect(types).toEqual({
             name: 'string | null | undefined',
-            caseNumber: 'undefined',
+            provider: 'string | null | undefined',
             formData: 'undefined',
         });
 
+        const declarations = createProcessDataContextType(triggerMetadata, form, true);
+        expect(declarations).toContain('Antragstellende');
+        expect(declarations).not.toContain('caseNumber');
+
         // Without a form, as in the configuration of a trigger, the process data is empty as well.
-        const withoutForm = compile(createProcessDataContextType(triggerMetadata, undefined, true), {name: '$.antrag'});
+        const withoutForm = compile(createProcessDataContextType(triggerMetadata, undefined, true), {name: '$.antrag', identities: '$$.identities'});
         expect(withoutForm.errors).toEqual([]);
-        expect(withoutForm.types).toEqual({name: 'undefined'});
+        expect(withoutForm.types).toEqual({name: 'undefined', identities: 'undefined'});
     });
 
     it('quotes keys that are no identifiers and keeps descriptions inside their comments', () => {

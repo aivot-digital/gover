@@ -10,6 +10,7 @@ import {OptionsSourceType} from '../../../models/elements/form/input/options-sou
 import {BaseApiService} from '../../../services/base-api-service';
 import {ElementWithParents} from '../../../utils/flatten-elements';
 import {generateElementWithDefaultValues} from '../../../utils/generate-element-with-default-values';
+import {IdentityProvidersApiService} from '../../identity/identity-providers-api-service';
 import {
     ProcessNodeEditorProvider,
     useProcessNodeEditorContext,
@@ -197,6 +198,51 @@ describe('NoCodeEditor suggestions', () => {
         expect(onChange).toHaveBeenLastCalledWith({
             ...expression,
             operands: [expression.operands![0], {type: 'NoCodeStaticValue', value: 'BY'}],
+        });
+    });
+
+    describe('identity providers', () => {
+        const identityOperator: NoCodeOperatorDetailsDTO = {
+            ...operator,
+            identifier: 'identity-provider-present',
+            label: 'Bestimmte Identität vorhanden',
+            signatures: [{
+                returnType: NoCodeDataType.Boolean,
+                parameters: [{type: NoCodeDataType.String, label: 'Identitätsanbieter', description: null, options: []}],
+            }],
+        };
+        const identityExpression: NoCodeExpression = {
+            type: 'NoCodeExpression',
+            operatorIdentifier: 'identity-provider-present',
+            operands: [{type: 'NoCodeStaticValue', value: 'muk'}],
+        };
+
+        it('names them, prefers the production name and stores the identifier', async () => {
+            const user = userEvent.setup();
+            const onChange = vi.fn();
+            vi.spyOn(IdentityProvidersApiService.prototype, 'listAll').mockResolvedValue({
+                content: [
+                    {metadataIdentifier: 'muk', name: 'Mein Unternehmenskonto', isTestProvider: false},
+                    {metadataIdentifier: 'muk', name: 'Mein Unternehmenskonto (Test)', isTestProvider: true},
+                    {metadataIdentifier: 'bundid', name: 'BundID', isTestProvider: false},
+                ],
+            } as unknown as Awaited<ReturnType<IdentityProvidersApiService['listAll']>>);
+            render(<Editor operators={[identityOperator]} initial={identityExpression} onChange={onChange}/>);
+
+            fireEvent.keyDown(await screen.findByRole('treeitem', {name: /^Identitätsanbieter: Mein Unternehmenskonto,/}), {key: 'Enter'});
+            const input = screen.getByRole('combobox', {name: /^Identitätsanbieter/});
+            await user.clear(input);
+            await user.click(input);
+            await user.click(await screen.findByRole('option', {name: /BundID/}));
+            expect(onChange).toHaveBeenLastCalledWith({...identityExpression, operands: [{type: 'NoCodeStaticValue', value: 'bundid'}]});
+        });
+
+        it('keeps the identifier editable without permission to read them', async () => {
+            vi.spyOn(IdentityProvidersApiService.prototype, 'listAll').mockRejectedValue({status: 403});
+            render(<Editor operators={[identityOperator]} initial={identityExpression}/>);
+
+            fireEvent.keyDown(await screen.findByRole('treeitem', {name: /^Identitätsanbieter: muk,/}), {key: 'Enter'});
+            expect(screen.getByRole('textbox', {name: /^Identitätsanbieter/})).toHaveValue('muk');
         });
     });
 

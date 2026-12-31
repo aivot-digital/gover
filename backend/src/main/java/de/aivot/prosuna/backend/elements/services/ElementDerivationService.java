@@ -193,7 +193,7 @@ public class ElementDerivationService {
                 request.element(),
                 new ValueScope(null, null, effectiveElementValues, computedElementStates),
                 selectDependencies,
-                request.processExecutionData(),
+                request.processExecutionData().withIdentities(identities),
                 request.authoredElementValues(),
                 effectiveElementValues,
                 computedElementStates,

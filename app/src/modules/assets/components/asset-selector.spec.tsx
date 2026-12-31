@@ -65,4 +65,32 @@ describe('AssetSelector', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(onChange).not.toHaveBeenCalled();
     });
+
+    it('keeps telling that the selected file was not found until another file is selected', async () => {
+        dispatch.mockClear();
+        retrieveByKey.mockRejectedValueOnce({status: 404, message: 'Nicht gefunden', details: null, displayableToUser: true});
+        const props = {label: 'Datei', selectLabel: 'Datei auswählen', onChange: vi.fn()};
+        const {rerender} = render(<AssetSelector {...props} value="deleted-key"/>);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Die ausgewählte Datei wurde nicht gefunden. Wählen Sie eine andere Datei aus.');
+        expect(screen.getByText('Datei nicht gefunden')).toBeInTheDocument();
+        expect(screen.queryByText('Metadaten nicht verfügbar')).not.toBeInTheDocument();
+        expect(dispatch).not.toHaveBeenCalled();
+
+        retrieveByKey.mockResolvedValue({storageProviderId: 3, filename: 'Neu.csv', pathFromRoot: '/Neu.csv'});
+        retrieveStorageProvider.mockResolvedValue({name: 'Vorlagen'});
+        rerender(<AssetSelector {...props} value="new-key"/>);
+        expect(await screen.findByText('Neu.csv')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('reports other loading failures without claiming that the file is missing', async () => {
+        dispatch.mockClear();
+        retrieveByKey.mockRejectedValueOnce({status: 503, message: 'Nicht erreichbar', details: null, displayableToUser: true});
+        render(<AssetSelector label="Datei" selectLabel="Datei auswählen" value="stored-key" onChange={vi.fn()}/>);
+
+        expect(await screen.findByText('Metadaten nicht verfügbar')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(dispatch).toHaveBeenCalledOnce();
+    });
 });

@@ -14,6 +14,7 @@ import {NoCodeOperatorDetailsDTO, NoCodeParameterOption, resolveNoCodeSignature}
 import {calculationResultSourceDescription, calculationResultSourceLabel, NoCodeCalculationReferencesContext} from './no-code-calculation-references-context';
 import {generateComponentTitle} from '../../../utils/generate-component-title';
 import {NoCodeOperandEditorContextType} from './no-code-operand-editor';
+import {useFormIdentityVariables} from '../hooks/use-form-identity-variables';
 
 interface NoCodeOperandEditorSelectorProps {
     allOperators: NoCodeOperatorDetailsDTO[];
@@ -38,6 +39,7 @@ export function NoCodeOperandEditorSelector({
     const [showAlternativeSources, setShowAlternativeSources] = useState(false);
     const [showCalculations, setShowCalculations] = useState(false);
     const calculations = useContext(NoCodeCalculationReferencesContext);
+    const hasIdentityVariables = useFormIdentityVariables() != null;
     const navigateCalculations = (show: boolean) => {
         focusAfterNavigation.current = true;
         setShowCalculations(show);
@@ -102,15 +104,21 @@ export function NoCodeOperandEditorSelector({
                     path: '',
                 }),
             },
+        ]),
+        ...(contextType === 'FORM' && !hasIdentityVariables ? [] : [
             {
                 title: 'Geschützte Vorgangsdaten',
-                description: 'Eine systemseitig bereitgestellte Information zum Vorgang verwenden.',
+                description: hasIdentityVariables
+                    ? 'Eine Angabe zu den Identitäten dieses Formulars verwenden, zum Beispiel den Identitätsanbieter der Anmeldung.'
+                    : 'Eine systemseitig bereitgestellte Information zum Vorgang verwenden.',
                 icon: DatabaseSearch,
                 select: () => onChange({
                     type: 'NoCodeInstanceDataReference',
                     path: '',
                 }),
             },
+        ]),
+        ...(contextType === 'FORM' ? [] : [
             {
                 title: 'Elementdaten',
                 description: 'Ein Ergebnis eines Prozesselementes verwenden.',

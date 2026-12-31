@@ -513,7 +513,7 @@ class NoCodeEvaluationServiceDryRunTest {
     }
 
     @Test
-    void shouldExcludeCoreOperatorsReadingSecretsOrUsers() {
+    void shouldExcludeCoreOperatorsReadingSecretsUsersOrIdentities() {
         var provider = new CommonOperatorsV1(null, null, new BusinessTime(ZoneId.of("Europe/Berlin"), Clock.systemUTC()));
 
         var excluded = java.util.Arrays.stream(provider.getOperators())
@@ -522,6 +522,6 @@ class NoCodeEvaluationServiceDryRunTest {
                 .sorted()
                 .toList();
 
-        assertEquals(List.of("secrets-get", "user-email", "user-full-name"), excluded);
+        assertEquals(List.of("identity-present", "identity-provider-present", "secrets-get", "user-email", "user-full-name"), excluded);
     }
 }

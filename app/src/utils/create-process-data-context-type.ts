@@ -27,8 +27,9 @@ interface TypeNode {
  * @param form The form whose own values the backend writes into `$` before it runs the script, if any.
  * @param beforeProcessStart The script belongs to a trigger and runs before the Vorgang exists. The backend then
  *                           provides empty process data (FormTriggerControllerV1, ProcessNodeService.deriveConfiguration),
- *                           so `$` only contains the values of the form, if any, and `$$` and `_` are empty. The metadata
- *                           of a trigger describes the data after the start, so it is ignored.
+ *                           so `$` only contains the values of the form, if any, `$$` only the identities of the form
+ *                           and `_` is empty. The metadata of a trigger describes the data after the start, so everything
+ *                           else is ignored.
  */
 export function createProcessDataContextType(source: ProcessDataTypeSource | null | undefined,
                                              form?: AnyElement,
@@ -81,21 +82,27 @@ export function createProcessDataContextType(source: ProcessDataTypeSource | nul
             [attachmentSet.label, attachmentSet.subLabel, originDoc(attachmentSet.origin)]);
     }
 
-    for (const identity of metadata?.forwardedIdentities ?? []) {
-        addPath(protectedData, ['identities', identity.identityId], undefined,
-            [identity.label, identity.subLabel, originDoc(identity.origin)]);
-    }
+    addIdentities(protectedData, metadata);
 
     if (form != null) {
         addFormValues(processData, form, []);
     }
 
     if (beforeProcessStart) {
+        if (form != null) {
+            const identities = source?.inputVariables?.find((variable) =>
+                variable.source === InputVariableSource.ProtectedProcessData && variable.path === 'identities');
+            // Partial, because an identity is missing until somebody signs in.
+            addPath(protectedData, ['identities'], `Partial<${identities?.typeDefinition ?? 'Record<string, any>'}>`,
+                ['Identitäten, die in diesem Formular bereits angegeben wurden, gruppiert nach ihrer ID.']);
+            addIdentities(protectedData, source);
+        }
+
         return `/** Vorgangsdaten: Vor dem Start des Vorgangs ${form != null ? 'enthält dieses Objekt nur die Werte dieses Formulars' : 'ist dieses Objekt leer'}. */
 declare var $: ${form != null ? renderRoot(processData) : 'Record<string, undefined>'};
 
-/** Geschützte Vorgangsdaten: Vor dem Start des Vorgangs ist dieses Objekt leer. */
-declare var $$: Record<string, undefined>;
+/** Geschützte Vorgangsdaten: Vor dem Start des Vorgangs ${form != null ? 'enthält dieses Objekt nur die Identitäten dieses Formulars' : 'ist dieses Objekt leer'}. */
+declare var $$: ${form != null ? renderRoot(protectedData) : 'Record<string, undefined>'};
 
 /** Elementdaten: Vor dem Start des Vorgangs ist dieses Objekt leer. */
 declare var _: Record<string, undefined>;
@@ -111,6 +118,13 @@ declare var $$: ${renderRoot(protectedData)};
 /** Elementdaten: Ergebnisse der Prozesselemente, gruppiert nach ihrem Datenschlüssel. */
 declare var _: ${renderRoot(elementData)};
 `;
+}
+
+function addIdentities(protectedData: TypeNode, metadata: ProcessDataTypeSource | null | undefined) {
+    for (const identity of metadata?.forwardedIdentities ?? []) {
+        addPath(protectedData, ['identities', identity.identityId], undefined,
+            [identity.label, identity.subLabel, originDoc(identity.origin)]);
+    }
 }
 
 /** Mirrors ProcessNodeDefinitionMetadata.withLayout: rows of replicating containers are array items of their key. */

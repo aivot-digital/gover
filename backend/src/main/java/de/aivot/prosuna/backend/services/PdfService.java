@@ -181,7 +181,7 @@ public class PdfService {
                                 new ElementDerivationOptions()
                                         .setSkipErrorsForElementIds(java.util.List.of(ElementDerivationOptions.ALL_ELEMENTS))
                         ),
-                        new IdentityDataMap(), // TODO: Load identities for this
+                        processInstance.getIdentities(),
                         new ElementDerivationLogger()
                 );
 

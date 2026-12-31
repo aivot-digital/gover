@@ -1,11 +1,14 @@
 package de.aivot.prosuna.backend.process.models;
 
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.MapUtils;
+import jakarta.annotation.Nonnull;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -27,6 +30,8 @@ public class ProcessExecutionData extends HashMap<String, Object> implements Clo
     public static final String PROCESS_DATA_KEY = "$";
     public static final String PROCESS_METADATA_KEY = "$$";
     public static final String NODE_RESULTS_KEY = "_";
+    /** The key of the identities within {@link #PROCESS_METADATA_KEY}. */
+    public static final String IDENTITIES_KEY = "identities";
 
     public static final String[] PROCESS_EXEC_DATA_KEYS = {
             PROCESS_DATA_KEY,
@@ -114,6 +119,28 @@ public class ProcessExecutionData extends HashMap<String, Object> implements Clo
     public ProcessExecutionData addProcessMetadata(Object processMetadata) {
         put(PROCESS_METADATA_KEY, processMetadata);
         return this;
+    }
+
+    /**
+     * Provides the identities of a form under "$$.identities" before its process instance exists, in the structure that
+     * ProcessDataService uses for running instances. Identities already contained in the data win.
+     */
+    @Nonnull
+    public ProcessExecutionData withIdentities(@Nonnull IdentityDataMap identities) {
+        var metadata = new HashMap<>(getProcessMetadata());
+        metadata.putIfAbsent(IDENTITIES_KEY, identities.isEmpty()
+                ? new HashMap<>()
+                : JsonMapperFactory.Utils.convertToMap(identities));
+
+        var copy = new ProcessExecutionData();
+        copy.putAll(this);
+        return copy.addProcessMetadata(metadata);
+    }
+
+    /** Returns the identities under "$$.identities" by their ID, or an empty map without identities. */
+    @Nonnull
+    public Map<?, ?> getIdentities() {
+        return getProcessMetadata().get(IDENTITIES_KEY) instanceof Map<?, ?> identities ? identities : Map.of();
     }
 
     public ProcessExecutionData addNodeResults(ProcessNodeEntity node, Object nodeResults) {

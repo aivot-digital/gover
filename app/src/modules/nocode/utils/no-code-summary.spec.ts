@@ -381,6 +381,15 @@ describe('summarizeNoCode', () => {
             .toBe('nicht (nicht Falsch)');
     });
 
+    it('names the identity provider and falls back to its identifier', () => {
+        const provider = operator('identity-provider-present', 'eine Identität von #0 ist vorhanden', 1);
+        const operand = expression('identity-provider-present', literal('muk'));
+        const identityProviderOptions = [{value: 'muk', label: 'Mein Unternehmenskonto'}];
+        expect(summarizeNoCode(operand, [], [provider], {identityProviderOptions}).text)
+            .toBe('eine Identität von „Mein Unternehmenskonto“ ist vorhanden');
+        expect(summarizeNoCode(operand, [], [provider]).text).toBe('eine Identität von „muk“ ist vorhanden');
+    });
+
     it('preserves nested date arithmetic and parameter option labels', () => {
         const subtract = dateArithmetic();
         const today = operator('create-today', 'heutiges Datum', 0);
