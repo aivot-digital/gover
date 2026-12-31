@@ -33,6 +33,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInpu
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.MapPointInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.NumberInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElementColumn;
@@ -152,6 +153,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -3919,6 +3921,11 @@ class DataReviewActionNodeV1Test {
         assertSettled(new DateRangeInputElement(), Map.of("start", "2026-01-01", "end", "2026-01-31"), Map.of("start", "2026-01-05", "end", "2026-01-31"),
                 Map.of("start", "2026-01-02", "end", "2026-01-31"));
 
+        // A point has no parts. Its address can stay the same after a small move.
+        var point = Map.of("latitude", 52.1, "longitude", 10.1, "address", "Weg 1");
+        var movedPoint = Map.of("latitude", 52.2, "longitude", 10.2, "address", "Weg 2");
+        assertSettled(new MapPointInputElement(), point, movedPoint, Map.of("latitude", 52.3, "longitude", 10.2, "address", "Weg 2"));
+
         assertOpen(new ChipInputElement(), List.of("a"), List.of("a", "c"), List.of("a", "c", "d"));
         assertSettled(new ChipInputElement(), List.of("a"), List.of("a", "c"), List.of("a", "d"));
 
@@ -3986,6 +3993,58 @@ class DataReviewActionNodeV1Test {
      *
      * @return the ID of the field with the rating
      */
+    /** Its source can change such a value in every round, also while the participant objects to the field that contains it. */
+    @Test
+    void aCorrectionOfALockedComputedValueStaysOpenUntilTheParticipantAgrees() throws Exception {
+        for (var isTable : List.of(true, false)) {
+            for (var isGroup : List.of(true, false)) {
+                for (var isCorrectedAgain : List.of(false, true)) {
+                    for (var answer : isGroup ? List.of("changed", "kept", "agreed") : List.of("kept", "agreed")) {
+                        BaseInputElement<?> source = isTable ? table("source", "firstName") : new ChipInputElement();
+                        source.setId("source");
+                        source.setLabel("Quelle");
+                        source.setDestinationKey("source");
+                        BaseInputElement<?> copy = isTable ? table("copy", "firstName") : new ChipInputElement();
+                        copy.setId("copy");
+                        copy.setLabel("Kopie");
+                        copy.setDestinationKey("copy");
+                        copy.setDisabled(true);
+                        copy.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("source")));
+                        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+                        configuration.dataDefinition = isGroup
+                                ? group("data", (BaseFormElement) source, dynamic("person", "element.children", text("name", "Name"), (BaseFormElement) copy))
+                                : group("data", (BaseFormElement) source, (BaseFormElement) copy);
+                        Function<List<String>, Object> names = values -> isTable ? people(values.toArray(String[]::new)) : values;
+                        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                                .setProcessData(new HashMap<>(Map.of("source", names.apply(List.of("Ada")), "copy", names.apply(List.of("Ada")), "name", "Ida")));
+                        var id = isGroup ? "person" : "copy";
+
+                        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral("source", names.apply(List.of("Ada", "Kim", "Tom"))).putLiteral("name", "Eva")
+                                .putLiteral(choice("source"), "corrected").putLiteral(note("source"), "Laut Register").putLiteral(choice(id), "corrected").putLiteral(note(id), "Laut Register"));
+                        participantEvent(participantView(), participantView().data().putLiteral("source", names.apply(List.of("Ada"))).putLiteral(choice("source"), "changed")
+                                .putLiteral(choice(id), "kept").putLiteral(note(id), "Das stimmt nicht"));
+                        var again = staffView().data().putLiteral(note("source"), "Doch").putLiteral(note(id), "Doch");
+                        if (isCorrectedAgain) {
+                            again.putLiteral("source", names.apply(List.of("Ada", "Zoe"))).putLiteral("name", "Evi");
+                        }
+                        List.of("source", id).forEach(field -> again.putLiteral(choice(field), isCorrectedAgain ? "corrected" : "correction_needed"));
+                        staffEvent(EVENT_REQUEST_CORRECTION, again);
+                        participantEvent(participantView(), participantView().data().putLiteral("source", names.apply(List.of("Bob"))).putLiteral(choice("source"), "changed")
+                                .putLiteral("name", "changed".equals(answer) ? "Ute" : participantView().data().getLiteral("name"))
+                                .putLiteral(choice(id), answer).putLiteral(note(id), "Das stimmt nicht"));
+
+                        var message = "table: %s, group: %s, corrected again: %s, answer: %s".formatted(isTable, isGroup, isCorrectedAgain, answer);
+                        assertEquals(!"agreed".equals(answer), DataReviewState.from(task.getNodeData()).proposals().containsKey("copy"), message);
+                        if ("agreed".equals(answer)) {
+                            staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("source"), "correct").putLiteral(choice(id), "correct"));
+                            assertEquals(json(Map.of("copy", names.apply(List.of("Bob")))).get("copy"), json(task.getProcessData()).get("copy"), message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private String objectAndAnswer(BaseInputElement<?> field, boolean isGroup, Object value, Object corrected, Object answer) throws Exception {
         field.setId("field");
         field.setLabel("Feld");

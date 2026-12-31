@@ -1800,6 +1800,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(),
                             new Proposal(field.id(), field.id(), field.label(), null, List.of()), proposals)));
         }
+        // The values of the others can have changed without staff.
+        var values = review.state().values();
+        if (values != null) {
+            proposals.replaceAll((key, proposal) -> proposal != review.state().proposals().get(key) ? proposal : proposal.withParts(DataReviewPart.follow(
+                    proposal.parts(), DataReviewForm.valueAt(values, key), DataReviewForm.valueAt(review.derived().getEffectiveValues(), key))));
+        }
         return proposals;
     }
 
@@ -2220,13 +2226,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         openProposals.entrySet().removeIf(entry -> {
             var key = entry.getKey();
             var proposal = entry.getValue();
-            if (keptFieldIds.contains(proposal.decidedBy())) {
-                return false;
-            }
+            var isKept = keptFieldIds.contains(proposal.decidedBy());
             if (proposal.parts().isEmpty()) {
-                return isChanged(key, proposal, trusted, current, addedRows);
+                return !isKept && isChanged(key, proposal, trusted, current, addedRows);
             }
-            entry.setValue(proposal.withParts(DataReviewPart.stillInPlace(proposal.parts(), DataReviewForm.valueAt(trusted, key), DataReviewForm.valueAt(current, key))));
+            var shown = DataReviewForm.valueAt(trusted, key);
+            var answer = DataReviewForm.valueAt(current, key);
+            var parts = DataReviewPart.follow(proposal.parts(), DataReviewForm.valueAt(review.state().values(), key), shown);
+            entry.setValue(proposal.withParts(isKept ? DataReviewPart.follow(parts, shown, answer) : DataReviewPart.stillInPlace(parts, shown, answer)));
             return entry.getValue().parts().isEmpty();
         });
         var history = new ArrayList<>(entries);
