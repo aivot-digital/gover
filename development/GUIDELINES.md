@@ -127,7 +127,7 @@ Clients can take a while between this check and the request, for example to load
 
 Staff can lock or terminate the instance during the call. A result that arrives for a locked instance is stored and the process continues after unlocking. A result that arrives after the task has ended is discarded and noted in the history. The platform never repeats an interrupted call, because its external effects are unknown: a task whose backend has not reported for five minutes fails with the history entry „Ergebnis unbekannt“ and staff decide whether to run it again. An instance with an executing task cannot be deleted, except by ending its test session.
 
-`PROSUNA_PROCESS_EXECUTION_CONCURRENCY` (default 4) limits how many of these nodes one backend runs at the same time. Each of them can need two database connections for a moment, for example while a file is uploaded and its request is checked. If you raise the value, keep `PROSUNA_DB_MAX_POOL_SIZE` well above twice as many. On shutdown, running nodes get `PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT` (default `PT25S`) to finish; the container platform must allow more time than that.
+`PROSUNA_PROCESS_EXECUTION_CONCURRENCY` (default 4) limits how many of these nodes one backend runs at the same time. Each of them needs a database connection for a moment whenever it checks a request or stores something. If you raise the value, keep `PROSUNA_DB_MAX_POOL_SIZE` well above it. On shutdown, running nodes get `PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT` (default `PT25S`) to finish; the container platform must allow more time than that.
 
 # Process Node Ports
 
