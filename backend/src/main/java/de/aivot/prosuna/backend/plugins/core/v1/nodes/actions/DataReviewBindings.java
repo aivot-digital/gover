@@ -98,6 +98,23 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         return new DataReviewBindings(inputs, inputFields, rows);
     }
 
+    /** The IDs of the rows that the form has shown or that a default computed, by the key of the list. */
+    @Nonnull
+    Map<String, Set<String>> knownRows() {
+        var rows = new TreeMap<String, Set<String>>();
+        computedRows.forEach((key, ids) -> rows.put(key, new TreeSet<>(ids)));
+        for (var key : inputs.keySet()) {
+            // The key of an input in a row is <list>/<row>/<input>, and each further list around it adds another <list>/<row>/.
+            var parts = key.split("/");
+            for (var index = 1; index < parts.length; index += 2) {
+                if (!parts[index].isEmpty()) {
+                    rows.computeIfAbsent(String.join("/", List.of(parts).subList(0, index)), list -> new TreeSet<>()).add(parts[index]);
+                }
+            }
+        }
+        return rows;
+    }
+
     /**
      * Removes what somebody entered while an input stood for other data: its value and the rating of its field with the
      * comments. The value of the current binding applies then, and the field needs another rating. The choice to edit a

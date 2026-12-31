@@ -152,6 +152,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -3234,6 +3235,113 @@ class DataReviewActionNodeV1Test {
                 assertNull(staffView().data().getLiteral(choice("person")));
             }
         }
+    }
+
+    @Test
+    void aGroupInARowThatSwitchesToALongerArrayKeepsItsCompleteRecords() throws Exception {
+        useChildren();
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setDestinationKey(null);
+        list.setChildren(List.of(text("name", "Name", "people[*].name"), dynamic("work",
+                "[{...element.children[0], destinationKey: (ctx.effectiveValues.name === 'Kim' ? 'jobs' : 'next') + '[*].title'}]", text("title", "Beruf"))));
+        configuration.dataDefinition = group("data", list);
+        var jobs = List.of(Map.of("title", "Bäckerei", "ref", 1));
+        var next = List.of(Map.of("title", "Schule", "ref", 1), Map.of("title", "Amt", "ref", 2));
+
+        for (var ratesEachField : List.of(true, false)) {
+            task.setProcessData(new HashMap<>(Map.of("people", List.of(Map.of("name", "Kim", "ref", 1)), "jobs", jobs, "next", next)))
+                    .setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>());
+            var update = staffView().data().putLiteral(choice("children"), "correct");
+            putInRow(update, 0, "name", "Robin");
+            putInRow(update, 0, choice("name"), "corrected");
+            putInRow(update, 0, note("name"), "Laut Register");
+            putInRow(update, 0, choice("work"), "correct");
+            var shown = DataReviewForm.rows(deriveStaffInputs(staffView(), update).getEffectiveValues().get("children"));
+            assertEquals(List.of("Schule", "Amt"), shown.stream().map(row -> row.getValues().get("title")).toList());
+
+            if (ratesEachField) {
+                // The form sends a row once somebody rates one of its fields.
+                var entered = rows(update);
+                shown.stream().filter(row -> entered.stream().noneMatch(known -> known.getId().equals(row.getId())))
+                        .forEach(row -> entered.add(new ReplicatingContainerLayoutElementValue().setId(row.getId()).setValues(new AuthoredElementValues())));
+                rows(update).forEach(row -> List.of("name", "work").forEach(id -> {
+                    if (row.getValues().getLiteral(choice(id)) == null) row.getValues().putLiteral(choice(id), "correct");
+                }));
+            } else {
+                staffEvent(EVENT_CONFIRM_REMAINING, update);
+                update = staffView().data();
+            }
+            staffEvent(EVENT_ACCEPT, update);
+
+            assertEquals(List.of(Map.of("name", "Robin", "ref", 1)), withoutEmptyRecords(task.getProcessData().get("people")));
+            assertEquals(jobs, task.getProcessData().get("jobs"));
+            assertEquals(next, task.getProcessData().get("next"));
+        }
+    }
+
+    /** The arrays before and after the switch have different lengths, and all of their records contain a reference. */
+    @Test
+    void arraysOfAnyLengthStayCompleteWhenAGroupInARowSwitchesBetweenThem() throws Exception {
+        useChildren();
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setDestinationKey(null);
+        list.setChildren(List.of(text("name", "Name", "people[*].name"), dynamic("work",
+                "[{...element.children[0], destinationKey: (ctx.effectiveValues.name === 'Kim' ? 'jobs' : 'next') + '[*].title'}]", text("title", "Beruf"))));
+        for (var isGrouped : List.of(false, true)) {
+            configuration.dataDefinition = group("data", isGrouped ? dynamic("household", "element.children", list) : list);
+            for (var isParticipant : List.of(false, true)) {
+                for (var peopleCount : List.of(1, 2)) {
+                    for (var jobCount : List.of(1, 3)) {
+                        var people = records("name", "Kim", peopleCount);
+                        var jobs = records("title", "Job", jobCount);
+                        var next = records("title", "Next", 4 - jobCount);
+                        task.setProcessData(new HashMap<>(Map.of("people", people, "jobs", jobs, "next", next)))
+                                .setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff);
+                        var update = staffView().data();
+                        if (isGrouped) {
+                            update.putLiteral(choice("household"), isParticipant ? "correction_needed" : "corrected").putLiteral(note("household"), "Laut Register");
+                        } else {
+                            putInRow(update, 0, choice("name"), isParticipant ? "correction_needed" : "corrected");
+                            putInRow(update, 0, note("name"), "Laut Register");
+                        }
+                        if (isParticipant) {
+                            staffEvent(EVENT_CONFIRM_REMAINING, update);
+                            staffEvent(EVENT_REQUEST_CORRECTION, staffView().data());
+                            var view = participantView();
+                            var input = view.data();
+                            if (isGrouped) {
+                                input.putLiteral(choice("household"), "changed");
+                            } else {
+                                putInRow(input, 0, choice("name"), "changed");
+                            }
+                            putInRow(input, 0, "name", "Robin");
+                            // The first attempt shows the data of the other array.
+                            participantErrors(view, input);
+                            participantEvent(view, input);
+                            update = staffView().data();
+                        } else {
+                            putInRow(update, 0, "name", "Robin");
+                        }
+                        var name = (isGrouped ? "grouped " : "") + (isParticipant ? "participant " : "staff ") + people.size() + jobs.size() + next.size();
+                        staffEvent(EVENT_CONFIRM_REMAINING, deriveAgain(update));
+                        staffEvent(EVENT_ACCEPT, staffView().data());
+
+                        var expected = new ArrayList<>(people);
+                        expected.set(0, Map.of("name", "Robin", "ref", 1));
+                        assertEquals(expected, withoutEmptyRecords(task.getProcessData().get("people")), name);
+                        assertEquals(List.of(jobs, next), List.of(task.getProcessData().get("jobs"), task.getProcessData().get("next")), name);
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<Map<?, ?>> records(String key, String value, int count) {
+        return IntStream.rangeClosed(1, count).<Map<?, ?>>mapToObj(index -> Map.of(key, key.equals("name") ? value : value + index, "ref", index)).toList();
+    }
+
+    private static List<Map<?, ?>> withoutEmptyRecords(Object records) {
+        return withoutEmptyValues(records).stream().filter(record -> !record.isEmpty()).toList();
     }
 
     @Test

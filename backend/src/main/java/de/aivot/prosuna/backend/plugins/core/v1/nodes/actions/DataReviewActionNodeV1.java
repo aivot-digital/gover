@@ -905,12 +905,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(definition, states, field -> staffFrame(context, state, field), field -> staffFrame(context, currentState, field)));
+            var knownRows = bindings.withComputedRows(rowIds(state.computedRows())).knownRows();
+            addNewRows(DataReviewForm.fields(definition, states), "", null, knownRows, trusted, inputs, states, Action.Corrected, replacedFields);
             lockRows(context, currentState, inputs, options, trusted, states, Map.of());
             var computedRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
                 addDefaultRows(definition, state, inputs, options, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
-                addNewRows(DataReviewForm.fields(definition, states), "", null, bindings.withComputedRows(rowIds(state.computedRows())).computedRows(),
-                        trusted, inputs, states, Action.Corrected, replacedFields);
+                addNewRows(DataReviewForm.fields(definition, states), "", null, knownRows, trusted, inputs, states, Action.Corrected, replacedFields);
                 var changedRows = changedRows(context, state, bindings, inputs, trusted, states);
                 lockRows(context, currentState, inputs, options, trusted, states, changedRows);
                 var replaced = new HashMap<>(options.getReplacedElements());
@@ -1589,7 +1590,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var earlierDataKeys = DataReviewForm.dataKeys(earlierInputs.getChildren(), DataReviewForm.literals(earlierValues));
         var inputs = runtimeInputs(definition, derived);
         removeOtherData(inputs.getChildren(), earlierDataKeys, "", earlierValues);
-        putMissingValues(inputs.getChildren(), processValues(inputs, earlierData), earlierValues);
+        var currentValues = processValues(inputs, earlierData);
+        putMissingValues(inputs.getChildren(), currentValues, earlierValues);
+        var isFirstRound = review.state().values() == null;
+        var reviewedValues = addRowsOfOtherArrays(inputs.getChildren(), currentValues, earlierValues, derived.getEffectiveValues(), isFirstRound);
         removeOtherLists(inputs.getChildren(), earlierInputs.getChildren(), earlierValues);
 
         var nodeData = nodeData(context, state);
@@ -1610,16 +1614,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var internalInputs = runtimeInputs(internalDefinition, internalDerived);
             currentFiles.addAll(filesWithoutDataKey(internalInputs, internalValues));
             definitions.add(internalDefinition);
-            values.putAll(internalValues);
             states.putAll(internalDerived.getElementStates());
             removeOtherData(internalInputs.getChildren(), earlierDataKeys, "", earlierValues);
-            putMissingValues(internalInputs.getChildren(), processValues(internalInputs, earlierData), earlierValues);
+            var currentInternalValues = processValues(internalInputs, earlierData);
+            putMissingValues(internalInputs.getChildren(), currentInternalValues, earlierValues);
+            values.putAll(addRowsOfOtherArrays(internalInputs.getChildren(), currentInternalValues, earlierValues, internalValues, isFirstRound));
             removeOtherLists(internalInputs.getChildren(), earlierInputs.getChildren(), earlierValues);
-            writeCheck.addForm(false, internalInputs.getChildren(), internalValues, earlierValues, earlierInputs.getChildren());
+            writeCheck.addForm(false, internalInputs.getChildren(), values, earlierValues, earlierInputs.getChildren());
         }
-        values.putAll(derived.getEffectiveValues());
+        values.putAll(reviewedValues);
         states.putAll(derived.getElementStates());
-        writeCheck.addForm(true, inputs.getChildren(), derived.getEffectiveValues(), earlierValues, earlierInputs.getChildren());
+        writeCheck.addForm(true, inputs.getChildren(), reviewedValues, earlierValues, earlierInputs.getChildren());
         var finalData = new DerivedRuntimeElementData(values, states);
         var affectedFields = writeCheck.findAffectedFields(elementDataTransformService.buildUpdatedProcessData(definitions,
                 finalData, writeCheck.markedData(), earlierValues, earlierInputs.getChildren()));
@@ -1943,6 +1948,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(definition, states, field -> participantFrame(configuration, state, field), field -> participantFrame(configuration, currentState, field)));
+            var knownRows = bindings.withComputedRows(rowIds(state.computedRows())).knownRows();
+            addNewRows(DataReviewForm.fields(definition, states), "", null, knownRows, trusted, inputs, states, Action.Changed, replacedFields);
             lockRows(configuration, currentState, inputs, options, trusted, states);
             var computedRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
@@ -1950,8 +1957,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 removeOutdatedRows(DataReviewForm.fields(definition, states), "", null,
                         bindings.withComputedRows(rowIds(state.computedRows())).withComputedRows(rowIds(computedRows)).computedRows(),
                         trusted, inputs, states, replacedFields);
-                addNewRows(DataReviewForm.fields(definition, states), "", null, bindings.withComputedRows(rowIds(state.computedRows())).computedRows(),
-                        trusted, inputs, states, Action.Changed, replacedFields);
+                addNewRows(DataReviewForm.fields(definition, states), "", null, knownRows, trusted, inputs, states, Action.Changed, replacedFields);
                 lockRows(configuration, currentState, inputs, options, trusted, states);
             }
             return new LockedInputs(states, current, computedRows);
@@ -2009,11 +2015,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * Adds the rows that a default computes for the first time to the inputs of a group. Somebody who edits a group for
-     * another value of it has not decided about the rows of its lists. A list that somebody emptied stays empty.
+     * Adds the rows that the form has not shown yet to the inputs of a group: a default computes them for the first time, or
+     * an edit led to an array with more records. Somebody who edits a group for another value of it has not decided about
+     * the rows of its lists. A list that somebody emptied stays empty.
      *
      * @param group          the group around the row of these fields, or {@code null}
-     * @param knownRows      the IDs of the computed rows that the form had before, by the key of the list
+     * @param knownRows      the IDs of the rows that the form had before, by the key of the list
      * @param editing        the choice that unlocks a group
      * @param replacedFields receives the groups that somebody is editing
      */
@@ -2545,6 +2552,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, lastValues);
         removeOtherData(inputs.getChildren(), lastDataKeys, "", data);
+        addRowsOfNewArrays(inputs.getChildren(), processData, processValues, lastDataKeys, data);
         // Fields that were hidden at the last hand-over have no value there. They take the one from the process data,
         // which would otherwise be lost without a trace once they appear again.
         putMissingValues(inputs.getChildren(), processValues, data);
@@ -2578,6 +2586,94 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 data.putLiteral(id, rows);
             }
         }
+    }
+
+    /**
+     * Adds the rows that only an array contains which the fields in the rows of a list did not address at the last hand-over.
+     * Nobody has seen them yet, let alone removed them.
+     *
+     * shortcut: lists inside of rows do not get these rows. {@link DataReviewWriteCheck} then stops the decision, so load
+     * them here once somebody needs such a structure.
+     */
+    private void addRowsOfNewArrays(@Nonnull List<BaseFormElement> inputs,
+                                    @Nonnull Map<String, Object> processData,
+                                    @Nonnull AuthoredElementValues processValues,
+                                    @Nonnull Map<String, String> lastDataKeys,
+                                    @Nonnull AuthoredElementValues data) {
+        for (var input : inputs) {
+            if (!(input instanceof ReplicatingContainerLayoutElement list) || StringUtils.isNotNullOrEmpty(list.getDestinationKey())
+                    || !(ReplicatingContainerLayoutElement._formatValue(data.getLiteral(list.getId())) instanceof List<ReplicatingContainerLayoutElementValue> rows)) {
+                continue;
+            }
+            var lastList = new ReplicatingContainerLayoutElement();
+            lastList.setId(list.getId());
+            lastDataKeys.entrySet().stream().filter(entry -> entry.getKey().startsWith(list.getId() + "/")).forEach(entry -> {
+                var field = new TextInputElement();
+                field.setId(entry.getKey());
+                field.setDestinationKey(entry.getValue());
+                lastList.addChild(field);
+            });
+            if (lastList.getChildren().isEmpty()) {
+                continue;
+            }
+            var lastValues = elementDataTransformService.buildEffectiveValues(lastList, processData);
+            var lastCount = lastValues.get(list.getId()) instanceof List<?> lastRows ? lastRows.size() : 0;
+            Stream.ofNullable(ReplicatingContainerLayoutElement._formatValue(processValues.getLiteral(list.getId()))).flatMap(List::stream).skip(lastCount).forEach(rows::add);
+            data.putLiteral(list.getId(), rows);
+        }
+    }
+
+    /**
+     * Completes the rows of lists whose fields address other arrays after a correction than before. These arrays can have
+     * different lengths, and the final write needs every row to find its record.
+     *
+     * @param currentValues the process data for the current inputs
+     * @param earlierValues the process data for the earlier inputs. They get the rows that only the current arrays have,
+     *                      without values if the review does not show them.
+     * @param isFirstRound  whether the review started with the rows of the earlier arrays. Later on, a row that is
+     *                      missing was removed.
+     * @return the values of the review with an empty row for each one that only the earlier arrays have
+     */
+    @Nonnull
+    private static Map<String, Object> addRowsOfOtherArrays(@Nonnull List<BaseFormElement> inputs,
+                                                            @Nonnull AuthoredElementValues currentValues,
+                                                            @Nonnull AuthoredElementValues earlierValues,
+                                                            @Nonnull Map<String, Object> values,
+                                                            boolean isFirstRound) {
+        var completed = new EffectiveElementValues();
+        completed.putAll(values);
+        for (var input : inputs) {
+            var id = input.getId();
+            if (!(input instanceof ReplicatingContainerLayoutElement list) || !values.containsKey(id)) {
+                continue;
+            }
+            var rows = new ArrayList<>(DataReviewForm.rows(values.get(id)));
+            var rowIds = DataReviewForm.rowIds(values.get(id));
+            var currentRows = Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of());
+            var earlierRows = new ArrayList<>(Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(earlierValues.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of()));
+            if (isFirstRound) {
+                earlierRows.stream().skip(currentRows.size()).filter(row -> !rowIds.contains(row.getId())).forEach(row ->
+                        rows.add(new EffectiveReplicatingContainerLayoutElementValue().setId(row.getId()).setValues(new EffectiveElementValues())));
+            }
+            currentRows.stream().skip(earlierRows.size()).forEach(row ->
+                    earlierRows.add(rowIds.contains(row.getId()) ? row : new ReplicatingContainerLayoutElementValue().setId(row.getId())));
+            for (var index = 0; index < rows.size(); index++) {
+                var row = rows.get(index);
+                var earlierRow = earlierRows.stream().filter(earlier -> earlier.getValues() != null && earlier.getId().equals(row.getId())).findFirst().orElse(null);
+                if (row.getValues() != null && earlierRow != null) {
+                    var rowValues = new EffectiveElementValues();
+                    rowValues.putAll(addRowsOfOtherArrays(list.getRowChildren(row.getId()), rowInputs(currentValues, id, row.getId()), earlierRow.getValues(), row.getValues(), isFirstRound));
+                    rows.set(index, new EffectiveReplicatingContainerLayoutElementValue().setId(row.getId()).setValues(rowValues));
+                }
+            }
+            if (!rows.isEmpty()) {
+                completed.put(id, rows);
+            }
+            if (!earlierRows.isEmpty()) {
+                earlierValues.putLiteral(id, earlierRows);
+            }
+        }
+        return completed;
     }
 
     /**

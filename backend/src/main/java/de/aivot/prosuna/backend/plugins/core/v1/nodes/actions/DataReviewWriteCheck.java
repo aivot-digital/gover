@@ -119,7 +119,7 @@ final class DataReviewWriteCheck {
      *
      * @param isReviewed    whether its rows decide, also about records that the other definition shows as well
      * @param inputs        the inputs of the definition with those of its dynamic structures
-     * @param earlierValues the values on which the rows are based
+     * @param earlierValues the values on which the rows are based. Rows that the form never showed have no values.
      * @param earlierInputs the inputs of the rows in the earlier values
      */
     void addForm(boolean isReviewed, @Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values,
@@ -199,6 +199,8 @@ final class DataReviewWriteCheck {
                         index < 0 ? List.of() : earlierList.getRowChildren(row.getId()), rowScope);
             }
         }
+        // Nobody has seen a row without values, so it was not removed either.
+        openIndices.removeIf(index -> earlierRows.get(index).getValues() == null);
         for (var index : openIndices) {
             var rowScope = rowScope(scope, located, index, listKey, -1, label);
             if (located != null) {
