@@ -2518,8 +2518,10 @@ class DataReviewActionNodeV1Test {
 
         rows(update).subList(0, 2).clear();
         assertNull(changedRowsNotice(update));
+        assertEquals(1, unratedRows(update).size(), "Nobody has seen the new row before, so nobody removed it");
+        rows(update).getLast().getValues().putLiteral(choice("firstName"), "correct");
         staffEvent(EVENT_ACCEPT, update);
-        assertEquals(List.of("Tom", "Eve"), acceptedNames());
+        assertEquals(List.of("Tom", "Eve", "Kai"), acceptedNames());
 
         // Without any computed row left, the earlier ones are outdated as well.
         usePeople("Ada", "Kim");
@@ -3893,6 +3895,159 @@ class DataReviewActionNodeV1Test {
                 assertEquals(isStaff ? "Weg 3" : "Weg 2", task.getProcessData().get("street"));
             }
         }
+    }
+
+    /** Whatever somebody edits in the group, the rows and values that they left alone follow the people. */
+    @Test
+    void untouchedRowsOfAComputedListInAGroupFollowEveryChangeOfTheirSource() throws Exception {
+        var sources = List.of(
+                List.of(List.<String>of(), List.of("Ada")),
+                List.of(List.of("Ada", "Kim"), List.of("Tom", "Kim", "Adele")));
+        for (var hasOwnIds : List.of(true, false)) {
+            for (var isStaff : List.of(true, false)) {
+                for (var source : sources) {
+                    for (var edit : List.of("street", "rename", "remove", "add", "empty")) {
+                        for (var editsFirst : List.of(true, false)) {
+                            var name = String.join(" ", hasOwnIds ? "own IDs," : "", isStaff ? "staff," : "participant,", source.toString(), edit, editsFirst ? "first" : "last");
+                            var expected = namesAfterEdit(source.getFirst(), source.getLast(), edit, editsFirst);
+                            var accepted = acceptFamily(hasOwnIds, isStaff, source, edit, editsFirst);
+                            // The rows only keep the order of the source until somebody adds or removes some. Staff remove outdated ones themselves.
+                            var hasOwnOrder = List.of("remove", "add").contains(edit) || isStaff && !source.getLast().containsAll(source.getFirst());
+                            assertEquals(hasOwnOrder ? expected.stream().sorted().toList() : expected, hasOwnOrder ? accepted.stream().sorted().toList() : accepted, name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void untouchedValuesOfNestedComputedRowsFollowTheirSourceInEveryRound() throws Exception {
+        for (var hasOwnIds : List.of(true, false)) {
+            for (var isGroup : List.of(true, false)) {
+                for (var isHandedOver : List.of(true, false)) {
+                    usePets();
+                    var children = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+                    // Ada becomes Adele and keeps her ID. Her second animal changes with her name.
+                    children.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of("""
+                            ctx.effectiveValues.people.map(row => ({id: 'person-' + row.firstName[0], values: {firstName: row.firstName,
+                                pets: ['Bello', row.firstName === 'Ada' ? 'Mia' : 'Rex'].map((petName, index) => (%s))}}))
+                            """.formatted(hasOwnIds ? "{id: 'pet-' + index, values: {petName}}" : "{petName}"))));
+                    configuration.dataDefinition = group("data", table("people", "firstName"), isGroup ? dynamic("family", "element.children", children) : children);
+                    task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                            .setProcessData(new HashMap<>(Map.of("people", people("Ada"))));
+                    var update = staffView().data();
+                    showDerivedRows(update);
+                    deriveAgain(update);
+                    update.putLiteral(choice(isGroup ? "family" : "children"), isGroup ? "corrected" : "correct").putLiteral(note("family"), "Laut Pass");
+                    var bello = pets(update, 0).getFirst().getValues().putLiteral("petName", "Bella");
+                    if (!isGroup) {
+                        bello.putLiteral(choice("petName"), "corrected").putLiteral(note("petName"), "Laut Pass");
+                    }
+                    deriveAgain(update);
+                    if (isHandedOver) {
+                        staffEvent(EVENT_CONFIRM_REMAINING, update.putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Rufname?"));
+                        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data());
+                        var view = participantView();
+                        var input = view.data().putLiteral("people", people("Adele")).putLiteral(choice("people"), "changed").putLiteral(choice(isGroup ? "family" : "children"), "kept");
+                        if (!isGroup) {
+                            pets(input, 0).getFirst().getValues().putLiteral(choice("petName"), "kept");
+                        }
+                        participantEvent(view, input);
+                        update = staffView().data();
+                    } else {
+                        correctPeople(update, "Adele");
+                    }
+                    deriveAgain(update);
+                    if (!hasOwnIds && isGroup && !isHandedOver) {
+                        // Without an ID of its own, Rex is another animal than Mia. Staff remove outdated rows themselves.
+                        pets(update, 0).removeIf(pet -> "Mia".equals(pet.getValues().getLiteral("petName")));
+                    }
+                    staffEvent(EVENT_CONFIRM_REMAINING, update);
+                    staffEvent(EVENT_ACCEPT, staffView().data());
+
+                    assertEquals(List.of(Map.of("firstName", "Adele", "pets", List.of(Map.of("petName", "Bella"), Map.of("petName", "Rex")))),
+                            task.getProcessData().get("children"), "own IDs: " + hasOwnIds + ", group: " + isGroup + ", handed over: " + isHandedOver);
+                }
+            }
+        }
+    }
+
+    /** The people of the source with what somebody edited: Kim becomes Kimberly or is removed, and Bob is added. */
+    private static List<String> namesAfterEdit(List<String> before, List<String> after, String edit, boolean editsFirst) {
+        var shown = editsFirst ? before : after;
+        if (edit.equals("empty")) {
+            return shown.isEmpty() ? after : List.of();
+        }
+        var names = new ArrayList<>(after);
+        if (shown.contains("Kim") && edit.equals("rename")) {
+            names.replaceAll(name -> name.equals("Kim") ? "Kimberly" : name);
+        } else if (shown.contains("Kim") && edit.equals("remove")) {
+            names.remove("Kim");
+        } else if (edit.equals("add")) {
+            names.add("Bob");
+        }
+        return names;
+    }
+
+    /** Edits the group and changes the people in one of both orders, and returns the names in the accepted list. */
+    private List<String> acceptFamily(boolean hasOwnIds, boolean isStaff, List<List<String>> source, String edit, boolean editsFirst) throws Exception {
+        useFamily();
+        task.getProcessData().put("people", people(source.getFirst().toArray(String[]::new)));
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setValue(new ElementValueFunctions()
+                .setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of("(ctx.effectiveValues.people ?? []).map(row => ("
+                        + (hasOwnIds ? "{id: 'person-' + row.firstName[0], values: {firstName: row.firstName}}" : "{firstName: row.firstName}") + "))")));
+        var request = staffView().data();
+        List.of("people", "family").forEach(id -> request.putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Bitte prüfen"));
+        staffEvent(EVENT_REQUEST_CORRECTION, request);
+        var view = participantView();
+        var input = view.data();
+        if (isStaff) {
+            List.of("people", "family").forEach(id -> input.putLiteral(choice(id), "kept").putLiteral(note(id), "Stimmt so"));
+            participantEvent(view, input);
+        }
+
+        var update = isStaff ? staffView().data() : input;
+        update.putLiteral(choice("family"), isStaff ? "corrected" : "changed").putLiteral(note("family"), "Laut Akte");
+        for (var isEdit : List.of(editsFirst, !editsFirst)) {
+            if (isEdit) {
+                update.putLiteral("street", "Weg 2");
+                var rows = update.getLiteral("children") == null ? new ArrayList<ReplicatingContainerLayoutElementValue>() : rows(update);
+                var kim = rows.stream().filter(row -> "Kim".equals(row.getValues().getLiteral("firstName"))).findFirst();
+                switch (edit) {
+                    case "rename" -> kim.ifPresent(row -> row.getValues().putLiteral("firstName", "Kimberly"));
+                    case "remove" -> kim.ifPresent(rows::remove);
+                    case "add" -> rows.add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001").setValues(new AuthoredElementValues().putLiteral("firstName", "Bob")));
+                    case "empty" -> rows.clear();
+                    default -> { }
+                }
+                update.putLiteral("children", rows.isEmpty() ? null : rows);
+            } else {
+                update.putLiteral("people", people(source.getLast().toArray(String[]::new))).putLiteral(choice("people"), isStaff ? "corrected" : "changed").putLiteral(note("people"), "Laut Register");
+            }
+            // The form derives after each edit and takes over the inputs that the server replaces.
+            if (isStaff) {
+                deriveStaffInputs(staffView(), update);
+            } else {
+                deriveLikeTheController(view, update);
+            }
+            if (isStaff && !isEdit && update.getLiteral("children") != null) {
+                // Staff remove the rows themselves whose person is not in the source anymore.
+                var rows = rows(update);
+                rows.removeIf(row -> row.getValues().getLiteral("firstName") instanceof String person && source.getFirst().contains(person) && !source.getLast().contains(person));
+                update.putLiteral("children", rows.isEmpty() ? null : rows);
+            }
+        }
+        if (isStaff) {
+            othersCorrect(update);
+        } else {
+            participantEvent(view, update);
+            update = othersCorrect(staffView().data());
+        }
+        staffEvent(EVENT_ACCEPT, update);
+        assertEquals(people(source.getLast().toArray(String[]::new)), task.getProcessData().get("people"));
+        assertEquals("Weg 2", task.getProcessData().get("street"));
+        return task.getProcessData().get("children") == null ? List.of() : acceptedNames().stream().map(String::valueOf).toList();
     }
 
     @Test
