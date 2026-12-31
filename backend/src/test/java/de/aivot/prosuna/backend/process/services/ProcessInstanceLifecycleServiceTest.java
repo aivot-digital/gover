@@ -263,7 +263,7 @@ class ProcessInstanceLifecycleServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"AwaitingPayment", "Failed", "Restarted", "DeadlineExceeded"})
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Executing", "AwaitingPayment", "Failed", "Restarted", "DeadlineExceeded"})
     void requiresFreshPaymentConfirmationAndRecordsTheRefundWarning(ProcessTaskStatus status) throws Exception {
         locked();
         grant(PROCESS_INSTANCE_TERMINATE);

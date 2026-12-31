@@ -34,11 +34,16 @@ public class ProcessTaskPaymentService {
         }
     }
 
-    /** A queued restart has not consumed the original payment yet. A completed retry reuses its key. */
+    /**
+     * A queued restart has not consumed the original payment yet. A completed retry reuses its key. An executing task can
+     * already have a confirmed payment, but nobody has received its address before the result is stored, so it is not
+     * reported as pending.
+     */
     @Nonnull
     public PaymentReview review(@Nonnull List<ProcessInstanceTaskEntity> tasks) {
         var completed = new HashSet<String>();
         var attempts = new LinkedHashMap<String, Long>();
+        var executing = new HashSet<Long>();
         for (var task : tasks) {
             var key = transactionKey(task);
             if (key == null) continue;
@@ -46,6 +51,10 @@ public class ProcessTaskPaymentService {
                 case Completed -> completed.add(key);
                 // Keep the original attempt stable across reads, even if a failed retry copied its runtime data.
                 case AwaitingPayment, Failed, Restarted, DeadlineExceeded -> attempts.merge(key, task.getId(), Long::min);
+                case Executing -> {
+                    executing.add(task.getId());
+                    attempts.merge(key, task.getId(), Long::min);
+                }
             }
         }
         attempts.keySet().removeAll(completed);
@@ -56,7 +65,8 @@ public class ProcessTaskPaymentService {
             var taskId = attempts.get(transaction.getKey());
             if (transaction.getStatus() == XBezahldienstStatus.PAYED) {
                 paid.put(taskId, transaction);
-            } else if (transaction.getStatus() == XBezahldienstStatus.INITIAL && transaction.getPaymentInformation() != null) {
+            } else if (transaction.getStatus() == XBezahldienstStatus.INITIAL && transaction.getPaymentInformation() != null
+                    && !executing.contains(taskId)) {
                 // A deadline ends the task, but a payment already started at the provider can still succeed. Without
                 // payment information, nobody has received the address of the payment page.
                 pending.add(taskId);

@@ -427,8 +427,7 @@ class ProcessExecutionPostgresTest {
         when(audits.createScopedAuditService(any(), anyString())).thenReturn(audit);
         when(audit.create()).thenAnswer(call -> AuditLogPayload.create(audit));
         when(versions.findById(any())).thenReturn(Optional.of(new ProcessVersionEntity()));
-        var payments = mock(ProcessTaskPaymentService.class);
-        when(payments.review(anyList())).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(), List.of()));
+        var payments = new ProcessTaskPaymentService(storedPayments, mock(ProsunaConfig.class));
         lifecycle = new ProcessInstanceLifecycleService(execution, mock(PermissionService.class), instances, tasks, versions,
                 nodes, events, requests, requestService, attachments,
                 new ProcessInterventionAttachmentService(mock(FileUploadMultipartInputService.class),
@@ -1244,7 +1243,7 @@ class ProcessExecutionPostgresTest {
                 awaitWaitingStatement();
             };
             locking.complete(startIntervention(context.getThisProcessInstance().getId(), ProcessInstanceIntervention.InstanceLocked,
-                    ProcessInstanceStatus.Running, List.of(), new MockMultipartFile("files", "nachweis.pdf", null, new byte[]{1})));
+                    ProcessInstanceStatus.Running, List.of(), List.of(), new MockMultipartFile("files", "nachweis.pdf", null, new byte[]{1})));
             awaitLatch(uploading);
             storeAttachment(context);
         };
@@ -2125,16 +2124,16 @@ class ProcessExecutionPostgresTest {
         var id = staffTask();
         var earlier = taskId(id);
         sql.update("update process_instance_tasks set status = ?, runtime_data = '{\"" + PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY
-                + "\": \"zahlung-1\"}' where id = ?", ProcessTaskStatus.Restarted.getDatabaseValue(), earlier);
+                + "\": \"erste-zahlung\"}' where id = ?", ProcessTaskStatus.Restarted.getDatabaseValue(), earlier);
         sql.update("insert into payment_transactions (key, payment_provider_key, payment_request, payment_information, redirect_url, created, updated) "
-                + "values ('zahlung-1', ?, '{\"requestId\": \"anfrage-1\"}', '{\"status\": \"INITIAL\"}', '', now(), now())", provider.getKey());
+                + "values ('erste-zahlung', ?, '{\"requestId\": \"anfrage-1\"}', '{\"status\": \"INITIAL\"}', '', now(), now())", provider.getKey());
         sql.update("insert into process_instance_tasks (access_key, process_instance_id, process_id, process_version, process_node_id, status, started, assigned_user_id, restart_for_task_id) "
                 + "select gen_random_uuid()::text, process_instance_id, process_id, process_version, process_node_id, ?, now(), assigned_user_id, id "
                 + "from process_instance_tasks where id = ?", ProcessTaskStatus.AwaitingStaff.getDatabaseValue(), earlier);
         var confirmation = new AtomicReference<Future<?>>();
         var definition = mock(PaymentProviderDefinition.class);
         when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenAnswer(call -> {
-            confirmation.set(changeUntilAwaited("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'zahlung-1'",
+            confirmation.set(changeUntilAwaited("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'erste-zahlung'",
                     "select id from process_instances where id = " + id + " for update"));
             var request = new XBezahldienstePaymentRequest();
             request.setRandomRequestId();
@@ -2149,7 +2148,7 @@ class ProcessExecutionPostgresTest {
         verify(communication, never()).sendMessageToEmail(anyString(), any());
         assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
         // Nothing remains of the new payment, which staff would have to look for at the provider.
-        assertEquals(List.of("zahlung-1"), sql.queryForList("select key from payment_transactions where payment_provider_key = ?", String.class, provider.getKey()));
+        assertEquals(List.of("erste-zahlung"), sql.queryForList("select key from payment_transactions where payment_provider_key = ?", String.class, provider.getKey()));
         assertEquals(List.of(), sql.queryForList("select id from process_instance_tasks where id = ? and jsonb_exists(runtime_data, ?)",
                 Long.class, taskId(id), PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
     }
@@ -2193,6 +2192,50 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of("Vorgang manuell beendet", "Ergebnis nicht übernommen", "Zahlung prüfen"), historyTitles(id));
         assertNotice(id, "Zahlung prüfen", "mit der Request-ID „anfrage-1“");
         verify(communication, never()).sendMessageToEmail(anyString(), any());
+    }
+
+    /** The confirmation finds a running instance, and ending the instance removes the request to resume the task. */
+    @Test
+    void terminationAfterAConfirmationDuringTheCallRequiresReviewAndLeavesTheRefundNotice() throws Exception {
+        var provider = paymentProvider();
+        var definition = mock(PaymentProviderDefinition.class);
+        var request = new XBezahldienstePaymentRequest();
+        request.setRandomRequestId();
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenReturn(request);
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            var information = new XBezahldienstePaymentInformation();
+            information.setStatus(XBezahldienstStatus.INITIAL);
+            var answer = new XBezahldienstePaymentTransaction();
+            answer.setPaymentInformation(information);
+            return answer;
+        });
+        var requestPayment = requestPayment(provider, definition);
+        slow.staffCall = context -> {
+            var result = requestPayment.run(context);
+            sql.update("update payment_transactions set payment_information = jsonb_set(payment_information, '{status}', '\"PAYED\"') where payment_provider_key = ?", provider.getKey());
+            slow.entered.release();
+            try {
+                slow.answer.await();
+            } catch (InterruptedException exception) {
+                throw new IllegalStateException(exception);
+            }
+            return result;
+        };
+        var id = staffTask();
+        var sending = send(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+
+        var conflict = failureOf(startIntervention(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running, List.of(), List.of()));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals(Map.of("reason", "payments_changed", "paidTaskIds", List.of(taskId(id)), "pendingPaymentTaskIds", List.of()), conflict.getDetails());
+        assertEquals(List.of(ProcessTaskStatus.Executing), taskStatuses(id));
+
+        startIntervention(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running, List.of(taskId(id)), List.of()).get(5, TimeUnit.SECONDS);
+        slow.answer.countDown();
+        assertEquals(HttpStatus.CONFLICT, failureOf(sending).getStatus());
+
+        assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+        assertEquals(List.of("Bestätigte Zahlung bei manueller Beendigung", "Vorgang manuell beendet", "Ergebnis nicht übernommen", "Zahlung prüfen"), historyTitles(id));
     }
 
     /** The task was executed and stored before, so the earlier outcome must not be mistaken for the one of this action. */
@@ -2362,18 +2405,18 @@ class ProcessExecutionPostgresTest {
                            ProcessInstanceInterventionRequest.DeadlineChange... deadlines) {
         try {
             // Staff do not wait for the running call.
-            startIntervention(id, action, expected, List.of(deadlines)).get(5, TimeUnit.SECONDS);
+            startIntervention(id, action, expected, List.of(), List.of(deadlines)).get(5, TimeUnit.SECONDS);
         } catch (Exception exception) {
             throw new AssertionError(exception);
         }
     }
 
-    private Future<?> startIntervention(long id, ProcessInstanceIntervention action, ProcessInstanceStatus expected,
+    private Future<?> startIntervention(long id, ProcessInstanceIntervention action, ProcessInstanceStatus expected, List<Long> paidTaskIds,
                                         List<ProcessInstanceInterventionRequest.DeadlineChange> deadlines, MultipartFile... evidence) {
         var lock = sql.queryForList("select max(id) from process_instance_events where process_instance_id = ? and event_type = 'InstanceLocked'",
                 Long.class, id).getFirst();
         return staff.submit(() -> lifecycle.intervene(id, new UserEntity().setId(userId),
-                new ProcessInstanceInterventionRequest(action, expected, lock, List.of(), List.of(), "Prüfung", deadlines), evidence));
+                new ProcessInstanceInterventionRequest(action, expected, lock, paidTaskIds, List.of(), "Prüfung", deadlines), evidence));
     }
 
     private ProcessWorkRequestWorker otherBackend() {

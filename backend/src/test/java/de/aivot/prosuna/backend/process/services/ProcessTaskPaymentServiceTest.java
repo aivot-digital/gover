@@ -44,12 +44,15 @@ class ProcessTaskPaymentServiceTest {
     void onlyUnprocessedPaymentsRequireReview() {
         for (var status : ProcessTaskStatus.values()) {
             var paid = service.review(List.of(task.setStatus(status))).paid();
-            assertEquals(Set.of(ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Failed,
+            assertEquals(Set.of(ProcessTaskStatus.Executing, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Failed,
                     ProcessTaskStatus.Restarted, ProcessTaskStatus.DeadlineExceeded).contains(status)
                     ? Map.of(9L, transaction) : Map.of(), paid, status.name());
         }
         when(transaction.getStatus()).thenReturn(XBezahldienstStatus.INITIAL);
         assertTrue(service.review(List.of(task.setStatus(ProcessTaskStatus.AwaitingPayment))).paid().isEmpty());
+        // Nobody has received the address of the payment page before the result of the task is stored.
+        assertEquals(new ProcessTaskPaymentService.PaymentReview(Map.of(), List.of()),
+                service.review(List.of(task.setStatus(ProcessTaskStatus.Executing))));
     }
 
     @Test
