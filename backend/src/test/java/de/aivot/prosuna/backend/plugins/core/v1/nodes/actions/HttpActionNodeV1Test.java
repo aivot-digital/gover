@@ -373,7 +373,7 @@ class HttpActionNodeV1Test {
         assertEquals(exception.getMessage(), event.getMessage());
         assertEquals(exception.getCause().getMessage(), event.getDetails().get("causeMessage"));
         // A file response only reads the size limit of the attachment storage; nothing is stored.
-        verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
+        verify(processInstanceAttachmentService, never()).create(any(), any());
         verifyNoInteractions(processInstanceAttachmentSetService);
     }
 
@@ -545,14 +545,13 @@ class HttpActionNodeV1Test {
         when(httpService.request(eq(HttpMethod.GET), any(), any(), any(), anyLong(), any(), anyBoolean()))
                 .thenReturn(ResponseEntity.ok("file".getBytes(StandardCharsets.UTF_8)));
         var cause = ResponseException.internalServerError("internal storage detail 100%");
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class))).thenThrow(cause);
+        when(processInstanceAttachmentService.create(any(), any())).thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
                 () -> node.init(context(baseConfig("GET", "https://prosuna.test/file", "file", "200"))));
 
         assertEquals("Die als Datei empfangene HTTP-Antwort konnte nicht als Anlage zum Vorgang gespeichert werden.", exception.getMessage());
         assertSame(cause, exception.getCause());
-        verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
     }
 
     @Test
@@ -561,10 +560,8 @@ class HttpActionNodeV1Test {
                 .thenReturn(ResponseEntity.ok()
                         .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''ant%00wort.pdf")
                         .body("pdf".getBytes(StandardCharsets.UTF_8)));
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(1));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()));
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()));
 
         var result = node.init(context(baseConfig("GET", "https://prosuna.test/file", "file", "200")));
 
@@ -580,18 +577,14 @@ class HttpActionNodeV1Test {
                         .header(HttpHeaders.CONTENT_TYPE, "application/pdf")
                         .body("pdf".getBytes(StandardCharsets.UTF_8)));
 
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
+        when(processInstanceAttachmentService.create(any(), any()))
                 .thenAnswer(invocation -> {
-                    var attachment = invocation.getArgument(0, ProcessInstanceAttachmentEntity.class);
+                    var attachment = invocation.getArgument(1, ProcessInstanceAttachmentEntity.class);
                     return attachment
                             .setKey(UUID.randomUUID())
                             .setStorageProviderId(7)
                             .setStoragePathFromRoot("attachments/document.pdf");
                 });
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation
-                        .getArgument(0, ProcessInstanceAttachmentSetEntity.class)
-                        .setId(321));
 
         var configuration = baseConfig("GET", "https://prosuna.test/file", "file", "200");
         configuration.responseConfig.responseFileName = "document.pdf";
@@ -1039,10 +1032,8 @@ class HttpActionNodeV1Test {
     void init_ShouldReadAtMostTheConfiguredSizeForJsonAndTheAttachmentLimitForFiles() throws Exception {
         stubOkResponse(HttpMethod.GET);
         when(processInstanceAttachmentService.getEffectiveMaxFileSizeInBytes()).thenReturn(50L * 1024 * 1024);
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(1));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()));
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()));
 
         node.init(context(baseConfig("GET", "https://prosuna.test/api", "text", "200")));
         node.init(context(baseConfig("GET", "https://prosuna.test/file.pdf", "file", "200")));

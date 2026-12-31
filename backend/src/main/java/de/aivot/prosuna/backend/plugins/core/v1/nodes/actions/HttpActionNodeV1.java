@@ -929,22 +929,19 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
             ProcessInstanceAttachmentEntity attachment;
             try {
-                var attachmentSet = processInstanceAttachmentSetService.create(
+                attachment = processInstanceAttachmentService.create(
                         new ProcessInstanceAttachmentSetEntity()
                                 .setName(fileName)
                                 .setDataKey(context.getThisNode().getDataKey())
                                 .setProcessInstanceId(context.getThisProcessInstance().getId())
-                                .setProcessInstanceTaskId(context.getThisTask().getId())
-                );
-
-                attachment = processInstanceAttachmentService.create(
+                                .setProcessInstanceTaskId(context.getThisTask().getId()),
                         ProcessInstanceAttachmentEntity.of(
                                 fileName,
                                 1,
                                 context.getThisProcessInstance().getId(),
                                 context.getThisTask().getId(),
                                 responseBytes
-                        ).setAttachmentSetId(attachmentSet.getId())
+                        )
                 );
             } catch (ResponseException e) {
                 throw new ProcessNodeExecutionExceptionUnknown(

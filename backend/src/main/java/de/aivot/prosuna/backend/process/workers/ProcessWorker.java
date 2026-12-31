@@ -585,6 +585,7 @@ public class ProcessWorker {
                         StringUtils.quote(pending.node().resolveName(pending.definition()))
                 );
             }
+            attachments.publishAttachmentsOfAttempt(task);
             handleResult(pending.node(), pending.definition(), context.getConfigurationOfExecutingNode(), logger, instance,
                     task.getPreviousProcessInstanceTaskId(), task.getPreviousProcessNodeId(), result, task);
             processInstanceRepository.save(instance.setStatus(instanceStatus));

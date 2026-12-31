@@ -173,8 +173,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -183,6 +185,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -250,6 +253,8 @@ class ProcessExecutionPostgresTest {
     private ProcessInstanceEventLogService eventLog;
     private ProcessInstanceAttachmentService storedAttachments;
     private volatile Runnable onUpload = () -> {};
+    private boolean separateAttachmentSet;
+    private final Set<String> storedFiles = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
     void setup() throws Exception {
@@ -300,11 +305,15 @@ class ProcessExecutionPostgresTest {
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
         var storage = storage();
         storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage, storageConfiguration(), instances,
-                new ProcessNodeExecutionLoggerFactory(events, null), attachmentSets, transactions, DataSize.ofMegabytes(1));
+                new ProcessNodeExecutionLoggerFactory(events, null), attachmentSets, commits, DataSize.ofMegabytes(1));
         doAnswer(call -> {
             storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
             return null;
         }).when(attachments).deleteAttachmentsOfAttempt(any());
+        doAnswer(call -> {
+            storedAttachments.publishAttachmentsOfAttempt(call.getArgument(0));
+            return null;
+        }).when(attachments).publishAttachmentsOfAttempt(any());
         var handler = new ProcessNodeExecutionResultHandler(null, requestService, null, instances, null, tasks, edges, null, null,
                 nodes, definitions, null, null, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null);
         worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, data,
@@ -736,29 +745,32 @@ class ProcessExecutionPostgresTest {
         return config;
     }
 
-    /** Elements outside the transaction store attachments at once, so a restart or a later element could still use them. */
+    /** Elements outside the transaction store attachments before their result. */
     @ParameterizedTest
     @ValueSource(strings = {"failed", "failed while locked", "not storable", "terminated", "terminated and not storable", "interrupted"})
     void attachmentsAreDeletedIfTheResultIsNotUsed(String end) throws Exception {
         slow.storing = this::storeAttachment;
-        slow.beforeOutcome = () -> assertEquals(1, attachmentRows.count());
         if (end.startsWith("failed")) slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
-        var id = startSlowCall();
-        switch (end) {
-            case "failed while locked" -> intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
-            case "not storable" -> when(edges.findByFromNodeIdAndViaPort(any(), any())).thenThrow(new IllegalStateException("unexpected"));
-            case "terminated" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
-            case "terminated and not storable" -> {
-                intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
-                var unexpected = new IllegalStateException("unexpected");
-                doThrow(unexpected, unexpected, unexpected).doAnswer(call -> {
-                    storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
-                    return null;
-                }).when(attachments).deleteAttachmentsOfAttempt(any());
+        slow.beforeOutcome = () -> {
+            assertEquals(1, attachmentRows.count());
+            var id = slow.lastInstanceId;
+            switch (end) {
+                case "failed while locked" -> intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
+                case "not storable" -> when(edges.findByFromNodeIdAndViaPort(any(), any())).thenThrow(new IllegalStateException("unexpected"));
+                case "terminated" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                case "terminated and not storable" -> {
+                    intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                    var unexpected = new IllegalStateException("unexpected");
+                    doThrow(unexpected, unexpected, unexpected).doAnswer(call -> {
+                        storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
+                        return null;
+                    }).when(attachments).deleteAttachmentsOfAttempt(any());
+                }
+                case "interrupted" -> interrupt(id);
+                default -> { }
             }
-            case "interrupted" -> interrupt(id);
-            default -> { }
-        }
+        };
+        var id = startSlowCall();
 
         finishCalls();
 
@@ -784,22 +796,133 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, storedAttachments.findAllByAttachmentSetId(attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").getFirst().getId()).size());
     }
 
-    /** The interrupted attempt still runs here and stores its attachment while the next attempt runs. */
+    /** Another element, a script or the attachment list must not use a file before the result it belongs to. */
     @Test
-    void lateAttachmentOfAnInterruptedAttemptDoesNotReachTheNextOne() throws Exception {
+    void attachmentsBecomeVisibleTogetherWithTheResult() throws Exception {
+        var beforeOutcome = new CopyOnWriteArrayList<Integer>();
         slow.storing = this::storeAttachment;
+        slow.beforeOutcome = () -> {
+            beforeOutcome.add(tasksOfReadableAttachments(slow.lastInstanceId).size());
+            beforeOutcome.add(attachmentRows.findAllByProcessInstanceIdAndRemovedAtIsNull(slow.lastInstanceId).size());
+        };
         var id = startSlowCall();
-        interrupt(id);
-        restarts.restartFailedInstance(id, userId, () -> {});
-        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
-        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
 
         finishCalls();
 
-        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
-        var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
-        assertEquals(List.of(completed), attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
-        assertEquals(1, attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").size());
+        assertEquals(List.of(0, 0), beforeOutcome);
+        assertEquals(1, tasksOfReadableAttachments(id).size());
+        assertEquals(1, storedFiles.size());
+        // Nothing deletes the file of an accepted result later.
+        sql.update("update process_instance_attachments set deletion_due_at = deletion_due_at - interval '2 days'");
+        storedAttachments.retryOverdueAttachmentDeletions();
+        assertEquals(1, tasksOfReadableAttachments(id).size());
+    }
+
+    /** The interrupted attempt still runs here. It stops while it uploads its file, or right after storing it. */
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void lateAttachmentOfAnInterruptedAttemptIsNeverReadable(boolean duringUpload, boolean separateSet) throws Exception {
+        separateAttachmentSet = separateSet;
+        var paused = new CountDownLatch(1);
+        var resumed = new CountDownLatch(1);
+        var firstAttempt = new AtomicBoolean(true);
+        Runnable pause = () -> {
+            paused.countDown();
+            awaitLatch(resumed);
+        };
+        slow.storing = context -> {
+            var first = firstAttempt.getAndSet(false);
+            onUpload = first && duringUpload ? pause : () -> {};
+            storeAttachment(context);
+            if (first && !duringUpload) pause.run();
+        };
+        slow.answer.countDown();
+        var id = instance(slowNodeId);
+        deliver(id);
+        assertTrue(paused.await(5, TimeUnit.SECONDS));
+
+        interrupt(id);
+        assertEquals(List.of(), tasksOfReadableAttachments(id));
+        restarts.restartFailedInstance(id, userId, () -> {});
+        consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
+        await().until(() -> taskStatuses(id).equals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed)));
+
+        var completed = List.of(sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id));
+        assertEquals(completed, tasksOfReadableAttachments(id));
+        resumed.countDown();
+        finishCalls();
+
+        assertEquals(completed, tasksOfReadableAttachments(id));
+        assertEquals(completed, attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
+        assertEquals(1, attachmentSets.count());
+        assertEquals(1, storedFiles.size());
+        assertEquals(1, sql.queryForObject("select count(*) from storage_index_items", Integer.class));
+        assertEquals(1, historyTitles(id).stream().filter("Ausführung ohne Ergebnis beendet"::equals).count()
+                + historyTitles(id).stream().filter("Ergebnis nicht übernommen"::equals).count());
+    }
+
+    /** Without an attachment, no later cleanup would find the file. */
+    @ParameterizedTest
+    @CsvSource({"interrupted, false", "interrupted, true", "terminated, false", "terminated, true", "deleted, false", "deleted, true", "not storable, false"})
+    void fileIsDeletedIfItsAttachmentCannotBeStored(String end, boolean separateSet) throws Exception {
+        separateAttachmentSet = separateSet;
+        slow.storing = this::storeAttachment;
+        onUpload = () -> {
+            switch (end) {
+                case "interrupted" -> interrupt(slow.lastInstanceId);
+                case "terminated" -> intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                case "deleted" -> sql.update("delete from process_instances where id = ?", slow.lastInstanceId);
+                default -> sql.update("alter table process_instance_attachments add constraint test_rejected check (file_name <> 'antwort.pdf') not valid");
+            }
+        };
+        startSlowCall();
+        try {
+            finishCalls();
+        } finally {
+            sql.update("alter table process_instance_attachments drop constraint if exists test_rejected");
+        }
+
+        assertEquals(Set.of(), storedFiles);
+        assertEquals(0, sql.queryForObject("select count(*) from storage_index_items", Integer.class));
+        assertEquals(0, attachmentRows.count());
+        assertEquals(0, attachmentSets.count());
+    }
+
+    /** If only the acknowledgement of the commit was lost, the attachment still refers to its file. */
+    @Test
+    void fileStaysWithAnAttachmentWhoseCommitWasNotAcknowledged() throws Exception {
+        slow.storing = context -> {
+            commits.loseAcknowledgements(Thread.currentThread(), 1);
+            storeAttachment(context);
+        };
+        var id = startSlowCall();
+
+        finishCalls();
+
+        // The attempt failed, so its attachment and file were deleted together.
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(1, eventsTitled(id, "Anlage zur Löschung vorgemerkt"));
+        assertEquals(0, attachmentRows.count());
+        assertEquals(Set.of(), storedFiles);
+    }
+
+    /** The backend can stop before it decides about an attachment of a task that staff have already ended. */
+    @Test
+    void attachmentThatNobodyDecidedAboutIsDeletedLater() throws Exception {
+        slow.storing = this::storeAttachment;
+        doThrow(new IllegalStateException("stopped")).when(attachments).deleteAttachmentsOfAttempt(any());
+        slow.beforeOutcome = () -> intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+        var id = startSlowCall();
+        finishCalls();
+
+        assertEquals(List.of(), tasksOfReadableAttachments(id));
+        storedAttachments.retryOverdueAttachmentDeletions();
+        assertEquals(1, attachmentRows.count());
+        sql.update("update process_instance_attachments set deletion_due_at = deletion_due_at - interval '2 days'");
+        storedAttachments.retryOverdueAttachmentDeletions();
+        assertEquals(0, attachmentRows.count());
+        assertEquals(0, attachmentSets.count());
+        assertEquals(Set.of(), storedFiles);
     }
 
     /** The foreign keys of what an element stores refer to the instance, so storing waits for whoever holds its lock. */
@@ -887,14 +1010,25 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(instanceId));
     }
 
+    /** The files that an element or a script gets for the data key of the element. */
+    private List<Long> tasksOfReadableAttachments(long instanceId) {
+        return new ProcessInstanceAttachmentSetService(attachmentSets).findAllByProcessInstanceIdAndDataKey(instanceId, "antwort").stream()
+                .flatMap(set -> storedAttachments.findAllByAttachmentSetId(set.getId()).stream())
+                .map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList();
+    }
+
     private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {
         var instanceId = context.getThisProcessInstance().getId();
         var taskId = context.getThisTask().getId();
         try {
-            var set = new ProcessInstanceAttachmentSetService(attachmentSets).create(new ProcessInstanceAttachmentSetEntity()
-                    .setDataKey("antwort").setName("Antwort").setProcessInstanceId(instanceId).setProcessInstanceTaskId(taskId));
-            storedAttachments.create(ProcessInstanceAttachmentEntity.of("antwort.pdf", 1, instanceId, taskId, new byte[]{1})
-                    .setAttachmentSetId(set.getId()));
+            var set = new ProcessInstanceAttachmentSetEntity()
+                    .setDataKey("antwort").setName("Antwort").setProcessInstanceId(instanceId).setProcessInstanceTaskId(taskId);
+            var attachment = ProcessInstanceAttachmentEntity.of("antwort.pdf", 1, instanceId, taskId, new byte[]{1});
+            if (separateAttachmentSet) {
+                storedAttachments.create(attachment.setAttachmentSetId(new ProcessInstanceAttachmentSetService(attachmentSets).create(set).getId()));
+            } else {
+                storedAttachments.create(set, attachment);
+            }
         } catch (ResponseException exception) {
             throw new IllegalStateException(exception);
         }
@@ -920,12 +1054,17 @@ class ProcessExecutionPostgresTest {
         when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
             onUpload.run();
             String path = call.getArgument(1);
+            storedFiles.add(path);
             index.update("insert into storage_index_items (storage_provider_id, storage_provider_type, path_from_root, directory, filename, metadata) "
                     + "values (1, 0, ?, false, 'antwort.pdf', '{}')", path);
             return new StorageDocument(path, "antwort.pdf", 1L, StorageItemMetadata.empty());
         });
-        doAnswer(call -> index.update("delete from storage_index_items where path_from_root = ?", call.<String>getArgument(1)))
-                .when(storage).deleteDocument(any(), anyString());
+        doAnswer(call -> {
+            String path = call.getArgument(1);
+            storedFiles.remove(path);
+            index.update("delete from storage_index_items where path_from_root = ?", path);
+            return null;
+        }).when(storage).deleteDocument(any(), anyString());
         return storage;
     }
 
