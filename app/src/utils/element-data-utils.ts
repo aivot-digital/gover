@@ -264,7 +264,7 @@ export interface ElementErrorSuppressionTarget {
  * @param displayedData the derived data of the form before the change, because a dynamic structure can contain other
  *     children than the definition, also in each row, and because the previous values lack the rows that only the server
  *     computed so far
- * @param includeNewRows whether all values of rows that the previous values lack count as changed, e.g. because the
+ * @param includeNewRows whether all values of rows that the form did not have before count as changed, e.g. because the
  *     server restored and changed a removed row
  */
 export function collectChangedElementErrorSuppressionTargets(
@@ -297,7 +297,9 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
 
-    if (!deepEquals(previousValue, nextValue)) {
+    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out.
+    const isStillEmpty = [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
+    if (!isStillEmpty && !deepEquals(previousValue, nextValue)) {
         targets.push({
             elementId: currentElement.id,
             parentRows,
@@ -316,7 +318,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
             const nextRow = nextRows[nextRowIndex];
             const displayedRow = resolvePreviousReplicatingContainerRow(displayedRows, nextRow, nextRowIndex);
             const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex) ??
-                (includeNewRows ? {} : displayedRow);
+                displayedRow ?? (includeNewRows ? {} : undefined);
             if (previousRow === undefined) {
                 continue;
             }
