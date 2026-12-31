@@ -9,6 +9,9 @@ interface ConfirmDialogProps {
     title: string;
     onCancel: () => void;
     onConfirm?: () => void;
+    /** Shows a second button that also confirms, but in another way, such as saving without an offered adjustment. */
+    onConfirmAlternative?: () => void;
+    alternativeButtonText?: string;
     onExited?: () => void;
     disableRestoreFocus?: boolean;
     confirmDisabled?: boolean;
@@ -126,6 +129,17 @@ export function ConfirmDialog(props: PropsWithChildren<ConfirmDialogProps>): Rea
                 >
                     {props.confirmButtonText || (props.isDestructive ? 'Löschen' : 'Bestätigen')}
                 </Button>
+
+                {
+                    props.onConfirmAlternative != null &&
+                    <Button
+                        onClick={props.onConfirmAlternative}
+                        disabled={isConfirmDisabled || props.busy}
+                        variant="outlined"
+                    >
+                        {props.alternativeButtonText}
+                    </Button>
+                }
 
                 {
                     !props.hideCancelButton &&
