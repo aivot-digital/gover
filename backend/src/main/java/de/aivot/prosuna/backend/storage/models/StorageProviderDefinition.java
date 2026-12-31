@@ -328,6 +328,19 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
     void deleteFolder(@Nonnull T config, @Nonnull String pathFromRoot) throws StorageException;
 
     /**
+     * Ermittelt den Pfad, unter dem {@link #storeDocument} ein Dokument tatsächlich ablegt. Speicheranbieter, die Dateinamen beim Speichern anpassen, müssen diese Methode
+     * überschreiben. Der Pfad wird schon vor dem Speichern benötigt: Er wird festgehalten, damit Mitarbeitende die Datei nach einer Unterbrechung finden, und er ordnet
+     * gleichzeitige Uploads demselben Indexeintrag zu.
+     *
+     * @param pathFromRoot Der normalisierte Pfad, der an {@link #storeDocument} übergeben wird.
+     * @return Der Pfad, den das von {@link #storeDocument} zurückgegebene Dokument haben wird.
+     */
+    @Nonnull
+    default String resolveDocumentPath(@Nonnull String pathFromRoot) {
+        return pathFromRoot;
+    }
+
+    /**
      * Speichert ein Dokument im Speicheranbieter an dem angegebenen Pfad. Der Pfad ist relativ zum Stammverzeichnis des Speicheranbieters und muss mit einem Schrägstrich ("/")
      * beginnen. Beispielsweise würde der Pfad {@code "/ordner1/dokument.pdf"} ein neues Dokument namens "dokument.pdf" innerhalb von "ordner1" erstellen oder aktualisieren.
      * <p>

@@ -40,6 +40,40 @@ public interface StorageIndexItemRepository extends JpaRepository<StorageIndexIt
                                @Param("expectedUpdated") Instant expectedUpdated,
                                @Param("updated") Instant updated);
 
+    /** Returns when the item was last changed. Reading only this value keeps the item out of the persistence context. */
+    @Query("""
+            select item.updated from StorageIndexItemEntity item
+            where item.storageProviderId = :storageProviderId and item.pathFromRoot = :pathFromRoot
+            """)
+    Optional<Instant> findUpdated(@Param("storageProviderId") Integer storageProviderId,
+                                  @Param("pathFromRoot") String pathFromRoot);
+
+    /** Adds the item unless its path is already indexed. Waits for a transaction that is just adding it. */
+    @Modifying
+    @Query("""
+            insert into StorageIndexItemEntity (storageProviderId, storageProviderType, pathFromRoot, directory, filename,
+                                                mimeType, sizeInBytes, missing, metadata, created, updated)
+            values (:#{#item.storageProviderId}, :#{#item.storageProviderType}, :#{#item.pathFromRoot}, :#{#item.directory},
+                    :#{#item.filename}, :#{#item.mimeType}, :#{#item.sizeInBytes}, :#{#item.missing}, :#{#item.metadata},
+                    :#{#item.created}, :#{#item.updated})
+            on conflict do nothing
+            """)
+    int insertIfAbsent(@Param("item") StorageIndexItemEntity item);
+
+    /** Replaces the item only if it was not changed since {@code expectedUpdated} was read. */
+    @Modifying
+    @Query("""
+            update StorageIndexItemEntity item
+            set item.storageProviderType = :#{#item.storageProviderType}, item.directory = :#{#item.directory},
+                item.filename = :#{#item.filename}, item.mimeType = :#{#item.mimeType}, item.sizeInBytes = :#{#item.sizeInBytes},
+                item.missing = :#{#item.missing}, item.metadata = :#{#item.metadata}, item.created = :#{#item.created},
+                item.updated = :#{#item.updated}
+            where item.storageProviderId = :#{#item.storageProviderId}
+              and item.pathFromRoot = :#{#item.pathFromRoot}
+              and item.updated = :expectedUpdated
+            """)
+    int replaceIfUnchanged(@Param("item") StorageIndexItemEntity item, @Param("expectedUpdated") Instant expectedUpdated);
+
     List<StorageIndexItemEntity> findAllByStorageProviderIdAndDirectoryIsTrue(Integer storageProviderId);
 
     @Query(

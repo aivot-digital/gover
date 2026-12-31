@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -21,6 +23,8 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingConta
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionPropertiesV1;
+import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
@@ -52,20 +56,28 @@ import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
+import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
+import de.aivot.prosuna.backend.storage.services.StorageProviderConfigurationService;
 import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -92,7 +104,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -134,8 +148,10 @@ class WriteExternalStorageActionNodeV1Test {
 
         var storageProviderDefinition = mock(StorageProviderDefinition.class);
         when(storageProviderDefinition.getSupportsMetadataAttributes()).thenReturn(false);
+        when(storageProviderDefinition.resolveDocumentPath(anyString())).thenCallRealMethod();
         var metadataStorageProviderDefinition = mock(StorageProviderDefinition.class);
         when(metadataStorageProviderDefinition.getSupportsMetadataAttributes()).thenReturn(true);
+        when(metadataStorageProviderDefinition.resolveDocumentPath(anyString())).thenCallRealMethod();
         when(storageProviderDefinitionService.retrieveProviderDefinition(STORAGE_PROVIDER_DEFINITION_KEY, STORAGE_PROVIDER_DEFINITION_VERSION))
                 .thenReturn(Optional.of(storageProviderDefinition));
         when(storageProviderDefinitionService.retrieveProviderDefinition(METADATA_STORAGE_PROVIDER_DEFINITION_KEY, STORAGE_PROVIDER_DEFINITION_VERSION))
@@ -149,13 +165,14 @@ class WriteExternalStorageActionNodeV1Test {
                 .thenReturn(List.of());
         when(storageService.storeDocument(
                 any(Integer.class),
+                any(),
                 anyString(),
                 any(InputStream.class),
                 any(StorageItemMetadata.class)
         )).thenAnswer(invocation -> {
-            var path = invocation.getArgument(1, String.class);
-            var content = invocation.getArgument(2, InputStream.class).readAllBytes();
-            var metadata = invocation.getArgument(3, StorageItemMetadata.class);
+            var path = invocation.getArgument(2, String.class);
+            var content = invocation.getArgument(3, InputStream.class).readAllBytes();
+            var metadata = invocation.getArgument(4, StorageItemMetadata.class);
             var copiedMetadata = StorageItemMetadata.empty();
             copiedMetadata.putAll(metadata);
             storedDocuments.add(new StoredDocument(path, new String(content, StandardCharsets.UTF_8)));
@@ -455,7 +472,7 @@ class WriteExternalStorageActionNodeV1Test {
                 ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> node.init(context(configuration))
         );
-        verify(storageService, never()).storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
+        verify(storageService, never()).storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
     }
 
     @Test
@@ -505,7 +522,7 @@ class WriteExternalStorageActionNodeV1Test {
         assertEquals(List.of(), result.getNodeData().get("fileNames"));
         assertEquals(List.of(), result.getNodeData().get("results"));
         assertTrue(storedDocuments.isEmpty());
-        verify(storageService, never()).storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
+        verify(storageService, never()).storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
 
         var event = captureSingleEvent(eventRepository);
         assertEquals(ProcessNodeExecutionLogLevel.Info, event.getLevel());
@@ -554,12 +571,12 @@ class WriteExternalStorageActionNodeV1Test {
                 attachmentSetConfig("proofs", SECOND_TARGET_STORAGE_PROVIDER_ID, "/proofs/", true, "Nachweis"));
         var events = new CopyOnWriteArrayList<String>();
         var fails = new AtomicBoolean(true);
-        when(storageService.createFolder(any(), anyString())).thenAnswer(call -> {
-            events.add("folder " + call.getArgument(1));
+        when(storageService.createFolder(any(), any(), anyString())).thenAnswer(call -> {
+            events.add("folder " + call.getArgument(2));
             return null;
         });
-        when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class))).thenAnswer(call -> {
-            String path = call.getArgument(1);
+        when(storageService.storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class))).thenAnswer(call -> {
+            String path = call.getArgument(2);
             events.add("store " + path);
             if (fails.get() && path.endsWith("b.pdf")) throw ResponseException.internalServerError("connection lost");
             return new StorageDocument(path, StringUtils.getLastPathSegment(path), 1L, StorageItemMetadata.empty());
@@ -653,7 +670,7 @@ class WriteExternalStorageActionNodeV1Test {
 
         assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         assertEquals(List.of(), storedDocuments);
-        verify(storageService, never()).createFolder(any(), anyString());
+        verify(storageService, never()).createFolder(any(), any(), anyString());
     }
 
     /** The storage service rejects these paths, too, but only after the earlier files were stored. */
@@ -662,7 +679,9 @@ class WriteExternalStorageActionNodeV1Test {
             "/zwei/../x/, c.pdf, Eintrag 2: Der Pfad „/zwei/../x/c.pdf“ enthält unzulässige Pfadsegmente.",
             "/Rabatt 50%/, c.pdf, Eintrag 2: Der Pfad „/Rabatt 50%/c.pdf“ enthält ungültige Prozentkodierung.",
             // Participants choose the names of the files that they upload.
-            "/zwei/, Rabatt 50%.pdf, Eintrag 2: Der Pfad „/zwei/Rabatt 50%.pdf“ enthält ungültige Prozentkodierung."
+            "/zwei/, Rabatt 50%.pdf, Eintrag 2: Der Pfad „/zwei/Rabatt 50%.pdf“ enthält ungültige Prozentkodierung.",
+            "/zwei/, Rabatt 50%25.pdf, Eintrag 2: Der Pfad „/zwei/Rabatt 50%.pdf“ darf kein Prozentzeichen enthalten.",
+            "/Rabatt 50%25/, c.pdf, Eintrag 2: Der Pfad „/Rabatt 50%/c.pdf“ darf kein Prozentzeichen enthalten."
     })
     void init_StoresNothingIfALaterTargetPathIsInvalid(String folder, String fileName, String message) throws Exception {
         arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
@@ -675,17 +694,116 @@ class WriteExternalStorageActionNodeV1Test {
         assertEquals(message, exception.getMessage());
         assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         assertEquals(List.of(), storedDocuments);
-        verify(storageService, never()).createFolder(any(), anyString());
+        verify(storageService, never()).createFolder(any(), any(), anyString());
     }
 
-    /** The storage service decodes the path, so it must receive it as configured. */
+    /** The local disk replaces characters in file names, so staff would look for another file than the stored one. */
     @Test
-    void init_PassesAnEncodedPercentSignOnUnchanged() throws Exception {
-        arrangeAttachmentSet("documents", 321, attachment("Rabatt 50%25.pdf", 1, 11, "/source/a.pdf"));
+    void init_UsesTheFileNamesOfTheProviderForTheRealStorageService(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        arrangeAttachmentSet("discounts", 322, attachment("Rabatt 50%25.pdf", 1, 11, "/source/b.pdf"));
+        var index = useLocalDisk(root);
+        var recorded = new ArrayList<Map<String, Object>>();
 
-        node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/documents/"))));
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/Prüfung%20A/", true, "Prüfung"),
+                attachmentSetConfig("discounts", TARGET_STORAGE_PROVIDER_ID, "/")), recorded)));
 
-        assertEquals(List.of("/documents/Rabatt 50%25.pdf"), storedDocuments.stream().map(StoredDocument::path).toList());
+        assertEquals(List.of("/Prüfung A/Pruefung-1.pdf", "/Rabatt 50_.pdf"), result.getNodeData().get("storagePathsFromRoot"));
+        assertEquals(List.of("Pruefung-1.pdf", "Rabatt 50_.pdf"), result.getNodeData().get("fileNames"));
+        assertTrue(Files.isRegularFile(root.resolve("Prüfung A/Pruefung-1.pdf")));
+        assertTrue(Files.isRegularFile(root.resolve("Rabatt 50_.pdf")));
+        assertEquals(result.getNodeData().get("results"), recorded.getLast().get("results"));
+        verify(index).insertIfAbsent(argThat(item -> "/Prüfung A/Pruefung-1.pdf".equals(item.getPathFromRoot())));
+        verify(index).insertIfAbsent(argThat(item -> "/Rabatt 50_.pdf".equals(item.getPathFromRoot())));
+    }
+
+    /** The result of the element is lost, so only the recorded path shows staff which file exists. */
+    @Test
+    void init_RecordsThePathOfTheStoredFileIfItsIndexEntryCannotBeSaved(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var cause = new IllegalStateException("internal database detail");
+        when(useLocalDisk(root).insertIfAbsent(any())).thenThrow(cause);
+        var recorded = new ArrayList<Map<String, Object>>();
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(
+                configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/", true, "Prüfung")), recorded)));
+
+        assertSame(cause, exception.getCause());
+        assertTrue(Files.isRegularFile(root.resolve("Pruefung-1.pdf")));
+        assertEquals(List.of(Map.of("results", List.of(Map.of(
+                "storageProviderId", TARGET_STORAGE_PROVIDER_ID, "attachmentSetDataKey", "documents", "targetFolderPath", "/",
+                "storagePathsFromRoot", List.of("/Pruefung-1.pdf"), "fileNames", List.of("Pruefung-1.pdf"), "count", 1)))), recorded);
+    }
+
+    /** A new configuration can point to another place, so the files would be spread over both. */
+    @ParameterizedTest
+    @CsvSource({"/, /", "/eins/, /zwei/"})
+    void init_StoresNoFurtherFileIfTheProviderChangesBetweenTwoFiles(String firstFolder, String secondFolder, @TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        arrangeAttachmentSet("proofs", 322, attachment("b.pdf", 1, 11, "/source/b.pdf"));
+        var index = useLocalDisk(root.resolve("alt"));
+        when(index.insertIfAbsent(argThat(item -> item != null && item.getPathFromRoot().endsWith("a.pdf")))).thenAnswer(call -> {
+            when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(
+                    localDiskProvider(root.resolve("neu")).setLockVersion(2L)));
+            return 1;
+        });
+        var recorded = new ArrayList<Map<String, Object>>();
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, firstFolder),
+                attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, secondFolder)), recorded)));
+
+        assertMayRemainAtTarget("Der Speicheranbieter „Ziel“ (ID 77) wurde während der Ablage geändert. "
+                + "Die Anlage „b.pdf“ und alle folgenden Anlagen wurden deshalb nicht gespeichert.", exception);
+        assertTrue(Files.isRegularFile(Path.of(root + "/alt" + firstFolder + "a.pdf")));
+        assertFalse(Files.exists(root.resolve("neu")));
+        try (var files = Files.walk(root)) {
+            assertEquals(1, files.filter(Files::isRegularFile).count());
+        }
+    }
+
+    /** Runs the element with the real storage service and the real provider. Only the database stands in. */
+    private StorageIndexItemRepository useLocalDisk(Path root) throws Exception {
+        Files.createDirectories(root);
+        var localDisk = new LocalDiskStorageProviderDefinitionV1(new LocalDiskStorageProviderDefinitionPropertiesV1(), storageProviderRepository);
+        when(storageProviderDefinitionService.retrieveProviderDefinition(STORAGE_PROVIDER_DEFINITION_KEY, STORAGE_PROVIDER_DEFINITION_VERSION))
+                .thenReturn(Optional.of(localDisk));
+        when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(localDiskProvider(root).setLockVersion(1L)));
+        var configurations = mock(StorageProviderConfigurationService.class);
+        when(configurations.mapToConfig(any(), eq(localDisk))).thenAnswer(call -> {
+            var config = new LocalDiskStorageProviderDefinitionV1.Config();
+            config.root = (String) call.<StorageProviderEntity>getArgument(0).getConfiguration().getLiteral("root");
+            return config;
+        });
+        var index = mock(StorageIndexItemRepository.class);
+        when(index.insertIfAbsent(any())).thenReturn(1);
+        var realStorageService = spy(new StorageService(storageProviderRepository, storageProviderDefinitionService, configurations, index,
+                mock(AssetRepository.class), mock(KnownExtensionsService.class), mock(AVService.class), mock(PlatformTransactionManager.class),
+                DataSize.ofMegabytes(1)));
+        doAnswer(call -> new ByteArrayInputStream(new byte[1])).when(realStorageService).getDocumentContent(eq(11), anyString());
+        storageService = realStorageService;
+        node = nodeWithTemplateRenderer(templateRenderService);
+        return index;
+    }
+
+    private static StorageProviderEntity localDiskProvider(Path root) {
+        return storageProvider(TARGET_STORAGE_PROVIDER_ID, "Ziel", false)
+                .setMaxFileSizeInBytes(0L)
+                .setConfiguration(new AuthoredElementValues().putLiteral("root", root.toString()));
+    }
+
+    private static ProcessNodeExecutionInitContext<WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig> recordingContext(
+            WriteExternalStorageActionNodeV1.WriteExternalStorageActionNodeConfig configuration,
+            List<Map<String, Object>> recorded
+    ) {
+        return new ProcessNodeExecutionInitContext<>(logger(mock(ProcessInstanceHistoryEventRepository.class)), processNode(),
+                processInstance(), task(), null, new ProcessExecutionData(), configuration, new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    recorded.add(Map.copyOf(nodeData));
+                    call.run();
+                },
+                (step, current, total) -> {});
     }
 
     /** The database can become unavailable between two files. */
@@ -719,25 +837,25 @@ class WriteExternalStorageActionNodeV1Test {
     void init_FolderCreationFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
         arrangeAttachmentSet("documents", 321, attachment("report.pdf", 1, 11, "/source/report.pdf"));
         var cause = ResponseException.internalServerError("internal folder location 100%");
-        when(storageService.createFolder(TARGET_STORAGE_PROVIDER_ID, "/archive/")).thenThrow(cause);
+        when(storageService.createFolder(TARGET_STORAGE_PROVIDER_ID, null, "/archive/")).thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
                 () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/")))));
 
         assertMayRemainAtTarget("Beim Anlegen des Zielordners „/archive/“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
         assertSame(cause, exception.getCause());
-        verify(storageService, never()).storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
+        verify(storageService, never()).storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
     }
 
     @Test
     void init_StorageFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
         arrangeAttachmentSet("documents", 321, attachment("report-100%25.pdf", 1, 11, "/source/report.pdf"));
         var cause = ResponseException.internalServerError("internal storage location 100%");
-        when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
+        when(storageService.storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
                 .thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
-                () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/")))));
+                () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/archive/", true, "Bericht")))));
 
         assertMayRemainAtTarget("Beim Speichern der Anlage „report-100%25.pdf“ beim Speicheranbieter 77 ist ein Fehler aufgetreten.", exception);
         assertSame(cause, exception.getCause());
@@ -748,7 +866,7 @@ class WriteExternalStorageActionNodeV1Test {
     void init_UnexpectedStorageFailureNamesWhatRemainsAtTheTarget() throws Exception {
         arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
         var cause = new IllegalStateException("internal database detail");
-        when(storageService.storeDocument(any(Integer.class), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
+        when(storageService.storeDocument(any(Integer.class), any(), anyString(), any(InputStream.class), any(StorageItemMetadata.class)))
                 .thenThrow(cause);
 
         var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,

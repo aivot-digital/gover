@@ -80,7 +80,7 @@ class ProcessTaskUnassignmentResultHandlerTest {
             assignments, workRequests, communication, instances, versions, tasks, edges, users, taskMail,
             mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class), processes, departments,
             instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
-            new ProsunaConfig(), null, mock(PaymentTransactionRepository.class));
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class));
 
     @BeforeEach
     void setup() throws Exception {

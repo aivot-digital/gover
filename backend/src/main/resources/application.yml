@@ -187,6 +187,11 @@ management:
 
 server:
   port: "${PROSUNA_SERVER_PORT:8080}"
+  tomcat:
+    remoteip:
+      # Comma-separated CIDR ranges of reverse proxies with public addresses, for example 192.0.2.10/32. Tomcat skips
+      # them when it reads the client address from X-Forwarded-For. Proxies with private addresses are always trusted.
+      trusted-proxies: "${PROSUNA_TRUSTED_PROXIES:}"
 
 # Set the properties for the logging
 logging:

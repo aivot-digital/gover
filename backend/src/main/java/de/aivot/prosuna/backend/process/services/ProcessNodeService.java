@@ -35,6 +35,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
@@ -398,14 +399,17 @@ public class ProcessNodeService implements EntityService<ProcessNodeEntity, Inte
             @Nonnull ProcessExecutionData processExecutionData,
             @Nullable ProcessInstanceTaskEntity task
     ) throws ResponseException {
-        return deriveConfiguration(
-                entity,
-                provider,
-                getConfigLayoutElement(entity, provider, user),
-                skipErrors,
-                processExecutionData,
-                InputModeEvaluationContext.Runtime, task
-        );
+        // Task views and resumed tasks evaluate the configuration again, so its scripts must not change data there, either.
+        try (var ignored = provider.runsOutsideTransaction() ? ScriptChangeGuard.readOnly() : null) {
+            return deriveConfiguration(
+                    entity,
+                    provider,
+                    getConfigLayoutElement(entity, provider, user),
+                    skipErrors,
+                    processExecutionData,
+                    InputModeEvaluationContext.Runtime, task
+            );
+        }
     }
 
     @Nonnull

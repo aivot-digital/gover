@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.TestData;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
@@ -26,9 +27,11 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -456,6 +459,51 @@ class WebDavStorageProviderDefinitionV1Test {
         var exception = WebDavStorageProviderDefinitionV1.WebDavClient.connectionFailed(failure);
 
         assertEquals(CONNECTION_FAILED, exception.getMessage());
+    }
+
+    /** An upload first asks for the folder. */
+    @Test
+    void sendsNoFurtherRequestOfAnUploadAfterTheTaskHasEnded() {
+        var client = new FakeWebDavClient();
+        client.propfindResponses.put("/", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/", true, 0L))));
+        var provider = createProvider(client, mock(KnownExtensionsService.class));
+        var config = createConfig();
+        config.baseUrl = "https://example.test/";
+        config.basePath = "/";
+        var checks = new AtomicInteger();
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (checks.incrementAndGet() > 1) return false;
+            request.run();
+            return true;
+        })) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.storeDocument(
+                    config, "/akte.txt", new ByteArrayInputStream(new byte[0]), StorageItemMetadata.empty()));
+        }
+
+        assertEquals(2, checks.get());
+        assertNull(client.putUri);
+    }
+
+    /** The file is at the target, so its details still belong into the result and the storage index. */
+    @Test
+    void readsWhatAnUploadHasCreatedAlthoughTheTaskHasEndedMeanwhile() throws Exception {
+        var client = new FakeWebDavClient();
+        client.propfindResponses.put("/", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/", true, 0L))));
+        client.propfindResponses.put("/akte.txt", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/akte.txt", false, 7L))));
+        var provider = createProvider(client, mock(KnownExtensionsService.class));
+        var config = createConfig();
+        config.baseUrl = "https://example.test/";
+        config.basePath = "/";
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (client.putUri != null) return false;
+            request.run();
+            return true;
+        })) {
+            assertEquals(7L, provider.storeDocument(config, "/akte.txt", new ByteArrayInputStream(new byte[7]), StorageItemMetadata.empty()).getSizeInBytes());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.retrieveDocument(config, "/akte.txt"));
+        }
     }
 
     private static WebDavStorageProviderDefinitionV1.WebDavClient realClient() {

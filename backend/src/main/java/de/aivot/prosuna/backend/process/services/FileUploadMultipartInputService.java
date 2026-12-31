@@ -611,7 +611,7 @@ public class FileUploadMultipartInputService {
     }
 
     @Nullable
-    private static UUID parseAttachmentKey(@Nullable String uri) {
+    public static UUID parseAttachmentKey(@Nullable String uri) {
         if (uri == null || !uri.startsWith(PROCESS_INSTANCE_ATTACHMENT_URI_PREFIX)) {
             return null;
         }

@@ -59,6 +59,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import org.springframework.core.NestedExceptionUtils;
@@ -439,25 +440,25 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     private ProcessNodeExecutionResult initManual(@Nonnull ProcessNodeExecutionInitContext<EMailActionNodeConfig> context,
                                                   @Nonnull EMailActionNodeConfig config) throws ProcessNodeExecutionException {
         var manualContent = requireManualContent(config);
-        var assigneeUserId = assignmentContextAssigneeResolverService
-                .resolveAssignee(
-                        context.getThisNode().getProcessId(),
-                        context.getThisNode().getProcessVersion(),
-                        context.getThisProcessInstance().getId(),
-                        context.getThisNode().getId(),
-                        context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessInstanceTaskId(),
-                        context.getThisProcessInstance().getAssignedUserId(),
-                        manualContent.assignmentContext,
-                        List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
-                )
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
-                        StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
-                ));
 
         return ProcessNodeExecutionResultTaskAssigned
-                .of(assigneeUserId)
+                // The instance can have been reassigned since the element started.
+                .of(currentInstance -> assignmentContextAssigneeResolverService
+                        .resolveAssignee(
+                                context.getThisNode().getProcessId(),
+                                context.getThisNode().getProcessVersion(),
+                                currentInstance.getId(),
+                                context.getThisNode().getId(),
+                                context.getThisTask().getId(),
+                                context.getThisTask().getPreviousProcessInstanceTaskId(),
+                                currentInstance.getAssignedUserId(),
+                                manualContent.assignmentContext,
+                                List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
+                        )
+                        .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
+                                "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                                StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
+                        )))
                 .setNewDeadlineKey(MESSAGE_DISPATCH_DEADLINE.key())
                 .setRuntimeData(new LinkedHashMap<>(context.getThisTask().getRuntimeData()));
     }
@@ -701,6 +702,12 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
             if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
             throw deliveryUnknown(exception);
         } catch (MailException exception) {
+            if (wasPartlySent(exception)) {
+                throw new ProcessNodeExecutionExceptionUnknown(
+                        exception,
+                        "Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen. Prüfen Sie die Adressen, bevor Sie den Versand wiederholen. Sonst erhalten einige Personen die E-Mail doppelt."
+                ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+            }
             if (mayHaveBeenSent(exception)) throw deliveryUnknown(exception);
             throw new ProcessNodeExecutionExceptionUnknown(
                     exception,
@@ -722,6 +729,21 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
                 .setNodeData(metadata);
+    }
+
+    /** With {@code mail.smtp.sendpartial}, the mail server can accept the e-mail although it refuses some addresses. */
+    private static boolean wasPartlySent(@Nonnull MailException exception) {
+        if (!(exception instanceof MailSendException failure)) return false;
+
+        for (Throwable cause : failure.getMessageExceptions()) {
+            // The deepest cause only describes a refused address.
+            for (; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SendFailedException sendFailure
+                        && sendFailure.getValidSentAddresses() != null
+                        && sendFailure.getValidSentAddresses().length > 0) return true;
+            }
+        }
+        return false;
     }
 
     /** Once connected, a timeout or a lost connection leaves open whether the mail server has accepted the e-mail. */
@@ -819,17 +841,14 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         var mailAttachments = new ArrayList<MailAttachmentBytes>();
         for (var attachmentSetDataKey : attachmentSetDataKeys) {
             for (var attachment : resolveProcessAttachmentsBySetDataKey(processInstance, attachmentSetDataKey)) {
-                try (var attachmentContent = storageService.getDocumentContent(
-                        attachment.getStorageProviderId(),
-                        attachment.getStoragePathFromRoot()
-                )) {
+                try {
                     var contentType = MediaTypeFactory
                             .getMediaType(attachment.getFileName())
                             .orElse(MediaType.APPLICATION_OCTET_STREAM);
                     mailAttachments.add(new MailAttachmentBytes(
                             attachment.getFileName(),
                             contentType,
-                            attachmentContent.readAllBytes()
+                            storageService.readDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot())
                     ));
                 } catch (IOException | ResponseException exception) {
                     throw new ProcessNodeExecutionExceptionInvalidConfiguration(

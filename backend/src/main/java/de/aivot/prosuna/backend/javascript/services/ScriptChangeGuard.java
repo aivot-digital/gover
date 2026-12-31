@@ -29,12 +29,17 @@ public final class ScriptChangeGuard {
 
     /**
      * Rejects changes by scripts on this thread until the returned scope is closed. The attempt decides about the changes
-     * that {@link #allowChanges} permits in between. These scopes must not be nested in each other.
+     * that {@link #allowChanges} permits in between. A scope within another keeps the attempt of the outer one.
      */
     @Nonnull
     public static Scope readOnly(@Nonnull Attempt attempt) {
-        RESTRICTION.set(new Restriction(attempt, false));
-        return RESTRICTION::remove;
+        var outer = RESTRICTION.get();
+        if (outer == null) {
+            RESTRICTION.set(new Restriction(attempt, false));
+            return RESTRICTION::remove;
+        }
+        RESTRICTION.set(new Restriction(outer.attempt(), false));
+        return () -> RESTRICTION.set(outer);
     }
 
     /**

@@ -233,7 +233,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
 
                 # Was ist zu beachten?
 
-                Die E-Mail-Adresse für die Einladung dient der Zustellung der Nachricht. Sie wird nicht automatisch als Identität des Vorgangs übernommen. Die Beteiligten geben die konfigurierte Identität beim Aufrufen der Aufgabe gesondert an. Je nach Einstellung erfolgt dies über einen Identitätsanbieter oder durch direkte E-Mail-Eingabe.
+                Die E-Mail-Adresse für die Einladung dient der Zustellung der Nachricht. Sie wird nicht automatisch als Identität des Vorgangs übernommen. Die Beteiligten geben die konfigurierte Identität beim Aufrufen der Aufgabe gesondert an. Je nach Einstellung erfolgt dies über einen Identitätsanbieter oder durch direkte E-Mail-Eingabe. Für die direkte E-Mail-Eingabe können Sie eine Bestätigung mit einem zugesendeten Code verlangen und die erlaubten E-Mail-Adressen einschränken.
 
                 Ist die unter dem konfigurierten Schlüssel erwartete Identität bereits im Vorgang vorhanden, wird sie erneut verwendet. Dann erfolgt der Versand über ihren hinterlegten Zustellweg. Bei einer an ein Anbieterkonto gebundenen Identität ist für die Bearbeitung die Anmeldung mit dem passenden Konto erforderlich.
 

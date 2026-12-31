@@ -93,7 +93,7 @@ class ProcessTaskDeadlineResultHandlerTest {
             edges, users, mail, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
             processes, departments, null, nodes, new BusinessTime(ZoneId.of("Europe/Berlin"), clock),
             mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
-            new ProsunaConfig(), null, mock(PaymentTransactionRepository.class));
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class));
 
     @BeforeEach
     void setup() throws Exception {

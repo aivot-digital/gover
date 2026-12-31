@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -256,7 +257,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
             throw new StorageException("Das übergeordnete WebDAV-Verzeichnis für den Ordner %s existiert nicht.", StringUtils.quote(debugPath(config, normalizedPath)));
         }
 
-        withWebDavPathContext(config, normalizedPath, () -> getClient(config).mkcol(toWebDavUri(config, normalizedPath)));
+        withWebDavPathContext(config, normalizedPath, () -> client(config).mkcol(toWebDavUri(config, normalizedPath)));
 
         return retrieveFolder(config, normalizedPath, false).orElseGet(() -> new StorageFolder(
                 normalizedPath,
@@ -271,7 +272,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
     @Override
     public Optional<StorageFolder> retrieveFolder(@Nonnull Config config, @Nonnull String pathFromRoot, boolean recursive) throws StorageException {
         var normalizedPath = normalizeFolderPath(pathFromRoot);
-        var resources = withWebDavPathContext(config, normalizedPath, () -> getClient(config).propfind(toWebDavUri(config, normalizedPath), 1));
+        var resources = withWebDavPathContext(config, normalizedPath, () -> client(config).propfind(toWebDavUri(config, normalizedPath), 1));
         if (resources.isEmpty()) {
             return Optional.empty();
         }
@@ -361,7 +362,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
                 config,
                 normalizedSourcePath,
                 normalizedTargetPath,
-                () -> getClient(config).move(
+                () -> client(config).move(
                         toWebDavUri(config, normalizedSourcePath),
                         toWebDavUri(config, normalizedTargetPath)
                 )
@@ -400,7 +401,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
                 config,
                 normalizedSourcePath,
                 normalizedTargetPath,
-                () -> getClient(config).copy(
+                () -> client(config).copy(
                         toWebDavUri(config, normalizedSourcePath),
                         toWebDavUri(config, normalizedTargetPath)
                 )
@@ -422,7 +423,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
             throw new StorageException("Das WebDAV-Stammverzeichnis des Speicheranbieters %s kann nicht gelöscht werden.", StringUtils.quote(debugPath(config, normalizedPath)));
         }
 
-        withWebDavPathContext(config, normalizedPath, () -> getClient(config).delete(toWebDavUri(config, normalizedPath)));
+        withWebDavPathContext(config, normalizedPath, () -> client(config).delete(toWebDavUri(config, normalizedPath)));
     }
 
     @Nonnull
@@ -441,9 +442,9 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
                 .determineMimeType(normalizedPath)
                 .orElse(StorageService.UNKNOWN_MIME_TYPE);
 
-        withWebDavPathContext(config, normalizedPath, () -> getClient(config).put(toWebDavUri(config, normalizedPath), data, mimeType));
+        withWebDavPathContext(config, normalizedPath, () -> client(config).put(toWebDavUri(config, normalizedPath), data, mimeType));
 
-        return retrieveDocument(config, normalizedPath).orElseGet(() -> new StorageDocument(
+        return ExternalRequestGuard.followUp(() -> retrieveDocument(config, normalizedPath)).orElseGet(() -> new StorageDocument(
                 normalizedPath,
                 StringUtils.getLastPathSegment(normalizedPath),
                 0L,
@@ -472,7 +473,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
     @Override
     public InputStream retrieveDocumentContent(@Nonnull Config config, @Nonnull String pathFromRoot) throws StorageException {
         var normalizedPath = normalizeDocumentPath(pathFromRoot);
-        return withWebDavPathContext(config, normalizedPath, () -> getClient(config).get(toWebDavUri(config, normalizedPath)));
+        return withWebDavPathContext(config, normalizedPath, () -> client(config).get(toWebDavUri(config, normalizedPath)));
     }
 
     @Override
@@ -507,7 +508,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
                 config,
                 normalizedSourcePath,
                 normalizedTargetPath,
-                () -> getClient(config).move(
+                () -> client(config).move(
                         toWebDavUri(config, normalizedSourcePath),
                         toWebDavUri(config, normalizedTargetPath)
                 )
@@ -545,7 +546,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
                 config,
                 normalizedSourcePath,
                 normalizedTargetPath,
-                () -> getClient(config).copy(
+                () -> client(config).copy(
                         toWebDavUri(config, normalizedSourcePath),
                         toWebDavUri(config, normalizedTargetPath)
                 )
@@ -562,7 +563,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
     @Override
     public void deleteDocument(@Nonnull Config config, @Nonnull String pathFromRoot) throws StorageException {
         var normalizedPath = normalizeDocumentPath(pathFromRoot);
-        withWebDavPathContext(config, normalizedPath, () -> getClient(config).delete(toWebDavUri(config, normalizedPath)));
+        withWebDavPathContext(config, normalizedPath, () -> client(config).delete(toWebDavUri(config, normalizedPath)));
     }
 
     private static <T> T withWebDavPathContext(@Nonnull Config config,
@@ -655,6 +656,13 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
         return basePath + providerPath.substring(1);
     }
 
+    /** The client for a single request. Loading the password takes time, so the gate comes after it. */
+    private WebDavClient client(@Nonnull Config config) throws StorageException {
+        var client = getClient(config);
+        ExternalRequestGuard.beforeDispatch();
+        return client;
+    }
+
     WebDavClient getClient(@Nonnull Config config) throws StorageException {
         UUID secretUUID;
         try {
@@ -705,7 +713,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
     @Nonnull
     private Optional<WebDavResource> retrieveSingleResource(@Nonnull Config config,
                                                             @Nonnull String pathFromRoot) throws StorageException {
-        var resources = withWebDavPathContext(config, pathFromRoot, () -> getClient(config).propfind(toWebDavUri(config, pathFromRoot), 0));
+        var resources = withWebDavPathContext(config, pathFromRoot, () -> client(config).propfind(toWebDavUri(config, pathFromRoot), 0));
         if (resources.isEmpty()) {
             return Optional.empty();
         }

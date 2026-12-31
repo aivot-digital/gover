@@ -97,9 +97,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -1901,7 +1898,7 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
         assertEquals(1, mailService.unassignedSendCount);
-        assertNamedOnlyInTheHistory(logger.awaitException(), "Previous User");
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Previous User");
         assertEquals(1, logger.exceptionCount);
     }
 
@@ -1935,7 +1932,7 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(1, savedTasks.size());
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
-        assertNamedOnlyInTheHistory(logger.awaitException(), "Assigned User");
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Assigned User");
         assertEquals(1, logger.exceptionCount);
     }
 
@@ -2056,7 +2053,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 attachmentService,
                 mock(UserDeputyService.class),
                 prosunaConfig,
-                mock(VDepartmentShadowedService.class),
+                mock(VDepartmentShadowedService.class), null,
                 mock(PaymentTransactionRepository.class)
         );
     }
@@ -2354,18 +2351,11 @@ class ProcessNodeExecutionResultHandlerTest {
 
     private static final class RecordingProcessNodeExecutionLogger extends ProcessNodeExecutionLogger {
         private int exceptionCount;
-        private final BlockingQueue<ProcessNodeExecutionException> exceptions = new LinkedBlockingQueue<>();
+        private final List<ProcessNodeExecutionException> exceptions = new ArrayList<>();
         private final List<RecordedLogEvent> events = new ArrayList<>();
 
         private RecordingProcessNodeExecutionLogger() {
             super(42L, 9L, null, null, null);
-        }
-
-        /** Another thread records a failed mail. */
-        private ProcessNodeExecutionException awaitException() throws InterruptedException {
-            var exception = exceptions.poll(5, TimeUnit.SECONDS);
-            assertNotNull(exception);
-            return exception;
         }
 
         @Override
@@ -2437,6 +2427,11 @@ class ProcessNodeExecutionResultHandlerTest {
         @Override
         public void logException(Exception exception) {
             exceptionCount++;
+        }
+
+        @Override
+        public void logNotificationFailure(ProcessNodeExecutionException exception) {
+            logException(exception);
         }
     }
 

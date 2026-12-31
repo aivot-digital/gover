@@ -24,7 +24,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.util.HtmlUtils;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -133,8 +132,8 @@ public class HtmlTemplateInputElementResolver {
         var path = asset.getStoragePathFromRoot();
         String templateHtml;
         String sourceSha256;
-        try (InputStream docStream = storageService.getDocumentContent(asset.getStorageProviderId(), path)) {
-            var sourceBytes = docStream.readAllBytes();
+        try {
+            var sourceBytes = storageService.readDocument(asset.getStorageProviderId(), path);
             templateHtml = new String(sourceBytes, StandardCharsets.UTF_8);
             sourceSha256 = DigestUtils.sha256Hex(sourceBytes);
         } catch (ResponseException | IOException e) {

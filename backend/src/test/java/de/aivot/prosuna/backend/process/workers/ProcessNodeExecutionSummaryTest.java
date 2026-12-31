@@ -77,7 +77,7 @@ class ProcessNodeExecutionSummaryTest {
             mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class),
             mock(ProcessNodeDefinitionService.class), null, null, mock(ProcessInstanceMailService.class), nodeService, null,
             mock(ProcessInstanceAttachmentService.class), deputies,
-            new ProsunaConfig(), null, mock(PaymentTransactionRepository.class));
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class));
 
     @BeforeEach
     void setup() throws Exception {

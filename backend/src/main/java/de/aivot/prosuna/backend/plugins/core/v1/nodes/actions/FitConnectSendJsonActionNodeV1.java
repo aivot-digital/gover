@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -33,7 +34,11 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.utils.StringUtils;
+import dev.fitko.fitconnect.core.http.api.HttpService;
 import dev.fitko.fitconnect.core.http.api.RestApiException;
+import dev.fitko.fitconnect.core.http.config.HttpConfig;
+import dev.fitko.fitconnect.core.http.config.UserAgentConfig;
+import dev.fitko.fitconnect.core.http.impl.DefaultHttpService;
 import dev.fitko.fitconnect.rest.client.config.FitConnectEnvironment;
 import dev.fitko.fitconnect.rest.model.event.EventState;
 import dev.fitko.fitconnect.rest.model.submission.SentSubmission;
@@ -44,6 +49,8 @@ import dev.fitko.fitconnect.sdk.api.Participant;
 import dev.fitko.fitconnect.sdk.api.SubmissionData;
 import dev.fitko.fitconnect.sdk.api.event.CaseEvent;
 import dev.fitko.fitconnect.sdk.clients.OnlineService;
+import dev.fitko.fitconnect.sdk.config.SdkConfigLoader;
+import dev.fitko.fitconnect.sdk.config.settings.SdkSettings;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
@@ -60,6 +67,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -78,6 +86,7 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
     // Diagnostic element data that describes what was sent, without credentials or contents.
     private static final String NODE_DATA_REQUEST = "request";
     // The SDK limits each request to 30 seconds, but repeats requests, and some of its certificate checks have no limit.
+    // It cannot repeat a request once this limit has expired, see createHttpService.
     private static final Duration SEND_LIMIT = Duration.ofMinutes(5);
 
     private final SecretService secretService;
@@ -319,7 +328,7 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
 
         final CaseEvent status;
         try {
-            // One call for all requests, so staff cannot end the task between sending and the status query.
+            // One call for all requests. If the task ends after the submission, the failed status query names the delivery.
             status = context.runExternalCall(nodeData, ProcessTaskExecutionStep.WaitingForResponse, SEND_LIMIT,
                     () -> send(submission, config.senderClientId, senderClientSecret, environment, environmentName,
                             destinationId, senderDestinationId));
@@ -339,13 +348,13 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                     .filter(Objects::nonNull)
                     .map(problem -> "%s: %s (%s)".formatted(problem.getTitle(), problem.getDetail(), problem.getType()))
                     .collect(Collectors.joining("; "));
-            throw new ProcessNodeExecutionExceptionUnknown(
+            throw ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
                     new ExternalServiceResponseException(problems),
                     "FIT-Connect meldet für die Einreichung an den Zustellpunkt „%s“ in der Umgebung „%s“ den Status „%s“. Dieses Prozesselement setzt den Vorgang nur bei „Eingereicht (SUBMITTED)“ oder „Angenommen (ACCEPTED)“ fort.",
                     destinationId,
                     environmentName,
                     status.state()
-            );
+            ), "Der JSON-Datensatz wurde bereits übergeben. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.");
         }
 
         return ProcessNodeExecutionResultTaskCompleted
@@ -362,9 +371,11 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                            @Nonnull String environmentName,
                            @Nonnull UUID destinationId,
                            @Nonnull UUID senderDestinationId) throws ProcessNodeExecutionException {
+        // A repeated PUT request can fail after the first one has been delivered.
+        final var handedIn = new AtomicBoolean();
         final OnlineService onlineService;
         try {
-            onlineService = createOnlineService(clientId, clientSecret, environment, senderDestinationId);
+            onlineService = createOnlineService(clientId, clientSecret, environment, senderDestinationId, () -> handedIn.set(true));
         } catch (Exception e) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
@@ -378,6 +389,8 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         try {
             sentSubmission = onlineService.send(submission);
         } catch (Exception e) {
+            // If the task ended before the submission was handed in, there is nothing to check.
+            if (!handedIn.get()) ExternalRequestGuard.requireNoneRefused();
             if (hasRestCause(e, RestApiException::isNotFound)) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
@@ -415,17 +428,43 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         }
     }
 
+    /** @param onHandIn runs before each PUT request, because only these hand in the submission */
     @Nonnull
     OnlineService createOnlineService(@Nonnull String clientId,
                                       @Nonnull String clientSecret,
                                       @Nonnull FitConnectEnvironment environment,
-                                      @Nonnull UUID senderDestinationId) {
+                                      @Nonnull UUID senderDestinationId,
+                                      @Nonnull Runnable onHandIn) {
         return FitConnectSdk
                 .fromConfigBuilder()
                 .credentials(clientId, clientSecret)
                 .environment(environment)
+                .customization()
+                .withCustomHttpService(createHttpService(onHandIn))
                 .build()
                 .onlineService(senderDestinationId);
+    }
+
+    /**
+     * The default client of the SDK, except that every request passes the gate. The SDK fetches a token and the
+     * destination first and repeats failed requests, even if its thread was interrupted. The gate therefore has to be
+     * where all of them pass, or a request could still be sent after the task has ended or the limit has expired.
+     */
+    @Nonnull
+    static HttpService createHttpService(@Nonnull Runnable onHandIn) {
+        var gate = ExternalRequestGuard.gate();
+        var sdk = SdkConfigLoader.loadBuildInfo(SdkSettings.BUILD_INFO_NAME);
+        return new DefaultHttpService(
+                HttpConfig.builder().build(),
+                new UserAgentConfig(sdk.productName(), sdk.productVersion()),
+                List.of(chain -> {
+                    gate.pass();
+                    if ("PUT".equals(chain.request().method())) onHandIn.run();
+                    // OkHttp would repeat a request on another connection without passing the gate. The SDK does it itself.
+                    return chain.withRetryOnConnectionFailure(false).proceed(chain.request());
+                }),
+                null
+        );
     }
 
     @Nonnull

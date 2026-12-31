@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.S3StorageProviderDefinitionV1;
@@ -810,6 +811,31 @@ class S3StorageProviderDefinitionV1Test {
                 .storeDocument(createConfig(), "/datei.txt", new ByteArrayInputStream(new byte[0]), StorageItemMetadata.empty()));
 
         assertEquals("Die Datei konnte nicht im S3-kompatiblen Speicher gespeichert werden.", exception.getMessage());
+    }
+
+    /** The file is at the target, so its details still belong into the result and the storage index. */
+    @Test
+    void readsWhatAnUploadHasCreatedAlthoughTheTaskHasEndedMeanwhile() throws Exception {
+        var client = mock(MinioClient.class);
+        var uploaded = new AtomicBoolean();
+        when(client.putObject(any(PutObjectArgs.class))).thenAnswer(call -> {
+            uploaded.set(true);
+            return null;
+        });
+        var details = mock(StatObjectResponse.class);
+        when(details.size()).thenReturn(7L);
+        when(details.userMetadata()).thenReturn(new Http.Headers(Map.of()));
+        when(client.statObject(any(StatObjectArgs.class))).thenReturn(details);
+        var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (uploaded.get()) return false;
+            request.run();
+            return true;
+        })) {
+            assertEquals(7L, provider.storeDocument(createConfig(), "/datei.txt", new ByteArrayInputStream(new byte[7]), StorageItemMetadata.empty()).getSizeInBytes());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.retrieveDocument(createConfig(), "/datei.txt"));
+        }
     }
 
     private static final String INVALID_BUCKET_NAME = "Der Bucket-Name „%s“ ist kein gültiger S3-Bucket-Name. ";

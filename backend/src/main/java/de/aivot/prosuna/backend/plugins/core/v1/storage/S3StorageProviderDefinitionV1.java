@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -695,7 +696,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             throw failure(e, "Die Datei konnte nicht im S3-kompatiblen Speicher gespeichert werden.");
         }
 
-        return retrieveDocument(config, path).orElseGet(() -> new StorageDocument(
+        return ExternalRequestGuard.followUp(() -> retrieveDocument(config, path)).orElseGet(() -> new StorageDocument(
                 path,
                 StringUtils.getLastPathSegment(path),
                 0L,

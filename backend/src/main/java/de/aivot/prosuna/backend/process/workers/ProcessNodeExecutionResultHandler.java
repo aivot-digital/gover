@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.communication.models.CommunicationMessageAttachm
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -33,6 +34,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
+import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -45,6 +47,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +58,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 @Service
 public class ProcessNodeExecutionResultHandler {
@@ -76,6 +83,8 @@ public class ProcessNodeExecutionResultHandler {
     private final BusinessTime businessTime;
     private final DepartmentService departmentService;
     private final VDepartmentShadowedService shadowedDepartmentService;
+    private final ProcessTaskExecutionService execution;
+    private final ExecutorService assignmentMails = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("assignment-mail").factory());
     private final ProcessInstanceMailService processInstanceMailService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final UserDeputyService deputyService;
@@ -102,6 +111,7 @@ public class ProcessNodeExecutionResultHandler {
                                              UserDeputyService deputyService,
                                              ProsunaConfig prosunaConfig,
                                              VDepartmentShadowedService shadowedDepartmentService,
+                                             ProcessTaskExecutionService execution,
                                              PaymentTransactionRepository payments) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
@@ -123,7 +133,15 @@ public class ProcessNodeExecutionResultHandler {
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.deputyService = deputyService;
         this.prosunaConfig = prosunaConfig;
+        this.execution = execution;
         this.payments = payments;
+    }
+
+    /** Assignments that were stored shortly before a shutdown are still announced. */
+    @PreDestroy
+    void finishAssignmentMails() throws InterruptedException {
+        assignmentMails.shutdown();
+        assignmentMails.awaitTermination(10, TimeUnit.SECONDS);
     }
 
     public <NodeConfig> void handleResult(@Nonnull ProcessNodeExecutionLogger logger,
@@ -876,6 +894,7 @@ public class ProcessNodeExecutionResultHandler {
 
     private <NodeConfig> void handleAssigned(@Nonnull HandlerContext<NodeConfig, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        context.result.selectAssignee(context.processInstance);
         var assignedUserId = context.result.getAssignedUserId();
 
         UserEntity assignedUser;
@@ -989,11 +1008,12 @@ public class ProcessNodeExecutionResultHandler {
             return;
         }
         // The assignment can still roll back and may then be stored again, but a mail cannot be taken back. No mail is sent
-        // if only the acknowledgement of the commit is lost, because the assignment then counts as stored.
+        // if only the acknowledgement of the commit is lost, because the assignment then counts as stored. This thread
+        // keeps its connection until the synchronization has ended, so another one waits for the mail server.
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+                assignmentMails.execute(() -> sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null));
             }
         });
     }
@@ -1001,7 +1021,7 @@ public class ProcessNodeExecutionResultHandler {
     private void sendAssignmentMails(@Nonnull HandlerContext<?, ?> context, @Nonnull UserEntity assignedUser,
                                      @Nullable UserEntity previousAssignedUser, boolean isReassignment) {
         // The mail service skips the triggering user but still notifies their deputies, so always call it.
-        try {
+        try (var ignored = sendOnlyIf(context, task -> !task.getStatus().isTerminal() && assignedUser.getId().equals(task.getAssignedUserId()))) {
             processTaskMailService.sendAssigned(
                     context.triggeringUser,
                     assignedUser,
@@ -1011,8 +1031,10 @@ public class ProcessNodeExecutionResultHandler {
                     context.provider,
                     isReassignment
             );
+        } catch (ExternalRequestGuard.RefusedException e) {
+            logger.debug("The task {} is no longer assigned to the user {}, so no e-mail was sent.", context.processInstanceTask.getId(), assignedUser.getId());
         } catch (Exception e) {
-            logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
+            context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
             ).setHistoryMessage(
@@ -1022,7 +1044,7 @@ public class ProcessNodeExecutionResultHandler {
         }
 
         if (previousAssignedUser != null) {
-            try {
+            try (var ignored = sendOnlyIf(context, task -> !previousAssignedUser.getId().equals(task.getAssignedUserId()))) {
                 processTaskMailService.sendUnassigned(
                         context.triggeringUser,
                         previousAssignedUser,
@@ -1031,8 +1053,10 @@ public class ProcessNodeExecutionResultHandler {
                         context.currentNode,
                         context.provider
                 );
+            } catch (ExternalRequestGuard.RefusedException e) {
+                logger.debug("The task {} is assigned to the user {} again, so no e-mail was sent.", context.processInstanceTask.getId(), previousAssignedUser.getId());
             } catch (Exception e) {
-                logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -1044,11 +1068,24 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     /**
-     * After the commit, the transaction of the assignment no longer stores anything but still holds its connection.
-     * Waiting for a second one could exhaust the pool while the mail server is down, so another thread stores the entry.
+     * Preparing a mail can take a while, and staff can reassign the task meanwhile. Their notices are sent under the
+     * lock on the instance, so an outdated mail would arrive after them. It is therefore checked again under this lock,
+     * directly before it is handed over.
      */
-    private void logMailFailure(@Nonnull HandlerContext<?, ?> context, @Nonnull ProcessNodeExecutionException failure) {
-        Thread.ofVirtual().name("mail-failure").start(() -> context.logger.logException(failure));
+    @Nonnull
+    private ExternalRequestGuard.Scope sendOnlyIf(@Nonnull HandlerContext<?, ?> context, @Nonnull Predicate<ProcessInstanceTaskEntity> stillApplies) {
+        return ExternalRequestGuard.startWith(request -> {
+            try {
+                return Boolean.TRUE.equals(execution.inInstance(context.processInstance.getId(), () -> {
+                    if (processInstanceTaskRepository.findById(context.processInstanceTask.getId()).filter(stillApplies).isEmpty()) return false;
+                    request.run();
+                    return true;
+                }));
+            } catch (ResponseException e) {
+                // The instance was deleted meanwhile.
+                return false;
+            }
+        });
     }
 
     private static boolean isSameUser(@Nullable UserEntity user1, @Nullable UserEntity user2) {
@@ -1212,7 +1249,7 @@ public class ProcessNodeExecutionResultHandler {
                         previousAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -1231,7 +1268,7 @@ public class ProcessNodeExecutionResultHandler {
                         newlyAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(

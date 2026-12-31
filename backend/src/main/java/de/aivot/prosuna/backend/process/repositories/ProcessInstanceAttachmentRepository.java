@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessAttachmentSizeProjection;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.LockModeType;
@@ -51,6 +52,12 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNull(Long processInstanceTaskId);
 
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(Long processInstanceTaskId);
+
+    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndDeletionDueAtAfter(Long processInstanceTaskId, Instant now);
+
+    @Nonnull
+    @Query("SELECT task.status FROM ProcessInstanceTaskEntity task WHERE task.id = :taskId")
+    Optional<ProcessTaskStatus> findTaskStatus(@Nonnull @Param("taskId") Long taskId);
 
     List<ProcessInstanceAttachmentEntity> findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant deletionDueBefore);
 

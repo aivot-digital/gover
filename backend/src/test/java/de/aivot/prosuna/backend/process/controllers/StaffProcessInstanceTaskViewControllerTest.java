@@ -3,6 +3,13 @@ package de.aivot.prosuna.backend.process.controllers;
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntity;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntityId;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectSchemaEntity;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -14,15 +21,28 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFuncti
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.mail.services.MailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -46,17 +66,24 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
+import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
 import de.aivot.prosuna.backend.process.workers.ProcessWorker;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import jakarta.annotation.Nonnull;
@@ -75,6 +102,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -84,9 +112,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -124,6 +155,98 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(taskService).retrieveForStaffView("actor", 17L, 23L);
         verifyNoInteractions(instanceService, definitions, nodes, handler, logger, derivation, inputs, data);
+    }
+
+    /** The view derives the configuration on every request, so a script would change its data each time. */
+    @ParameterizedTest
+    @ValueSource(strings = {"retrieve", "autoSave", "send", "derive"})
+    void scriptsOfAnAssignedMailReviewOnlyReadData(String operation) throws Exception {
+        var items = mock(DataObjectItemService.class);
+        var schemas = mock(DataObjectSchemaService.class);
+        when(schemas.retrieve("standorte")).thenReturn(Optional.of(new DataObjectSchemaEntity().setKey("standorte")));
+        when(items.retrieve(any(DataObjectItemEntityId.class))).thenReturn(Optional.of(
+                new DataObjectItemEntity().setSchemaKey("standorte").setId("a").setData(Map.of("mail", "erika@example.test"))));
+        var mails = mock(MailService.class);
+        when(mails.isSendingConfigured()).thenReturn(true);
+        var recipient = new AtomicReference<>("_data_objects_v1.retrieve('standorte', 'a').mail");
+        var review = mailReview(mails, new DataObjectJavascriptV1(schemas, items), recipient);
+        ThrowingCallable request = () -> {
+            switch (operation) {
+                case "retrieve" -> review.controller().retrieve(review.jwt(), 42L, 9L);
+                case "autoSave" -> review.controller().update(review.jwt(), 42L, 9L, "{}", null, null, null, null);
+                case "send" -> review.controller().update(review.jwt(), 42L, 9L, """
+                        {"subject": {"type": "Literal", "value": "Bescheid"}, "body": {"type": "Literal", "value": "Guten Tag"}}
+                        """, null, null, "send", null);
+                default -> review.controller().derive(review.jwt(), 42L, 9L, new AuthoredElementValues(), null);
+            }
+        };
+
+        // Reading is still possible.
+        request.call();
+        verify(mails, times(operation.equals("send") ? 1 : 0)).sendMail(any(), eq("erika@example.test"), any(), any(), any(), any(), any(), any(), any(), any());
+
+        clearInvocations(mails);
+        recipient.set("_data_objects_v1.update('standorte', 'a', {}); 'erika@example.test'");
+        var error = assertThrows(ResponseException.class, request::call);
+
+        assertEquals("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden. " + ScriptChangeRejectedException.MESSAGE, error.getTitle());
+        verify(items, never()).update(any(), any());
+        verify(mails, never()).sendMail(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @FunctionalInterface
+    private interface ThrowingCallable {
+        void call() throws Exception;
+    }
+
+    private record MailReview(Jwt jwt, StaffProcessInstanceTaskViewController controller) {
+    }
+
+    /** Evaluates the configuration of the real element with the real services. The recipient comes from a script. */
+    private static MailReview mailReview(MailService mails, JavascriptFunctionProvider functions, AtomicReference<String> recipient) throws Exception {
+        var processes = mock(ProcessService.class);
+        when(processes.retrieve(7)).thenReturn(Optional.of(new ProcessEntity().setId(7).setDepartmentId(1)));
+        var departments = mock(VDepartmentShadowedService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity().setId(1)));
+        var element = new EMailActionNodeV1(mails, null, null, null, null, processes, departments, null, mock(SystemService.class));
+        var node = new ProcessNodeEntity().setId(11).setProcessId(7).setProcessVersion(1).setName("E-Mail")
+                .setProcessNodeDefinitionKey(element.getKey()).setProcessNodeDefinitionVersion(element.getMajorVersion());
+        var nodes = mock(ProcessNodeRepository.class);
+        when(nodes.findById(11)).thenAnswer(call -> {
+            var configuration = new AuthoredElementValues()
+                    .putLiteral("execution_type", "manual")
+                    .putLiteral("manual_subject", "Bescheid")
+                    .putLiteral("manual_content", "Guten Tag")
+                    .putLiteral("manual_assignment_selection", List.of(Map.of("type", "user", "id", "user-1")));
+            configuration.put("to", new LowCodeAuthoredInputValue(recipient.get()));
+            return Optional.of(node.setConfiguration(configuration));
+        });
+        var processRows = mock(ProcessRepository.class);
+        when(processRows.findById(7)).thenReturn(Optional.of(new ProcessEntity().setId(7)));
+        var versions = mock(ProcessVersionRepository.class);
+        when(versions.findById(any())).thenReturn(Optional.of(new ProcessVersionEntity()));
+        var derivation = new ElementDerivationService(new JavascriptEngineFactoryService(List.of(functions)), new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(), new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()), new InputVariableResolver(), mock(AssetSelectionValidationService.class));
+        var definitions = new ProcessNodeDefinitionService(List.of(element));
+        var nodeService = new ProcessNodeService(nodes, definitions, derivation, mock(UserService.class), processRows, versions, null,
+                new ProsunaConfig(), null, null,
+                new ProcessNodePortResolver(jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator()), null, null);
+
+        var jwt = mock(Jwt.class);
+        var users = mock(UserService.class);
+        when(users.fromJWT(jwt)).thenReturn(Optional.of(new UserEntity().setId("user-1")));
+        var task = new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L).setProcessNodeId(11).setAssignedUserId("user-1")
+                .setStatus(ProcessTaskStatus.AwaitingStaff).setRuntimeData(Map.of()).setNodeData(Map.of()).setProcessData(Map.of());
+        var tasks = mock(ProcessInstanceTaskService.class);
+        when(tasks.retrieveForStaffView("user-1", 42L, 9L)).thenReturn(task);
+        var instances = mock(ProcessInstanceService.class);
+        when(instances.retrieve(42L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(42L).setProcessId(7).setStatus(ProcessInstanceStatus.Running)));
+        var data = mock(ProcessDataService.class);
+        when(data.foldProcessInstanceData(any(), any(), any())).thenReturn(new ProcessExecutionData());
+        return new MailReview(jwt, new StaffProcessInstanceTaskViewController(instances, tasks, definitions, nodeService,
+                mock(ProcessNodeExecutionResultHandler.class), users, new TestProcessNodeExecutionLoggerFactory(), derivation,
+                new PassthroughTaskViewMultipartInputService(), data, passthrough(), null));
     }
 
     @Test
@@ -761,7 +884,7 @@ class StaffProcessInstanceTaskViewControllerTest {
 
     private static final class ApplyingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private ApplyingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

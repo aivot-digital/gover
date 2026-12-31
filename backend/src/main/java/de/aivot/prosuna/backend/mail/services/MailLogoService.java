@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.mail.services;
 
 import de.aivot.prosuna.backend.asset.repositories.VStorageIndexItemWithAssetRepository;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -112,6 +113,9 @@ public class MailLogoService {
             var senderLogo = new SenderLogo(png, MediaType.IMAGE_PNG_VALUE, "sender-logo.png");
             senderLogoCache.put(cacheKey, Optional.of(senderLogo));
             return Optional.of(senderLogo);
+        } catch (ExternalRequestGuard.RefusedException exception) {
+            // Says nothing about the logo. Later e-mails still need it.
+            throw exception;
         } catch (Exception exception) {
             // Cache failures for this exact asset version to avoid repeated parsing attempts and log noise per email.
             senderLogoCache.put(cacheKey, Optional.empty());

@@ -286,11 +286,12 @@ export const specializedElementDescriptions: Partial<Record<ElementType, ReactNo
             settings={[
                 '- **„Titel“** und **„Beschreibung“:** Erläutern der ausfüllenden Person die jeweilige Identität.',
                 '- **„Aktive Identitätsanbieter“** und **„E-Mail-Adresse zulassen“:** Bestimmen die verfügbaren Wege zur Erfassung.',
+                '- **„E-Mail-Adresse bestätigen lassen“** und **„Erlaubte E-Mail-Adressen“:** Verlangen für direkt eingegebene E-Mail-Adressen die Bestätigung mit einem zugesendeten Code und beschränken sie bei Bedarf auf einzelne Adressen oder Domains.',
                 '- **„Eindeutiger Schlüssel“:** Legt fest, wie die Identität im Prozess referenziert wird.',
             ].join('\n')}
             notes="Jede konfigurierte Identität benötigt einen Titel und mindestens einen Identitätsanbieter oder die E-Mail-Alternative. Bei bestimmten Identitätsanbietern ist zusätzlich ein Mindest-Vertrauensniveau erforderlich."
             technicalDetails={[
-                '- Datentyp: Liste (`List`) von Konfigurationsobjekten, unter anderem mit `id`, `title`, `allowsMail`, `isOptional` und den Anbieteroptionen in `options`.',
+                '- Datentyp: Liste (`List`) von Konfigurationsobjekten, unter anderem mit `id`, `title`, `allowsMail`, `requiresMailConfirmation`, `allowedMailAddresses`, `isOptional` und den Anbieteroptionen in `options`.',
                 '- Der Feldwert beschreibt, wie Identitäten erfasst werden sollen. Die später angemeldeten Personen und ihre Identitätsattribute sind ein gesondertes Ergebnis des Prozessschritts.',
             ].join('\n')}
         />

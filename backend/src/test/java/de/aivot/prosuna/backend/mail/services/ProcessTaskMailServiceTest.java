@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.mail.services;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.any;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -95,6 +96,37 @@ class ProcessTaskMailServiceTest {
         Map<String, Object> context = captor.getValue();
         assertNull(context.get("fileNumbersDisplay"));
         assertEquals("System", context.get("changeSource"));
+    }
+
+    /** The caller has to know that the notice is outdated, e.g. because the task was reassigned while its mails were prepared. */
+    @Test
+    void anOutdatedNoticeIsNotReportedAsAFailedMailToADeputy() throws Exception {
+        var mailService = mock(MailService.class);
+        var processService = mock(ProcessService.class);
+        var departmentService = mock(DepartmentService.class);
+        var deputies = mock(UserDeputyService.class);
+        var service = new ProcessTaskMailService(mailService, processService, departmentService, deputies);
+        when(processService.retrieve(17)).thenReturn(Optional.of(new ProcessEntity().setId(17).setDepartmentId(3)));
+        when(departmentService.retrieve(3)).thenReturn(Optional.of(new DepartmentEntity().setId(3)));
+        when(deputies.findActiveDeputies(java.util.Set.of("philipp"))).thenReturn(Map.of("philipp", List.of(
+                new UserEntity().setId("daniel"), new UserEntity().setId("jana"))));
+        var sent = new java.util.ArrayList<String>();
+        when(mailService.sendMailToUser(any(), any(UserEntity.class), any(), any(), any())).thenAnswer(call ->
+                ExternalRequestGuard.send(() -> sent.add(call.<UserEntity>getArgument(1).getId())));
+        var applies = new java.util.concurrent.atomic.AtomicInteger(1);
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (applies.getAndDecrement() <= 0) return false;
+            request.run();
+            return true;
+        })) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.sendAssigned(null, new UserEntity().setId("philipp"),
+                    new ProcessInstanceEntity().setId(5L).setAssignedFileNumbers(List.of()),
+                    new ProcessInstanceTaskEntity().setId(8L).setProcessId(17).setStarted(java.time.Instant.now()),
+                    new ProcessNodeEntity().setName("Prüfung"), mock(ProcessNodeDefinition.class), false));
+        }
+
+        assertEquals(List.of("daniel"), sent);
     }
 
     @Test

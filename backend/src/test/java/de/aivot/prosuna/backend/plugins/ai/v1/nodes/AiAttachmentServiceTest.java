@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEnt
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
+import de.aivot.prosuna.backend.utils.OfficeFileFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,8 +24,8 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -34,10 +35,11 @@ import java.util.zip.CRC32;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class AiAttachmentServiceTest {
-    private static final byte[] ZIP_HEADER = "PK\003\004Office original".getBytes(UTF_8);
     private static final URI INFO = URI.create("http://pdf.example:3000/forms/pdf/info");
     private static final URI OFFICE = INFO.resolve("../libreoffice/convert");
     private static final URI TEXT = INFO.resolve("extract-text");
@@ -59,7 +61,7 @@ class AiAttachmentServiceTest {
         var path = "private/path/" + name;
         var file = new ProcessInstanceAttachmentEntity().setProcessInstanceId(99L).setKey(UUID.randomUUID())
                 .setFileName(name).setStorageProviderId(2).setStoragePathFromRoot(path);
-        when(f.storage.getDocumentContent(2, path)).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
+        when(f.storage.readDocument(eq(2), eq(path), anyInt())).thenAnswer(call -> Arrays.copyOf(bytes, Math.min(bytes.length, call.<Integer>getArgument(2))));
         return file;
     }
 
@@ -278,14 +280,7 @@ class AiAttachmentServiceTest {
             "odp", "fodp", "odg", "fodg"})
     void convertsOfficeDocumentsBeforeTextExtractionAndRetainsOnlyTheOriginalReference(String extension) throws Exception {
         config.request.attachmentMode = "text";
-        var original = switch (extension) {
-            case "doc", "ppt", "xls" -> HexFormat.of().parseHex("D0CF11E0A1B11AE1");
-            case "fodt", "fods", "fodp", "fodg" -> """
-                    <?xml version="1.0"?>
-                    <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"/>
-                    """.getBytes(UTF_8);
-            default -> ZIP_HEADER;
-        };
+        var original = OfficeFileFixture.of(extension);
         var name = "Privat." + extension.toUpperCase(Locale.ROOT);
         select(file(name, original));
         var converted = "%PDF-converted".getBytes(UTF_8);
@@ -308,7 +303,7 @@ class AiAttachmentServiceTest {
         assertArrayEquals(converted, filePart(TEXT).getByteArray());
         verify(f.pdf, never()).postMultipart(eq(RENDER), any());
         assertFalse(f.bodyText().contains(name));
-        assertFalse(f.bodyText().contains("Office original"));
+        assertFalse(f.bodyText().contains(Base64.getEncoder().encodeToString(original)));
         assertFalse(f.bodyText().contains("%PDF-"));
     }
 
@@ -323,7 +318,7 @@ class AiAttachmentServiceTest {
     @ValueSource(strings = {"images", "both"})
     void rendersTheConvertedOfficePagesAndOnlyAddsTextInCombinedMode(String mode) throws Exception {
         config.request.attachmentMode = mode;
-        select(file("Nachweis.docx", ZIP_HEADER));
+        select(file("Nachweis.docx", OfficeFileFixture.of("docx")));
         var converted = "%PDF-converted".getBytes(UTF_8);
         when(f.pdf.postMultipart(eq(OFFICE), any())).thenReturn(new HttpResponseImpl<>(200, converted));
         pageCount(1);
@@ -348,7 +343,7 @@ class AiAttachmentServiceTest {
     void countsOfficeAndPdfPagesTogether() throws Exception {
         config.request.attachmentMode = "text";
         f.properties.setMaxPdfPages(2);
-        select(file("first.pdf", "%PDF-1".getBytes(UTF_8)), file("second.ods", ZIP_HEADER));
+        select(file("first.pdf", "%PDF-1".getBytes(UTF_8)), file("second.ods", OfficeFileFixture.of("ods")));
         pageCount(2);
         when(f.pdf.postMultipart(eq(TEXT), any())).thenReturn(new HttpResponseImpl<>(200, "A\fB".getBytes(UTF_8)));
         when(f.pdf.postMultipart(eq(OFFICE), any())).thenReturn(new HttpResponseImpl<>(200, "%PDF-2".getBytes(UTF_8)));
@@ -371,8 +366,9 @@ class AiAttachmentServiceTest {
     @Test
     void doesNotAcceptAFlatDocumentWithAnExternalDocumentType() throws Exception {
         select(file("Privat.fodt", """
-                <!DOCTYPE document SYSTEM "https://example.org/schema">
-                <document xmlns="urn:oasis:names:tc:opendocument:xmlns:office:1.0"/>
+                <!DOCTYPE office:document SYSTEM "https://example.org/schema">
+                <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                                 office:mimetype="application/vnd.oasis.opendocument.text"/>
                 """.getBytes(UTF_8)));
         assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
         verifyNoInteractions(f.pdf, f.http);
@@ -381,7 +377,7 @@ class AiAttachmentServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {200, 400, 404})
     void stopsBeforeTheModelWhenConversionFailsOrReturnsSomethingOtherThanPdf(int status) throws Exception {
-        select(file("Privat.xlsx", ZIP_HEADER));
+        select(file("Privat.xlsx", OfficeFileFixture.of("xlsx")));
         when(f.pdf.postMultipart(eq(OFFICE), any())).thenReturn(new HttpResponseImpl<>(status, "internal".getBytes(UTF_8)));
         var error = assertThrows(ProcessNodeExecutionExceptionIO.class, () -> node.init(f.context(config)));
         assertTrue(error.getMessage().contains("LibreOffice"));
@@ -492,7 +488,7 @@ class AiAttachmentServiceTest {
     void incompatibleFileInMixedSetPreventsTheEntireChatRequest(String extension, String mode) throws Exception {
         config.request.attachmentMode = mode;
         var name = "second." + extension;
-        select(file("first.docx", ZIP_HEADER), file(name, new byte[]{2}));
+        select(file("first.docx", OfficeFileFixture.of("docx")), file(name, new byte[]{2}));
         var error = assertThrows(ProcessNodeExecutionExceptionInvalidDataType.class, () -> node.init(f.context(config)));
         assertTrue(error.getHistoryMessage().contains(name));
         assertFalse(error.getMessage().contains(name));
