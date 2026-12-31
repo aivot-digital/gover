@@ -48,6 +48,19 @@ export function getActiveCustomerTasks(
     ));
 }
 
+/**
+ * Returns the paid earlier attempt if the latest attempt still waits for its own payment. Both payments have to be
+ * reconciled, and whoever follows the new payment link would pay twice.
+ */
+export function getPaidAttemptToReconcile(
+    tasks: ProcessInstanceTaskStatusResponse[] | null | undefined,
+): ProcessInstanceTaskStatusResponse | undefined {
+    const [latest, ...others] = getCustomerTasks(tasks);
+    return latest?.status === ProcessTaskStatus.AwaitingPayment && !latest.paymentConfirmationAvailable
+        ? others.find((task) => task.status === ProcessTaskStatus.Restarted && task.paymentConfirmationAvailable)
+        : undefined;
+}
+
 export function buildCustomerInstancePath(instanceAccessKey: string): string {
     return `/process/${encodeURIComponent(instanceAccessKey)}`;
 }

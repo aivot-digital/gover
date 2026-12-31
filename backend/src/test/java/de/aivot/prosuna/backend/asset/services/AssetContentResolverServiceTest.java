@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,13 +29,13 @@ class AssetContentResolverServiceTest {
         var content = "secret-content".getBytes(StandardCharsets.UTF_8);
         var asset = asset(assetKey, true, 42, "/credentials/client.pem");
         when(assetService.retrieve(assetKey)).thenReturn(Optional.of(asset));
-        when(storageService.getDocumentContent(42, "/credentials/client.pem"))
-                .thenReturn(new ByteArrayInputStream(content));
+        when(storageService.readDocument(42, "/credentials/client.pem"))
+                .thenReturn(content);
 
         var result = resolver.resolveContent(assetKey.toString(), AssetVisibility.Private, "Das Zertifikat");
 
         assertArrayEquals(content, result);
-        verify(storageService).getDocumentContent(42, "/credentials/client.pem");
+        verify(storageService).readDocument(42, "/credentials/client.pem");
     }
 
     @Test
@@ -50,7 +49,7 @@ class AssetContentResolverServiceTest {
         );
 
         assertEquals("Der private Schlüssel muss als private Datei hinterlegt sein.", exception.getMessage());
-        verify(storageService, never()).getDocumentContent(42, "/public.pem");
+        verify(storageService, never()).readDocument(42, "/public.pem");
     }
 
     @Test
@@ -67,7 +66,7 @@ class AssetContentResolverServiceTest {
 
         assertEquals("Das Zertifikat ist ungültig konfiguriert.", invalidException.getMessage());
         assertEquals("Das Zertifikat wurde nicht gefunden.", missingException.getMessage());
-        verify(storageService, never()).getDocumentContent(org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyString());
+        verify(storageService, never()).readDocument(org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyString());
     }
 
     private static AssetEntity asset(UUID key, boolean isPrivate, int storageProviderId, String path) {

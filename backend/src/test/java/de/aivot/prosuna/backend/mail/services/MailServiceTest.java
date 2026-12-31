@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.config.services.UserConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentMembershipService;
@@ -39,15 +40,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.never;
 
 class MailServiceTest {
     @Test
@@ -406,6 +412,42 @@ class MailServiceTest {
         assertFalse(html.contains("th:utext"));
         assertFalse(html.contains("th:text"));
         assertFalse(html.contains("th:if"));
+    }
+
+    /** Nothing was sent, so this is not a failed mail either. */
+    @Test
+    void sendMailHandsNothingToTheMailServerOnceTheReasonForItHasEnded() throws Exception {
+        var prosunaConfig = mock(ProsunaConfig.class);
+        when(prosunaConfig.getFromMail()).thenReturn("noreply@example.org");
+        var mailSender = mock(JavaMailSender.class);
+        when(mailSender.createMimeMessage()).thenReturn(new MimeMessage(Session.getInstance(new Properties())));
+        var systemConfigService = mock(SystemConfigService.class);
+        when(systemConfigService.retrieve(ProviderNameSystemConfigDefinition.KEY)).thenReturn(
+                new SystemConfigEntity().setKey(ProviderNameSystemConfigDefinition.KEY).setValue("Musterstadt").setPublicConfig(true));
+        var ended = new AtomicBoolean();
+        var mailLogoService = mock(MailLogoService.class);
+        when(mailLogoService.createSenderLogo(null)).thenAnswer(call -> {
+            ended.set(true);
+            return Optional.empty();
+        });
+        var meters = new SimpleMeterRegistry();
+        var service = new MailService(prosunaConfig, mailSender, systemConfigService, mock(DepartmentService.class),
+                mock(VDepartmentShadowedService.class), mock(DepartmentMembershipService.class), mailLogoService,
+                mock(UserService.class), mock(UserConfigService.class), meters);
+        ReflectionTestUtils.setField(service, "mailHost", "smtp.example.org");
+        var context = new HashMap<String, Object>(Map.of("title", "Testversand"));
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (ended.get()) return false;
+            request.run();
+            return true;
+        })) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.sendMail(new ThemeEntity(), "recipient@example.org",
+                    Optional.empty(), Optional.empty(), "Test", MailTemplate.SmtpTest, context, Optional.empty()));
+        }
+
+        verify(mailSender, never()).send(any(MimeMessage.class));
+        assertEquals(List.of(), meters.getMeters());
     }
 
     @Test

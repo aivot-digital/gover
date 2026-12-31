@@ -86,13 +86,13 @@ public class PaymentTransactionService implements
     }
 
     /**
-     * Stores a payment before its provider is asked to create it, so an interrupted request stays traceable. The
-     * payment has no payment information until {@link #initiate} has stored the answer of the provider.
+     * Prepares a payment without storing it. {@link #store} must follow before {@link #initiate} asks the provider to
+     * create the payment.
      *
      * @param paymentProviderEntity The payment provider the transaction should be created for
      * @param payload               The purpose, description, items and requestor of the payment
      * @param finalRedirectUrl      The URL to redirect to after the payment has been processed
-     * @return The stored payment transaction
+     * @return The payment transaction, which is not stored yet
      * @throws PaymentException If the payment request cannot be created
      */
     @Nonnull
@@ -140,17 +140,23 @@ public class PaymentTransactionService implements
                     .setMetadata(metadata).log();
             throw e;
         }
-        transactionEntity.setPaymentRequest(paymentRequest);
-
-        return paymentTransactionRepository.save(transactionEntity);
+        return transactionEntity.setPaymentRequest(paymentRequest);
     }
 
     /**
-     * Creates a prepared payment at its provider and stores the answer. Every call can create another payment at the
+     * Stores a prepared payment before its provider is asked to create it, so an interrupted request stays traceable. The
+     * payment has no payment information until {@link #initiate} has stored the answer of the provider.
+     */
+    public void store(@Nonnull PaymentTransactionEntity prepared) {
+        paymentTransactionRepository.save(prepared);
+    }
+
+    /**
+     * Creates a stored payment at its provider and stores the answer. Every call can create another payment at the
      * provider, so it must not be repeated. If it fails, the payment stays stored together with the error.
      *
      * @param paymentProviderEntity The payment provider the payment was prepared for
-     * @param prepared              The payment transaction returned by {@link #prepare}
+     * @param prepared              The payment transaction passed to {@link #store}
      * @return The current payment transaction including its payment information
      * @throws PaymentException If the provider reports an error or its answer is missing or unusable
      */
@@ -411,7 +417,9 @@ public class PaymentTransactionService implements
                 .create()
                 .setStatus(XBezahldienstStatus.INITIAL)
                 .setHasError(false)
-                .build();
+                .build()
+                // Without payment information, it is not known whether the provider has created the payment.
+                .and((root, query, builder) -> builder.isNotNull(root.get("paymentInformation")));
 
         var pendingTransactions = paymentTransactionRepository
                 .findAll(spec);

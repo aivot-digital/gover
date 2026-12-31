@@ -176,17 +176,32 @@ public class ProcessNodeExecutionLogger {
         logExceptionInternal(exception);
     }
 
+    /**
+     * The latest error of a task is shown as its reason, and a notification can still fail after the task has. For a
+     * task this is therefore only a warning.
+     */
+    public void logNotificationFailure(@Nonnull ProcessNodeExecutionException exception) {
+        logExceptionInternal(exception, processInstanceTaskId == null ? ProcessNodeExecutionLogLevel.Error : ProcessNodeExecutionLogLevel.Warn,
+                true, "E-Mail-Benachrichtigung nicht versendet");
+    }
+
     private void logExceptionInternal(@Nonnull Exception exception) {
+        logExceptionInternal(exception, ProcessNodeExecutionLogLevel.Error, false, "Prozessausführungsfehler");
+    }
+
+    private void logExceptionInternal(@Nonnull Exception exception, @Nonnull ProcessNodeExecutionLogLevel level,
+                                      boolean isHistoryRelevant, @Nonnull String title) {
         logger
                 .atError()
                 .setMessage(exception.getMessage())
                 .setCause(exception)
                 .log();
 
-        saveExceptionEvent(exception);
+        saveExceptionEvent(exception, level, isHistoryRelevant, title);
     }
 
-    private void saveExceptionEvent(@Nonnull Exception exception) {
+    private void saveExceptionEvent(@Nonnull Exception exception, @Nonnull ProcessNodeExecutionLogLevel level,
+                                    boolean isHistoryRelevant, @Nonnull String title) {
         var message = exception.getMessage();
         var details = new HashMap<String, Object>();
         if (exception instanceof ProcessNodeExecutionException processException) {
@@ -206,12 +221,17 @@ public class ProcessNodeExecutionLogger {
         }
 
         saveEvent(
-                ProcessNodeExecutionLogLevel.Error,
+                level,
                 true,
                 true,
-                "Prozessausführungsfehler",
+                isHistoryRelevant,
+                title,
                 message == null ? exception.getClass().getSimpleName() : message,
-                details
+                details,
+                Instant.now(),
+                null,
+                null,
+                null
         );
     }
 

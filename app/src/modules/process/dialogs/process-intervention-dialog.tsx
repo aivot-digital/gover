@@ -76,7 +76,6 @@ export function ProcessInterventionActions({item, onChanged}: ActionProps) {
 
 interface Deadline {
     label: string;
-    previous: string;
     days?: number | null;
     strict: boolean;
     paid?: boolean;
@@ -86,17 +85,17 @@ interface Deadline {
 
 function deadlinesFor(item: ProcessInstanceDetails): Deadline[] {
     const result: Deadline[] = [];
-    const initial = (taskId: number | null): DeadlineChange => ({
-        taskId, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: false,
+    const initial = (taskId: number | null, previous: string): DeadlineChange => ({
+        taskId, previous, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: false,
     });
     if (item.instance.deadline) {
-        result.push({label: 'Bearbeitungsfrist des Vorgangs', previous: item.instance.deadline,
-            days: item.instanceDeadlineDays, strict: false, change: initial(null)});
+        result.push({label: 'Bearbeitungsfrist des Vorgangs', days: item.instanceDeadlineDays,
+            strict: false, change: initial(null, item.instance.deadline)});
     }
     for (const task of item.activeTasks) {
         if (task.deadline) {
-            result.push({label: `Aufgabe „${task.name}“ (ID ${task.id})`, previous: task.deadline, days: task.deadlineDays,
-                strict: task.deadlineStrict === true, paid: item.paidTaskIds?.includes(task.id), change: initial(task.id)});
+            result.push({label: `Aufgabe „${task.name}“ (ID ${task.id})`, days: task.deadlineDays,
+                strict: task.deadlineStrict === true, paid: item.paidTaskIds?.includes(task.id), change: initial(task.id, task.deadline)});
         }
     }
     return result;
@@ -104,8 +103,8 @@ function deadlinesFor(item: ProcessInstanceDetails): Deadline[] {
 
 function preview(deadline: Deadline, now: number, lockedAt: number): number {
     switch (deadline.change.strategy) {
-        case DeadlineStrategy.Keep: return Date.parse(deadline.previous);
-        case DeadlineStrategy.Extend: return Date.parse(deadline.previous) + (now - lockedAt);
+        case DeadlineStrategy.Keep: return Date.parse(deadline.change.previous);
+        case DeadlineStrategy.Extend: return Date.parse(deadline.change.previous) + (now - lockedAt);
         case DeadlineStrategy.Recalculate:
             return DateTime.fromMillis(now, {zone: getApplicationTimeZone()}).plus({days: deadline.days ?? 0}).toMillis();
         case DeadlineStrategy.Set: return Date.parse(deadline.change.date ?? '');
@@ -119,14 +118,14 @@ function DeadlineFields({deadline, now, lockedAt, busy, onChange}: {
     busy: boolean;
     onChange: (value: DeadlineChange, invalidDate?: boolean) => void;
 }) {
-    const {label, previous, days, change, strict, paid} = deadline;
+    const {label, days, change, strict, paid} = deadline;
     const next = preview(deadline, now, lockedAt);
     const expired = next <= now;
     return (
         <Stack spacing={1.5} role="group" aria-label={label}>
             <Typography sx={{fontWeight: 600}}>{label}</Typography>
-            <Typography>Bisherige Frist: {formatDateTimeWithRelative(previous)}
-                {Date.parse(previous) <= now && ' (überschritten)'}</Typography>
+            <Typography>Bisherige Frist: {formatDateTimeWithRelative(change.previous)}
+                {Date.parse(change.previous) <= now && ' (überschritten)'}</Typography>
             {strict && <Alert severity={paid || expired ? 'warning' : 'info'}>
                 Bei Fristüberschreitung wird die Aufgabe automatisch beendet.
                 {paid && ' Die Zahlung wurde bereits bestätigt. Wenn die Frist beim Entsperren abgelaufen ist, wird der Vorgang über den Fristausgang fortgesetzt und die Zahlung nicht mehr für diese Aufgabe verarbeitet.'}

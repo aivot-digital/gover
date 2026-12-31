@@ -42,7 +42,6 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
-import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -53,7 +52,6 @@ import jakarta.annotation.Nullable;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -73,8 +71,6 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
 
     private static final String PORT_NAME = "output";
     private static final String MIME_TYPE = "application/pdf";
-    // For what the timeouts of the client leave out, e.g. resolving the host name.
-    private static final Duration CALL_LIMIT_MARGIN = Duration.ofSeconds(10);
 
     private static final String OUTPUT_NAME_FILE_NAME = "fileName";
     private static final String OUTPUT_NAME_MIME_TYPE = "mimeType";
@@ -97,20 +93,17 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
     private final PdfService pdfService;
     private final TemplateRenderService templateRenderService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private final HtmlTemplateInputElementResolver htmlTemplateInputElementResolver;
     private final HttpServiceProperties httpServiceProperties;
 
     public PdfActionNodeV1(PdfService pdfService,
                            TemplateRenderService templateRenderService,
                            ProcessInstanceAttachmentService processInstanceAttachmentService,
-                           ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
                            HtmlTemplateInputElementResolver htmlTemplateInputElementResolver,
                            HttpServiceProperties httpServiceProperties) {
         this.pdfService = pdfService;
         this.templateRenderService = templateRenderService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
-        this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
         this.htmlTemplateInputElementResolver = htmlTemplateInputElementResolver;
         this.httpServiceProperties = httpServiceProperties;
     }
@@ -402,16 +395,12 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
         // Never interpolate the rendered sections again: they contain untrusted process and slot values.
         var pdfHtmlSections = PdfHtmlSections.parse(template.html());
 
-        var readTimeoutSeconds = httpServiceProperties.getReadTimeoutSeconds();
         byte[] pdfBytes;
         try {
             pdfBytes = context.runExternalCall(
                     Map.of(OUTPUT_NAME_FILE_NAME, fileName, OUTPUT_NAME_MIME_TYPE, MIME_TYPE),
                     ProcessTaskExecutionStep.CreatingDocument,
-                    CALL_LIMIT_MARGIN
-                            .plusSeconds(httpServiceProperties.getConnectionTimeoutSeconds())
-                            // The client waits without a limit for 0, so a day only ends requests that hang.
-                            .plus(readTimeoutSeconds == 0 ? Duration.ofDays(1) : Duration.ofSeconds(readTimeoutSeconds)),
+                    httpServiceProperties.callLimit(),
                     () -> pdfService.generatePdfFromHtml(
                             pdfHtmlSections.content(),
                             pdfHtmlSections.header(),
@@ -435,24 +424,22 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
             );
         }
 
+        context.reportStep(ProcessTaskExecutionStep.StoringAttachments);
         ProcessInstanceAttachmentEntity attachment;
         try {
-            var attachmentSet = processInstanceAttachmentSetService.create(
+            attachment = processInstanceAttachmentService.create(
                     new ProcessInstanceAttachmentSetEntity()
                             .setName(fileName)
                             .setDataKey(context.getThisNode().getDataKey())
                             .setProcessInstanceId(context.getThisProcessInstance().getId())
-                            .setProcessInstanceTaskId(context.getThisTask().getId())
-            );
-
-            attachment = processInstanceAttachmentService.create(
+                            .setProcessInstanceTaskId(context.getThisTask().getId()),
                     ProcessInstanceAttachmentEntity.of(
                             fileName,
                             1,
                             context.getThisProcessInstance().getId(),
                             context.getThisTask().getId(),
                             pdfBytes
-                    ).setAttachmentSetId(attachmentSet.getId())
+                    )
             );
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionIO(

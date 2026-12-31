@@ -40,7 +40,7 @@ The node invites a customer and waits until they submit data or pay. Customer ta
 5. **Payment variant:**
    - Follow `PaymentRequestActionNodeV1` for the payment view. Customers pay outside Prosuna, so a new recipient first confirms their identity with an event, and only then sees the link to the payment provider. Use the shorter view overload only when access via the task link is sufficient for the data shown.
    - The node runs outside the transaction, see „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md). `init` returns `PaymentRequested`, and the platform sets `AwaitingPayment`. A staff event returns `ProcessNodeExecutionResultExternalCall`, whose call returns `PaymentRequested`.
-   - Create the payment with `PaymentTaskAttemptService.requestPayment(...)`. It stores the payment key on the task before it calls the provider.
+   - Create the payment with `PaymentTaskAttemptService.requestPayment(...)`. It stores the payment key on the task before it calls the provider. If an earlier attempt was paid meanwhile, it creates no payment and returns that attempt as `earlier`: complete the task with it.
    - `resume` reads the transaction:
      - `INITIAL`: return `Noop`.
      - Paid: return `TaskCompleted` via `paid` with the payment details in `nodeData`.

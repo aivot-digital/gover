@@ -4610,7 +4610,7 @@ class DataReviewActionNodeV1Test {
                 mock(ProcessInstanceRepository.class), mock(ProcessVersionRepository.class), mock(ProcessInstanceTaskRepository.class),
                 edges, users, mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
                 null, null, null, ports, null, attachmentService, mock(UserDeputyService.class),
-                prosunaConfig, mock(VDepartmentShadowedService.class), null)
+                prosunaConfig, mock(VDepartmentShadowedService.class), null, null)
                 .handleResult(logger(), reviewer, node, configuration, nodeEntity, instance, task, null, result);
     }
 

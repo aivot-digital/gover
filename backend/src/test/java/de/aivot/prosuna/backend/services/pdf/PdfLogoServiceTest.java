@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
@@ -32,7 +31,7 @@ class PdfLogoServiceTest {
                 Optional.of("data:image/png;base64," + Base64.getEncoder().encodeToString(source)),
                 result
         );
-        verify(fixture.storageService()).getDocumentContent(1, "/appearance/logo");
+        verify(fixture.storageService()).readDocument(1, "/appearance/logo");
     }
 
     @Test
@@ -58,7 +57,7 @@ class PdfLogoServiceTest {
     @Test
     void resolveDataUrlOmitsLogoWhenStorageReadFails() throws Exception {
         var fixture = createFixture("image/svg+xml", "<svg/>".getBytes(StandardCharsets.UTF_8), false);
-        when(fixture.storageService().getDocumentContent(1, "/appearance/logo"))
+        when(fixture.storageService().readDocument(1, "/appearance/logo"))
                 .thenThrow(new IllegalStateException("Storage unavailable"));
 
         var result = fixture.service().resolveDataUrl(fixture.assetKey());
@@ -97,8 +96,8 @@ class PdfLogoServiceTest {
         var storageService = mock(StorageService.class);
         when(repository.findByAssetKey(assetKey)).thenReturn(Optional.of(asset));
         try {
-            when(storageService.getDocumentContent(1, "/appearance/logo"))
-                    .thenReturn(new ByteArrayInputStream(source));
+            when(storageService.readDocument(1, "/appearance/logo"))
+                    .thenReturn(source);
         } catch (Exception exception) {
             throw new RuntimeException(exception);
         }

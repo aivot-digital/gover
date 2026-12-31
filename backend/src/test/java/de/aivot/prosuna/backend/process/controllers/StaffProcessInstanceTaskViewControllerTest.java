@@ -1,10 +1,16 @@
 package de.aivot.prosuna.backend.process.controllers;
 
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
-import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntity;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectItemEntityId;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectSchemaEntity;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
+import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
@@ -19,23 +25,49 @@ import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFuncti
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValueItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
+import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
+import de.aivot.prosuna.backend.mail.services.MailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
 import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
+import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.models.PaymentPayload;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
+import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PaymentRequestActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
@@ -57,17 +89,28 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
 import de.aivot.prosuna.backend.process.services.CaseNumberGeneratorService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceTaskService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
+import de.aivot.prosuna.backend.process.services.ProcessNodePortResolver;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
+import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
 import de.aivot.prosuna.backend.process.workers.ProcessWorker;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
+import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import jakarta.annotation.Nonnull;
@@ -80,6 +123,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -89,6 +133,8 @@ import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -98,9 +144,14 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -138,6 +189,201 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(taskService).retrieveForStaffView("actor", 17L, 23L);
         verifyNoInteractions(instanceService, definitions, nodes, handler, logger, derivation, inputs, data);
+    }
+
+    /** The view derives the configuration on every request, so a script would change its data each time. */
+    @ParameterizedTest
+    @ValueSource(strings = {"retrieve", "autoSave", "send", "derive"})
+    void scriptsOfAnAssignedMailReviewOnlyReadData(String operation) throws Exception {
+        var items = mock(DataObjectItemService.class);
+        var schemas = mock(DataObjectSchemaService.class);
+        when(schemas.retrieve("standorte")).thenReturn(Optional.of(new DataObjectSchemaEntity().setKey("standorte")));
+        when(items.retrieve(any(DataObjectItemEntityId.class))).thenReturn(Optional.of(
+                new DataObjectItemEntity().setSchemaKey("standorte").setId("a").setData(Map.of("mail", "erika@example.test"))));
+        var mails = mock(MailService.class);
+        when(mails.isSendingConfigured()).thenReturn(true);
+        var recipient = new AtomicReference<>("_data_objects_v1.retrieve('standorte', 'a').mail");
+        var review = mailReview(mails, new DataObjectJavascriptV1(schemas, items), recipient);
+        ThrowingCallable request = () -> {
+            switch (operation) {
+                case "retrieve" -> review.controller().retrieve(review.jwt(), 42L, 9L);
+                case "autoSave" -> review.controller().update(review.jwt(), 42L, 9L, "{}", null, null, null, null);
+                case "send" -> review.controller().update(review.jwt(), 42L, 9L, """
+                        {"subject": {"type": "Literal", "value": "Bescheid"}, "body": {"type": "Literal", "value": "Guten Tag"}}
+                        """, null, null, "send", null);
+                default -> review.controller().derive(review.jwt(), 42L, 9L, new AuthoredElementValues(), null);
+            }
+        };
+
+        // Reading is still possible.
+        request.call();
+        verify(mails, times(operation.equals("send") ? 1 : 0)).sendMail(any(), eq("erika@example.test"), any(), any(), any(), any(), any(), any(), any(), any());
+
+        clearInvocations(mails);
+        recipient.set("_data_objects_v1.update('standorte', 'a', {}); 'erika@example.test'");
+        var error = assertThrows(ResponseException.class, request::call);
+
+        assertEquals("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden. " + ScriptChangeRejectedException.MESSAGE, error.getTitle());
+        verify(items, never()).update(any(), any());
+        verify(mails, never()).sendMail(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** The script waits for the assignee, so it does not run before staff open the task or the payment is confirmed. */
+    @ParameterizedTest
+    @ValueSource(strings = {"retrieve", "autoSave", "send", "derive", "resume"})
+    void scriptsOfAPaymentOnlyReadDataAfterItsStart(String operation) throws Exception {
+        var items = mock(DataObjectItemService.class);
+        var schemas = mock(DataObjectSchemaService.class);
+        when(schemas.retrieve("standorte")).thenReturn(Optional.of(new DataObjectSchemaEntity().setKey("standorte")));
+        when(items.retrieve(any(DataObjectItemEntityId.class))).thenReturn(Optional.of(
+                new DataObjectItemEntity().setSchemaKey("standorte").setId("a").setData(Map.of("name", "Rathaus"))));
+        var subject = new AtomicReference<>("'Zahlung ' + _data_objects_v1.retrieve('standorte', 'a').name");
+        var review = paymentReview(new DataObjectJavascriptV1(schemas, items), subject);
+        ThrowingCallable request = () -> {
+            switch (operation) {
+                case "retrieve" -> review.controller().retrieve(review.jwt(), 42L, 9L);
+                case "autoSave" -> review.controller().update(review.jwt(), 42L, 9L, "{}", null, null, null, null);
+                case "send" -> review.controller().update(review.jwt(), 42L, 9L, """
+                        {"subject": {"type": "Literal", "value": "Zahlung"}, "body": {"type": "Literal", "value": "Guten Tag"}}
+                        """, null, null, "send", null);
+                case "derive" -> review.controller().derive(review.jwt(), 42L, 9L, new AuthoredElementValues(), null);
+                default -> {
+                    review.task().setStatus(ProcessTaskStatus.AwaitingPayment);
+                    review.worker().resumeLocked(42L, 9L);
+                }
+            }
+        };
+
+        // Reading is still possible.
+        request.call();
+        verify(items).retrieve(any(DataObjectItemEntityId.class));
+        verify(review.handler(), times(List.of("autoSave", "send", "resume").contains(operation) ? 1 : 0))
+                .handleResult(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        clearInvocations(review.handler());
+        subject.set("if ($$.taskMetadata.zahlung[0].assignedUserId) _data_objects_v1.update('standorte', 'a', {}); 'Zahlung'");
+        if (operation.equals("resume")) {
+            request.call();
+            assertEquals(ProcessTaskStatus.Failed, review.task().getStatus());
+            assertEquals("Die dynamische Konfiguration des Prozesselements „Zahlung“ konnte nicht aufgelöst werden. " + ScriptChangeRejectedException.MESSAGE,
+                    review.failure().get());
+        } else {
+            var error = assertThrows(ResponseException.class, request::call);
+            assertEquals("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden. " + ScriptChangeRejectedException.MESSAGE, error.getTitle());
+        }
+
+        verify(items, never()).update(any(), any());
+        verifyNoInteractions(review.handler());
+    }
+
+    @FunctionalInterface
+    private interface ThrowingCallable {
+        void call() throws Exception;
+    }
+
+    private record StaffReview(Jwt jwt, StaffProcessInstanceTaskViewController controller, ProcessWorker worker, ProcessNodeExecutionResultHandler handler,
+                               ProcessInstanceTaskEntity task, AtomicReference<String> failure) {
+    }
+
+    /** The recipient comes from a script. */
+    private static StaffReview mailReview(MailService mails, JavascriptFunctionProvider functions, AtomicReference<String> recipient) throws Exception {
+        var processes = mock(ProcessService.class);
+        when(processes.retrieve(7)).thenReturn(Optional.of(new ProcessEntity().setId(7).setDepartmentId(1)));
+        var departments = mock(VDepartmentShadowedService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity().setId(1)));
+        var element = new EMailActionNodeV1(mails, null, null, null, null, processes, departments, null, mock(SystemService.class));
+        return staffReview(element, "E-Mail", functions, Map.of(), () -> {
+            var configuration = new AuthoredElementValues()
+                    .putLiteral("execution_type", "manual")
+                    .putLiteral("manual_subject", "Bescheid")
+                    .putLiteral("manual_content", "Guten Tag")
+                    .putLiteral("manual_assignment_selection", List.of(Map.of("type", "user", "id", "user-1")));
+            configuration.put("to", new LowCodeAuthoredInputValue(recipient.get()));
+            return configuration;
+        });
+    }
+
+    /** The subject comes from a script. */
+    private static StaffReview paymentReview(JavascriptFunctionProvider functions, AtomicReference<String> subject) throws Exception {
+        var providerKey = UUID.randomUUID();
+        var providers = mock(PaymentProviderRepository.class);
+        when(providers.findById(providerKey)).thenReturn(Optional.of(new PaymentProviderEntity().setKey(providerKey)));
+        var payments = mock(PaymentTransactionService.class);
+        var information = new XBezahldienstePaymentInformation();
+        information.setStatus(XBezahldienstStatus.PAYED);
+        when(payments.retrieve("zahlung-1")).thenReturn(Optional.of(new PaymentTransactionEntity().setKey("zahlung-1").setPaymentInformation(information)));
+        var element = new PaymentRequestActionNodeV1(null, payments, providers, null, null, new ProsunaConfig(),
+                JsonMapperTestUtils.createMapper(), null, mock(VDepartmentShadowedService.class), null);
+        var item = new PaymentConfigElementValueItem(PaymentConfigElementValueItem.IdType.AutoGeneratedUUID, null, "Gebühr", "Position",
+                PaymentConfigElementValueItem.CostType.FixedCosts, BigDecimal.TEN, null, null, null,
+                PaymentConfigElementValueItem.QuantityType.FixedQuantity, 1L, null, null, null, BigDecimal.ZERO, null);
+        var payload = new PaymentPayload().setPurpose("Gebühr").setTotal(BigDecimal.TEN).setPaymentItems(List.of());
+        return staffReview(element, "Zahlung", functions, Map.of("paymentPayload", payload, "paymentTransaction", "zahlung-1"), () -> {
+            var configuration = new AuthoredElementValues()
+                    .putLiteral("recipientIdentityId", "antragsteller")
+                    .putLiteral("payment", new PaymentConfigElementValue(providerKey, "Zahlung", "Gebühr", false, null, List.of(item), null, null))
+                    .putLiteral("execution_type", "manual")
+                    .putLiteral("manual_content", "Guten Tag")
+                    .putLiteral("manual_assignment_selection", List.of(Map.of("type", "user", "id", "user-1")));
+            configuration.put("manual_subject", new LowCodeAuthoredInputValue(subject.get()));
+            return configuration;
+        });
+    }
+
+    /** Evaluates the configuration of the real element with the real services, both for staff and for a resumed task. */
+    private static StaffReview staffReview(ProcessNodeDefinition<?> element, String name, JavascriptFunctionProvider functions,
+                                           Map<String, Object> runtimeData, Supplier<AuthoredElementValues> configuration) throws Exception {
+        var node = new ProcessNodeEntity().setId(11).setProcessId(7).setProcessVersion(1).setName(name)
+                .setProcessNodeDefinitionKey(element.getKey()).setProcessNodeDefinitionVersion(element.getMajorVersion());
+        var nodes = mock(ProcessNodeRepository.class);
+        when(nodes.findById(11)).thenAnswer(call -> Optional.of(node.setConfiguration(configuration.get())));
+        var processRows = mock(ProcessRepository.class);
+        when(processRows.findById(7)).thenReturn(Optional.of(new ProcessEntity().setId(7)));
+        var versions = mock(ProcessVersionRepository.class);
+        when(versions.findById(any())).thenReturn(Optional.of(new ProcessVersionEntity()));
+        var derivation = new ElementDerivationService(new JavascriptEngineFactoryService(List.of(functions)), new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))),
+                new ElementDataTransformService(), new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()), new InputVariableResolver(), mock(AssetSelectionValidationService.class));
+        var definitions = new ProcessNodeDefinitionService(List.of(element));
+        var nodeService = new ProcessNodeService(nodes, definitions, derivation, mock(UserService.class), processRows, versions, null,
+                new ProsunaConfig(), null, null,
+                new ProcessNodePortResolver(jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator()), null, null);
+
+        var jwt = mock(Jwt.class);
+        var users = mock(UserService.class);
+        when(users.fromJWT(jwt)).thenReturn(Optional.of(new UserEntity().setId("user-1")));
+        var task = new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L).setProcessNodeId(11).setAssignedUserId("user-1")
+                .setStatus(ProcessTaskStatus.AwaitingStaff).setRuntimeData(runtimeData).setNodeData(Map.of()).setProcessData(Map.of());
+        var tasks = mock(ProcessInstanceTaskService.class);
+        when(tasks.retrieveForStaffView("user-1", 42L, 9L)).thenReturn(task);
+        var identities = new IdentityDataMap();
+        identities.put("antragsteller", new IdentityData(null, "antragsteller", IdentityType.Email, null, null, null, "erika@example.test", Map.of(), null, Map.of(), null));
+        var instance = new ProcessInstanceEntity().setId(42L).setProcessId(7).setStatus(ProcessInstanceStatus.Running).setIdentities(identities);
+        var instances = mock(ProcessInstanceService.class);
+        when(instances.retrieve(42L)).thenReturn(Optional.of(instance));
+        var executionData = new ProcessExecutionData();
+        executionData.put("$$", Map.of("taskMetadata", Map.of("zahlung", List.of(Map.of("assignedUserId", "user-1")))));
+        var data = mock(ProcessDataService.class);
+        when(data.foldProcessInstanceData(any(), any(), any())).thenReturn(executionData);
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var instanceRows = mock(ProcessInstanceRepository.class);
+        when(instanceRows.findById(42L)).thenReturn(Optional.of(instance));
+        var taskRows = mock(ProcessInstanceTaskRepository.class);
+        when(taskRows.findById(9L)).thenReturn(Optional.of(task));
+        var failure = new AtomicReference<String>();
+        var history = mock(ProcessInstanceHistoryEventRepository.class);
+        when(history.save(any())).thenAnswer(call -> {
+            var event = call.<ProcessInstanceEventEntity>getArgument(0);
+            if (event.getLevel() == ProcessNodeExecutionLogLevel.Error) failure.set(event.getMessage());
+            return event;
+        });
+        var worker = spy(new ProcessWorker(instanceRows, nodes, definitions, taskRows, handler, data, new ProcessNodeExecutionLoggerFactory(history, null),
+                nodeService, passthrough(), mock(ProcessInstanceAttachmentService.class)));
+        // The request to the payment provider follows after the derivation.
+        doReturn((ProcessTaskExecutionService.Operation<Void>) () -> null).when(worker).prepareStaffCall(any(), any(), any(), any());
+        return new StaffReview(jwt, new StaffProcessInstanceTaskViewController(instances, tasks, definitions, nodeService,
+                handler, users, new TestProcessNodeExecutionLoggerFactory(), derivation,
+                new PassthroughTaskViewMultipartInputService(), data, passthrough(), worker), worker, handler, task, failure);
     }
 
     @Test
@@ -1037,7 +1283,7 @@ class StaffProcessInstanceTaskViewControllerTest {
 
     private static final class ApplyingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private ApplyingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

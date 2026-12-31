@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -181,7 +182,10 @@ class ProcessAssignmentServiceTest {
         assertEquals("recipient", result.getAssignedUserId());
         // The previous assignee is still informed, and the failed mail adds an entry next to the reassignment itself.
         verify(taskMails).sendUnassigned(any(), any(), any(), any(), any(), any());
-        verify(events, times(2)).save(any(ProcessInstanceEventEntity.class));
+        var saved = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events, times(2)).save(saved.capture());
+        assertEquals("E-Mail-Benachrichtigung nicht versendet", saved.getValue().getTitle());
+        assertEquals(ProcessNodeExecutionLogLevel.Warn, saved.getValue().getLevel());
     }
 
     @Test
@@ -194,6 +198,21 @@ class ProcessAssignmentServiceTest {
         verify(instanceMails).sendAssigned(same(actor), same(recipient), same(instance), eq(true));
         verify(instanceMails).sendUnassigned(same(actor), argThat(user -> "previous".equals(user.getId())), same(instance), eq(true));
         verifyNoInteractions(taskMails);
+    }
+
+    /** The history of an instance shows its errors, but not its warnings. */
+    @Test
+    void aFailedMailAboutTheInstanceStaysAnErrorOfTheInstance() throws Exception {
+        grant("actor", PROCESS_INSTANCE_REASSIGN);
+        grant("recipient", PROCESS_INSTANCE_READ);
+        doThrow(new IllegalStateException("SMTP unavailable")).when(instanceMails).sendAssigned(any(), any(), any(), anyBoolean());
+
+        service.reassignInstance(actor, 17L, "recipient");
+
+        var saved = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(events, times(2)).save(saved.capture());
+        assertEquals("E-Mail-Benachrichtigung nicht versendet", saved.getValue().getTitle());
+        assertEquals(ProcessNodeExecutionLogLevel.Error, saved.getValue().getLevel());
     }
 
     @Test

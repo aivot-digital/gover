@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {clearLoadingMessage, setLoadingMessage} from '../../../slices/shell-slice';
-import {isRetryableReadError} from '../../../models/api-error';
+import {isApiError, isRetryableReadError} from '../../../models/api-error';
 import {showApiErrorSnackbar} from '../../../slices/snackbar-slice';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
 import {type ProcessInstanceEntity} from '../entities/process-instance-entity';
@@ -55,10 +55,18 @@ export function useProcessRuntimeData(instanceId: number | null) {
             estimatedTime: 1000,
         }));
 
+        // The last known state, such as an executing task, no longer applies to an instance that is gone.
+        const clearIfGone = (error: unknown): never => {
+            if (isLatest() && isApiError(error) && (error.status === 404 || error.status === 403)) {
+                setRuntimeData(null);
+            }
+            throw error;
+        };
+
         setIsRefreshingRuntimeData(true);
         loadsRef.current.running++;
         return Promise.all([
-            new ProcessInstanceApiService().retrieve(instanceId),
+            new ProcessInstanceApiService().retrieve(instanceId).catch(clearIfGone),
             // The permission set lists department-derived grants per instance, so it misses instances created
             // since it was loaded, such as test instances. Wait for it before the runtime actions are rendered.
             refreshPermissionSet(),
@@ -78,7 +86,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
                     /* new ProcessInstanceEventApiService().listAll({
                         processInstanceId: instanceId,
                     })*/Promise.resolve([]),
-                ]);
+                ]).catch(clearIfGone);
             })
             .then(([instance, tasks, attachments, attachmentSets, events]) => {
                 if (!isLatest()) {

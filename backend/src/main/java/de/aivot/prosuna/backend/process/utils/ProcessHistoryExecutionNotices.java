@@ -1,8 +1,11 @@
 package de.aivot.prosuna.backend.process.utils;
 
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import jakarta.annotation.Nonnull;
 
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Shared marker for notices on an outcome that the task itself cannot show, because it is unknown or arrived after the
@@ -17,6 +20,20 @@ public final class ProcessHistoryExecutionNotices {
     public static final Map<String, Object> DETAILS = Map.of(DETAILS_KEY, true);
 
     private ProcessHistoryExecutionNotices() {
+    }
+
+    /**
+     * Keeps the reason of a failure that followed an external action and adds the advice to check the action before a
+     * repetition. A failure that already gives such advice stays unchanged.
+     */
+    @Nonnull
+    public static ProcessNodeExecutionException withAdvice(@Nonnull ProcessNodeExecutionException exception, @Nonnull String advice) {
+        if (isNotice(exception.getHistoryDetails())) return exception;
+        var details = new HashMap<>(exception.getHistoryDetails());
+        details.putAll(DETAILS);
+        return exception
+                .setHistoryMessage(Objects.requireNonNullElse(exception.getHistoryMessage(), exception.getMessage()) + " " + advice)
+                .setHistoryDetails(details);
     }
 
     public static boolean isNotice(@Nonnull Map<String, Object> details) {

@@ -114,6 +114,8 @@ class ProcessInstanceAttachmentServiceTest {
                 .thenReturn(new StorageDocument("/proc-7/42/attachments/file.pdf", "file.pdf", 4L, StorageItemMetadata.empty()));
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        when(processInstanceRepository.lockAccessById(42L)).thenReturn(Optional.of(42L));
+        when(attachmentRepository.findTaskStatus(9L)).thenReturn(Optional.of(ProcessTaskStatus.Running));
     }
 
     @ParameterizedTest
@@ -298,7 +300,10 @@ class ProcessInstanceAttachmentServiceTest {
 
         assertEquals(5, attempted.getStorageProviderId());
         assertEquals("/proc-7/42/attachments/" + attempted.getKey() + ".pdf", attempted.getStoragePathFromRoot());
-        verifyNoInteractions(attachmentRepository, eventRepository);
+        // The provider can have written the file before it failed.
+        verify(storageService).deleteDocument(5, attempted.getStoragePathFromRoot());
+        verify(attachmentRepository, never()).save(any());
+        verifyNoInteractions(eventRepository);
     }
 
     @Test

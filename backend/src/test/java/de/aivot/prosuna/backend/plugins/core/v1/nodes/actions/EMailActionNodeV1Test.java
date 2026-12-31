@@ -44,6 +44,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -84,9 +85,7 @@ import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -448,7 +447,7 @@ class EMailActionNodeV1Test {
                 eq(NODE_ID),
                 eq(TASK_ID),
                 nullable(Long.class),
-                nullable(String.class),
+                eq("current-owner"),
                 same(configuration.messageConfig.manualContent.assignmentContext),
                 eq(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))
         )).thenReturn(Optional.of("staff-1"));
@@ -459,7 +458,13 @@ class EMailActionNodeV1Test {
         );
         assertEquals("messageDispatch", result.getNewDeadlineKey());
 
+        verifyNoInteractions(assignmentResolver);
+        result.selectAssignee(new ProcessInstanceEntity().setId(PROCESS_INSTANCE_ID).setAssignedUserId("current-owner"));
         assertEquals("staff-1", result.getAssignedUserId());
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class,
+                () -> result.selectAssignee(new ProcessInstanceEntity().setId(PROCESS_INSTANCE_ID).setAssignedUserId("other")));
+        assertEquals("Für die E-Mail-Aufgabe „E-Mail versenden“ konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                exception.getMessage());
         assertNull(result.getProcessData());
         assertEquals(Map.of(), result.getRuntimeData());
         verifyNoInteractions(mailService);
@@ -543,8 +548,8 @@ class EMailActionNodeV1Test {
                 "documents"
         )).thenReturn(List.of(attachmentSet));
         when(processInstanceAttachmentService.findAllByAttachmentSetId(11)).thenReturn(List.of(attachment));
-        when(storageService.getDocumentContent(12, "/process/notice.pdf"))
-                .thenReturn(new ByteArrayInputStream(bytes));
+        when(storageService.readDocument(12, "/process/notice.pdf"))
+                .thenReturn(bytes);
 
         var result = assertInstanceOf(
                 ProcessNodeExecutionResultTaskCompleted.class,
@@ -829,7 +834,7 @@ class EMailActionNodeV1Test {
                 .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(11)));
         when(processInstanceAttachmentService.findAllByAttachmentSetId(11)).thenReturn(List.of(
                 new ProcessInstanceAttachmentEntity().setFileName("notice.pdf").setStorageProviderId(12).setStoragePathFromRoot("/notice.pdf")));
-        when(storageService.getDocumentContent(12, "/notice.pdf")).thenReturn(new ByteArrayInputStream(new byte[1]));
+        when(storageService.readDocument(12, "/notice.pdf")).thenReturn(new byte[1]);
         var events = new CopyOnWriteArrayList<String>();
         doAnswer(call -> events.add("send")).when(mailService).sendMail(
                 any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
@@ -973,7 +978,53 @@ class EMailActionNodeV1Test {
         }
     }
 
-    /** Answers one connection. Instead of a status code, a reply can say how the connection is lost. */
+    /** Repeating the task sends the e-mail again to those who have already received it. */
+    @ParameterizedTest
+    @CsvSource({
+            "automatic, 'first@example.test, second@example.test', true", "manual, 'first@example.test, second@example.test', true",
+            "automatic, 'second@example.test, first@example.test', true",
+            // Nobody has received the e-mail.
+            "automatic, second@example.test, false", "manual, second@example.test, false"
+    })
+    void asksToCheckTheAddressesIfOnlySomeWereServed(String mode, String recipients, boolean partly) throws Exception {
+        var configuration = configuration(mode);
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> answerMail(server, Map.of("RCPT TO:<second@example.test>", "550", "DATA", "354", "QUIT", "221")));
+            var sender = new JavaMailSenderImpl();
+            sender.setHost("127.0.0.1");
+            sender.setPort(server.getLocalPort());
+            sender.getJavaMailProperties().setProperty("mail.smtp.timeout", "10000");
+            sender.getJavaMailProperties().setProperty("mail.smtp.sendpartial", "true");
+            doAnswer(call -> {
+                var message = sender.createMimeMessage();
+                message.setFrom("prosuna@example.test");
+                message.setRecipients(Message.RecipientType.TO, recipients);
+                message.setText("Nachricht");
+                sender.send(message);
+                return null;
+            }).when(mailService).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> {
+                if (mode.equals("automatic")) {
+                    node.init(initContext(configuration, new ProcessExecutionData(), processInstance(), task()));
+                } else {
+                    node.onEventFromStaffTaskView(staffContext(configuration, new ProcessExecutionData(), processInstance(), task()),
+                            authored("subject", "Betreff", "body", "Nachricht"), "send");
+                }
+            });
+
+            assertEquals(partly ? "Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen. Prüfen Sie die Adressen, "
+                    + "bevor Sie den Versand wiederholen. Sonst erhalten einige Personen die E-Mail doppelt."
+                    : "Beim Versand der E-Mail ist ein Fehler aufgetreten.", exception.getMessage());
+            assertEquals(partly, ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+        }
+    }
+
+    /**
+     * Answers one connection. The replies belong to a command or to a whole line. Instead of a status code, a reply can
+     * say how the connection is lost.
+     */
     private static void answerMail(ServerSocket server, Map<String, String> replies) {
         try (var socket = server.accept();
              var requests = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
@@ -995,7 +1046,7 @@ class EMailActionNodeV1Test {
                 while (reply.equals("354") && request != null && !request.equals(".")) request = requests.readLine();
                 if (request == null) return;
                 // After half-close, nothing can be sent anymore.
-                reply = socket.isOutputShutdown() ? "silent" : replies.getOrDefault(request.split(" ")[0], "250");
+                reply = socket.isOutputShutdown() ? "silent" : replies.getOrDefault(request, replies.getOrDefault(request.split(" ")[0], "250"));
             }
         } catch (IOException ignored) {
             // The client has closed the connection.
@@ -1068,12 +1119,7 @@ class EMailActionNodeV1Test {
                 new ProcessInstanceAttachmentEntity().setFileName("notice-100%.pdf")
                         .setStorageProviderId(12).setStoragePathFromRoot("internal-path")
         ));
-        when(storageService.getDocumentContent(12, "internal-path")).thenReturn(new InputStream() {
-            @Override
-            public int read() throws IOException {
-                throw cause;
-            }
-        });
+        when(storageService.readDocument(12, "internal-path")).thenThrow(cause);
 
         var exception = assertThrows(
                 ProcessNodeExecutionExceptionInvalidConfiguration.class,

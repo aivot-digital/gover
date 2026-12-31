@@ -17,8 +17,10 @@ import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-a
 import {resolveSubmittedSummaryPdfFilename} from '../../modules/forms/utils/printable-pdf-filename';
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
-import {buildCustomerTaskPath, CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
+import {isApiError} from '../../models/api-error';
+import {buildCustomerTaskPath, CustomerTaskViewApiService, getPaidAttemptToReconcile} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
 import {PaymentConfirmationDownload} from '../../pages/customer-pages/customer-instance-view/payment-confirmation-download';
+import {PaymentReconciliationNotice} from '../../pages/customer-pages/customer-instance-view/payment-reconciliation-notice';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {downloadBlobFile} from '../../utils/download-utils';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
@@ -36,7 +38,7 @@ interface SubmittedProps {
 type Preparation = {copyAvailable?: boolean} & (
     | {phase: 'preparing' | 'delayed' | 'unavailable'}
     | {phase: 'awaiting-payment' | 'completed'; taskAccessKey: string}
-    | {phase: 'paid'; taskAccessKey: string; paidTaskAccessKey: string}
+    | {phase: 'paid' | 'reconciliation'; taskAccessKey: string; paidTaskAccessKey: string}
     | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string; paidTaskAccessKey?: string}
 );
 
@@ -116,7 +118,12 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 }
                 if (task != null && paidTaskAccessKey != null) {
                     clearTimeout(preparationTimer);
-                    setPreparation({phase: 'paid', taskAccessKey: task.accessKey, paidTaskAccessKey, copyAvailable});
+                    setPreparation({
+                        phase: getPaidAttemptToReconcile(response.tasks) != null ? 'reconciliation' : 'paid',
+                        taskAccessKey: task.accessKey,
+                        paidTaskAccessKey,
+                        copyAvailable,
+                    });
                     return;
                 }
                 const failed = response.status === ProcessInstanceStatus.Failed ||
@@ -169,6 +176,8 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const preparationDelayed = preparation.phase === 'delayed';
     const statusUnavailable = preparation.phase === 'unavailable';
     const canRetryStatus = accessKey.length > 0;
+    // Staff can restart the task, which replaces its payment and its copy.
+    const attemptReplaceable = preparation.phase === 'failed' || preparation.phase === 'reconciliation' || awaitingPayment;
     const statusMessage = statusUnavailable
         ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
         : 'Die Vorbereitung ist noch nicht abgeschlossen.';
@@ -185,7 +194,12 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
             .then((blob) => {
                 downloadBlobFile(resolveSubmittedSummaryPdfFilename(caseNumber), blob);
             })
-            .catch(() => {
+            .catch((error) => {
+                if (isApiError(error) && error.status === 404) {
+                    dispatch(showErrorSnackbar('Diese Kopie Ihrer Angaben ist nicht mehr verfügbar. Der aktuelle Status wird abgerufen.'));
+                    setPreparationAttempt((attempt) => attempt + 1);
+                    return;
+                }
                 dispatch(showErrorSnackbar('Die Kopie Ihrer Angaben konnte nicht als PDF heruntergeladen werden. Bitte versuchen Sie es später erneut.'));
             })
             .finally(() => {
@@ -283,8 +297,14 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                         {paymentMessage}
                     </Typography>
                 )}
-                {preparation.phase === 'paid' && <Box>
+                {preparation.phase === 'reconciliation' && <PaymentReconciliationNotice/>}
+                {(preparation.phase === 'paid' || preparation.phase === 'reconciliation') && <Box>
                     <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.paidTaskAccessKey}/>
+                </Box>}
+                {attemptReplaceable && <Box>
+                    <Button startIcon={<RefreshIcon/>} onClick={() => setPreparationAttempt((attempt) => attempt + 1)}>
+                        Status erneut prüfen
+                    </Button>
                 </Box>}
 
                 <Box sx={{

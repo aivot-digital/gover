@@ -30,6 +30,8 @@ import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.services.IdentityService;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
@@ -542,7 +544,9 @@ public class FormTriggerControllerV1 {
         execData.addProcessData(payloadInstanceData);
 
         Optional<PaymentPayload> paymentRequest;
-        try {
+        // The element calculates the payment again after the submission, where its scripts can only read data. A script that
+        // is rejected there must already fail here, before the form is submitted.
+        try (var ignored = ScriptChangeGuard.readOnly()) {
             paymentRequest = paymentRequestCreationService.createRequest(
                     paymentConfig,
                     derivedElementData,
@@ -551,7 +555,9 @@ public class FormTriggerControllerV1 {
         } catch (PaymentException e) {
             throw ResponseException.internalServerErrorWithDetails(
                     new PaymentException(e, "Failed to calculate costs for form %s/%s", processSlug, formSlug),
-                    "Die Kosten für das Formular konnten nicht berechnet werden.",
+                    // Only people who test the form can do something about the script.
+                    "Die Kosten für das Formular konnten nicht berechnet werden."
+                            + (testClaimAccessKey != null && ScriptChangeRejectedException.isCauseOf(e) ? " " + ScriptChangeRejectedException.MESSAGE : ""),
                     null
             );
         }

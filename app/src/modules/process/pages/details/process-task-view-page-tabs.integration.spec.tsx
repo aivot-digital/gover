@@ -17,6 +17,7 @@ import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-ta
 
 const staff = vi.hoisted(() => ({refresh: () => {}}));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
+    useStaffRecheck: () => {},
     useStaffEvent: ({onEvent}: {onEvent: () => void}) => { staff.refresh = onEvent; },
 }));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
