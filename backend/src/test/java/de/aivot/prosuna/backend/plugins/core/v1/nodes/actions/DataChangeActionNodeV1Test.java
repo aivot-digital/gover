@@ -1517,6 +1517,203 @@ class DataChangeActionNodeV1Test {
                 "profiles", List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2))))));
     }
 
+    private static final Map<String, Object> ADA = Map.of("id", "a", "name", "Ada", "age", 33);
+    private static final Map<String, Object> BOB = Map.of("id", "b", "name", "Bob", "age", 41);
+    private static final Map<String, Object> CEM = Map.of("id", "c", "name", "Cem", "age", 52);
+    private static final Map<String, Object> ADA_PROFILE = Map.of("id", "a", "role", "Vorsitz", "level", 1);
+    private static final Map<String, Object> BOB_PROFILE = Map.of("id", "b", "role", "Kasse", "level", 2);
+    private static final List<Map<String, Object>> STAGING = List.of(Map.of("id", "a", "role", "Vorsitz"), Map.of("id", "b", "role", "Kasse"), Map.of("id", "c", "role", "Archiv"));
+    private static final String ROW_WITH_ROLE = "({memberName: member.name, memberRole: ($.staging.find(entry => entry.id === member.id) || {}).role})";
+
+    /** Computes the names and roles of the members. The computation never reads the profiles, which get the roles. */
+    private Map<String, Object> completeProfiles(String code, boolean isRedirected, List<?> members, List<?> profiles) throws Exception {
+        var list = namesAndRolesList();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
+        if (!isRedirected) {
+            ((TextInputElement) list.getChildren().getLast()).setDestinationKey("profiles[*].role");
+        }
+        return complete(isRedirected ? redirected(list, ".replace('staging[', 'profiles[')") : list,
+                Map.of("members", members, "staging", STAGING, "profiles", profiles)).getProcessData();
+    }
+
+    private void assertAmbiguousProfiles(String code, boolean isRedirected, List<?> members, List<?> profiles) {
+        assertAmbiguous(assertThrows(ResponseException.class, () -> completeProfiles(code, isRedirected, members, profiles), code + profiles));
+    }
+
+    @Test
+    void computedRowsDoNotRemoveItemsOfAnArrayThatTheComputationDoesNotRead() throws Exception {
+        for (var isRedirected : List.of(true, false)) {
+            // Both arrays have two rows, and the computation leaves Ada out.
+            for (var code : List.of("$.members.filter(member => member.age > 40).map(member => " + ROW_WITH_ROLE + ")", "$.members.slice(1).map(member => " + ROW_WITH_ROLE + ")",
+                    "$.members.filter(member => member.age > 40).map(member => ({id: member.id, values: " + ROW_WITH_ROLE + "}))", "$.members.filter(member => member.age > 60)")) {
+                assertAmbiguousProfiles(code, isRedirected, List.of(ADA, BOB), List.of(ADA_PROFILE, BOB_PROFILE));
+            }
+            // The profile only has the role.
+            assertAmbiguousProfiles("$.members.slice(1).map(member => " + ROW_WITH_ROLE + ")", isRedirected, List.of(ADA, BOB), List.of(Map.of("role", "Vorsitz"), Map.of("role", "Kasse")));
+
+            // Ada has no profile, so nothing is lost.
+            var processData = completeProfiles("$.members.slice(1).map(member => " + ROW_WITH_ROLE + ")", isRedirected, List.of(ADA, BOB), List.of(Map.of(), BOB_PROFILE));
+            assertEquals(List.of(BOB), processData.get("members"));
+            assertEquals(List.of(BOB_PROFILE), processData.get("profiles"));
+        }
+    }
+
+    @Test
+    void computedRowsDoNotMixItemsOfAnArrayThatHasAnotherOrder() throws Exception {
+        var reversed = "[...$.members].reverse().map(member => " + ROW_WITH_ROLE + ")";
+        var reversedWithIds = "[...$.members].reverse().map(member => ({id: member.id, values: " + ROW_WITH_ROLE + "}))";
+        for (var isRedirected : List.of(true, false)) {
+            for (var code : List.of(reversed, reversedWithIds)) {
+                // The items follow the rows that they belong to.
+                var processData = completeProfiles(code, isRedirected, List.of(ADA, BOB), List.of(ADA_PROFILE, BOB_PROFILE));
+                assertEquals(List.of(BOB, ADA), processData.get("members"));
+                assertEquals(List.of(BOB_PROFILE, ADA_PROFILE), processData.get("profiles"));
+
+                // They are in the order of the computed rows already.
+                assertAmbiguousProfiles(code, isRedirected, List.of(ADA, BOB), List.of(BOB_PROFILE, ADA_PROFILE));
+                // Only the roles show it, because the IDs are of another kind.
+                assertAmbiguousProfiles(code, isRedirected, List.of(ADA, BOB), List.of(with(BOB_PROFILE, "id", "y"), with(ADA_PROFILE, "id", "x")));
+                assertAmbiguousProfiles(code, isRedirected, List.of(ADA, BOB), List.of(BOB_PROFILE));
+            }
+
+            // The computation leaves the rows in their place.
+            var unchanged = "$.members.map(member => " + ROW_WITH_ROLE + ")";
+            assertEquals(List.of(ADA_PROFILE, BOB_PROFILE), completeProfiles(unchanged, isRedirected, List.of(ADA, BOB), List.of(ADA_PROFILE, BOB_PROFILE)).get("profiles"));
+            assertAmbiguousProfiles(unchanged, isRedirected, List.of(ADA, BOB), List.of(BOB_PROFILE, ADA_PROFILE));
+            // The only profile belongs to someone else than the first row.
+            assertAmbiguousProfiles(unchanged, isRedirected, List.of(ADA, BOB), List.of(BOB_PROFILE));
+
+            // A new row starts without data of another one.
+            var inserted = "[{name: 'Dana'}, ...$.members].map(member => " + ROW_WITH_ROLE + ")";
+            assertEquals(Arrays.asList(null, "a", "b"), ((List<?>) completeProfiles(inserted, isRedirected, List.of(ADA, BOB), List.of(ADA_PROFILE, BOB_PROFILE)).get("profiles"))
+                    .stream().map(profile -> ((Map<?, ?>) profile).get("id")).toList());
+            assertAmbiguousProfiles(inserted, isRedirected, List.of(ADA, BOB), List.of(BOB_PROFILE, ADA_PROFILE));
+        }
+
+        // Only a dynamic structure connects the profiles with the members, and nothing shows whether they have the same order.
+        var otherProfiles = List.of(Map.of("role", "Leitung", "level", 1), Map.of("role", "Technik", "level", 2));
+        assertAmbiguousProfiles(reversedWithIds, true, List.of(ADA, BOB), otherProfiles);
+        assertEquals(List.of(Map.of("role", "Kasse", "level", 2), Map.of("role", "Vorsitz", "level", 1)),
+                completeProfiles(reversedWithIds, false, List.of(ADA, BOB), otherProfiles).get("profiles"));
+        assertEquals(List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2)),
+                completeProfiles("$.members.map(member => " + ROW_WITH_ROLE + ")", true, List.of(ADA, BOB), otherProfiles).get("profiles"));
+    }
+
+    @Test
+    void computedValuesThatAnotherRowHadBeforeStayInTheirPlace() throws Exception {
+        // Both roles have changed. The definition connects the rows of both arrays.
+        var profiles = List.of(Map.of("role", "Kasse", "level", 1), Map.of("role", "Vorsitz", "level", 2));
+        assertEquals(List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2)),
+                completeProfiles("$.members.map(member => " + ROW_WITH_ROLE + ")", false, List.of(ADA, BOB), profiles).get("profiles"));
+    }
+
+    @Test
+    void computedRowsDoNotRemoveItemsOfAnArrayInWhichTheComputationOnlyLooksUpRows() throws Exception {
+        for (var role : List.of("$.profiles[index].role", "$.profiles.find(profile => profile.id === member.id).role")) {
+            var code = "$.members.map((member, index) => ({memberName: member.name, memberRole: " + role + "}))";
+            assertEquals(List.of(ADA_PROFILE), completeProfiles(code, false, List.of(ADA), List.of(ADA_PROFILE)).get("profiles"));
+            assertAmbiguousProfiles(code, false, List.of(ADA), List.of(ADA_PROFILE, BOB_PROFILE));
+        }
+        // A computation can read both arrays by their position, although their IDs differ.
+        var byPosition = "$.members.map((member, index) => ({id: member.id, values: {memberName: member.name, memberRole: $.profiles[index].role + '!'}}))";
+        assertEquals(List.of(with(BOB_PROFILE, "role", "Kasse!"), with(ADA_PROFILE, "role", "Vorsitz!")),
+                completeProfiles(byPosition, false, List.of(ADA, BOB), List.of(BOB_PROFILE, ADA_PROFILE)).get("profiles"));
+        assertAmbiguousProfiles(byPosition.replace("$.members.map", "$.members.slice(0, 1).map"), false, List.of(ADA, BOB), List.of(BOB_PROFILE, ADA_PROFILE));
+    }
+
+    @Test
+    void rowsThatComeFromAnotherArrayDoNotRemoveItemsOfTheArrayThatOnlyADynamicStructureAddresses() throws Exception {
+        var roles = ListRowTestSupport.rolesList();
+        roles.setId("membersList");
+        roles.setDestinationKey("staging");
+        roles.setDisabled(true);
+        roles.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("$.staging.map(entry => ({memberRole: entry.role}))")));
+        var form = redirected(roles, ".replace('staging', 'profiles')");
+        var staging = List.of(Map.of("role", "Kasse"));
+
+        assertEquals(List.of(BOB_PROFILE), complete(form, Map.of("staging", staging, "profiles", List.of(BOB_PROFILE))).getProcessData().get("profiles"));
+        assertAmbiguous(assertThrows(ResponseException.class, () -> complete(form, Map.of("staging", staging, "profiles", List.of(ADA_PROFILE, BOB_PROFILE)))));
+        // Nothing else than the roles is stored, so nothing can be lost.
+        assertEquals(staging, complete(form, Map.of("staging", staging, "profiles", List.of(Map.of("role", "Vorsitz"), Map.of("role", "Kasse")))).getProcessData().get("profiles"));
+    }
+
+    @Test
+    void nestedComputedRowsDoNotRemoveOrMixItemsOfAnArrayThatTheComputationDoesNotRead() throws Exception {
+        var name = new TextInputElement();
+        name.setId("memberName");
+        name.setDestinationKey("teams[*].members[*].name");
+        var role = new TextInputElement();
+        role.setId("memberRole");
+        role.setDestinationKey("teams[*].staging[*].role");
+        var members = new ReplicatingContainerLayoutElement();
+        members.setId("teamMembers");
+        members.setChildren(List.of(name, role));
+        var teams = new ReplicatingContainerLayoutElement();
+        teams.setId("membersList");
+        teams.setDisabled(true);
+        teams.setChildren(List.of(members));
+
+        for (var change : List.of(".filter(member => member.age > 40)", ".slice().reverse()", "")) {
+            teams.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("$.teams.map(team => ({teamMembers: team.members" + change
+                    + ".map(member => ({memberName: member.name, memberRole: team.staging.find(entry => entry.id === member.id).role}))}))")));
+            var form = redirected(teams, ".replace('staging[', 'profiles[')");
+            var expected = change.isEmpty() ? List.of(ADA_PROFILE, BOB_PROFILE) : List.of(BOB_PROFILE, ADA_PROFILE);
+            var aligned = Map.<String, Object>of("members", List.of(ADA, BOB), "staging", STAGING, "profiles", List.of(ADA_PROFILE, BOB_PROFILE));
+            var other = with(aligned, "profiles", List.of(BOB_PROFILE, ADA_PROFILE));
+            if (change.contains("filter")) {
+                assertThrows(ResponseException.class, () -> complete(form, Map.of("teams", List.of(aligned))));
+            } else {
+                var stored = (List<?>) complete(form, Map.of("teams", List.of(aligned))).getProcessData().get("teams");
+                assertEquals(expected, ((Map<?, ?>) stored.getFirst()).get("profiles"), change);
+            }
+            var error = assertThrows(ResponseException.class, () -> complete(form, Map.of("teams", List.of(other))), change);
+            var teamStates = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().get("membersList").getSubStates();
+            assertTrue(teamStates.getFirst().getStates().get("teamMembers").getError().startsWith("Die Datensätze dieser Liste"));
+        }
+    }
+
+    @Test
+    void computedRowsThatFollowAnotherListDoNotRemoveOrMixItemsOfAFurtherArray() throws Exception {
+        var allMembers = List.of(ADA, BOB, CEM);
+        var profiles = List.of(ADA_PROFILE, BOB_PROFILE, Map.<String, Object>of("id", "c", "role", "Archiv", "level", 3));
+        for (var source : List.of("$.members.map(member => ({memberLabel: 'Hallo ' + member.name, memberRole: $.staging.find(entry => entry.id === member.id)?.role}))",
+                "(ctx.effectiveValues.membersList || []).map((row, index) => ({memberLabel: 'Hallo ' + row.values.memberName, memberRole: ({Ada: 'Vorsitz', Bob: 'Kasse', Cem: 'Archiv'})[row.values.memberName]}))")) {
+            var labels = listOf("labelsList", "members[*].label", "profiles[*].role");
+            labels.getChildren().getFirst().setId("memberLabel");
+            labels.getChildren().getLast().setId("memberRole");
+            labels.setDisabled(true);
+            labels.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(source)));
+
+            // People remove and move the rows of the first list, and both arrays follow.
+            var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), labels), null), Map.of("members", allMembers, "staging", STAGING, "profiles", profiles));
+            var inputs = node.getStaffTaskView(context).data();
+            inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(2, 0), "memberName", ""));
+            var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+            assertEquals(List.of(with(CEM, "label", "Hallo Cem"), with(ADA, "label", "Hallo Ada")), processData.get("members"), source);
+            assertEquals(List.of(profiles.getLast(), ADA_PROFILE), processData.get("profiles"), source);
+
+            // The IDs show that the profiles have another order.
+            var other = staffContext(configuration(List.of(ListRowTestSupport.membersList(), labels), null), Map.of("members", allMembers, "staging", STAGING, "profiles", profiles.reversed()));
+            assertNotNull(rejectedStates(other, node.getStaffTaskView(other).data()).get("labelsList").getError(), source);
+
+            // A further profile does not become the one of a new member.
+            var further = staffContext(configuration(List.of(ListRowTestSupport.membersList(), labels), null), Map.of("members", List.of(ADA, BOB), "staging", STAGING, "profiles", profiles));
+            var newRow = node.getStaffTaskView(further).data();
+            newRow.putLiteral("membersList", ListRowTestSupport.arrange(newRow, "membersList", List.of(0, 1, -1), "memberName", "Dana"));
+            assertNotNull(rejectedStates(further, newRow).get("labelsList").getError(), source);
+
+            // The first list is computed as well and leaves Ada out, but its computation does not know the profiles.
+            var filtered = ListRowTestSupport.computedMembersList("$.members.filter(member => member.age > 40).map(member => ({memberName: member.name}))");
+            var shownLabels = listOf("labelsList", "members[*].label", "profiles[*].role");
+            shownLabels.setDisabled(true);
+            for (var second : List.of(labels, shownLabels)) {
+                var computed = staffContext(configuration(List.of(filtered, second), null), Map.of("members", allMembers, "staging", STAGING, "profiles", profiles));
+                assertTrue(rejectedStates(computed, node.getStaffTaskView(computed).data()).get("labelsList").getError().startsWith("Die Datensätze dieser Liste"), source);
+            }
+        }
+    }
+
     @Test
     void rowsWithDifferentStructuresCanBeRemovedFromAListWhoseDataKeyIsSetAtRuntime() throws Exception {
         var list = ListRowTestSupport.membersListWithPets();
