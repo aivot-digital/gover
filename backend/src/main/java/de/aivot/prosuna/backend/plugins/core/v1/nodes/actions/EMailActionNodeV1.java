@@ -59,6 +59,7 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import org.springframework.core.NestedExceptionUtils;
@@ -701,6 +702,12 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
             if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
             throw deliveryUnknown(exception);
         } catch (MailException exception) {
+            if (wasPartlySent(exception)) {
+                throw new ProcessNodeExecutionExceptionUnknown(
+                        exception,
+                        "Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen. Prüfen Sie die Adressen, bevor Sie den Versand wiederholen. Sonst erhalten einige Personen die E-Mail doppelt."
+                ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+            }
             if (mayHaveBeenSent(exception)) throw deliveryUnknown(exception);
             throw new ProcessNodeExecutionExceptionUnknown(
                     exception,
@@ -722,6 +729,21 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
                 .setNodeData(metadata);
+    }
+
+    /** With {@code mail.smtp.sendpartial}, the mail server can accept the e-mail although it refuses some addresses. */
+    private static boolean wasPartlySent(@Nonnull MailException exception) {
+        if (!(exception instanceof MailSendException failure)) return false;
+
+        for (Throwable cause : failure.getMessageExceptions()) {
+            // The deepest cause only describes a refused address.
+            for (; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SendFailedException sendFailure
+                        && sendFailure.getValidSentAddresses() != null
+                        && sendFailure.getValidSentAddresses().length > 0) return true;
+            }
+        }
+        return false;
     }
 
     /** Once connected, a timeout or a lost connection leaves open whether the mail server has accepted the e-mail. */

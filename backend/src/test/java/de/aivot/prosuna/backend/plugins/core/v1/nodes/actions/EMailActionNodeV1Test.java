@@ -973,7 +973,53 @@ class EMailActionNodeV1Test {
         }
     }
 
-    /** Answers one connection. Instead of a status code, a reply can say how the connection is lost. */
+    /** Repeating the task sends the e-mail again to those who have already received it. */
+    @ParameterizedTest
+    @CsvSource({
+            "automatic, 'first@example.test, second@example.test', true", "manual, 'first@example.test, second@example.test', true",
+            "automatic, 'second@example.test, first@example.test', true",
+            // Nobody has received the e-mail.
+            "automatic, second@example.test, false", "manual, second@example.test, false"
+    })
+    void asksToCheckTheAddressesIfOnlySomeWereServed(String mode, String recipients, boolean partly) throws Exception {
+        var configuration = configuration(mode);
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> answerMail(server, Map.of("RCPT TO:<second@example.test>", "550", "DATA", "354", "QUIT", "221")));
+            var sender = new JavaMailSenderImpl();
+            sender.setHost("127.0.0.1");
+            sender.setPort(server.getLocalPort());
+            sender.getJavaMailProperties().setProperty("mail.smtp.timeout", "10000");
+            sender.getJavaMailProperties().setProperty("mail.smtp.sendpartial", "true");
+            doAnswer(call -> {
+                var message = sender.createMimeMessage();
+                message.setFrom("prosuna@example.test");
+                message.setRecipients(Message.RecipientType.TO, recipients);
+                message.setText("Nachricht");
+                sender.send(message);
+                return null;
+            }).when(mailService).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> {
+                if (mode.equals("automatic")) {
+                    node.init(initContext(configuration, new ProcessExecutionData(), processInstance(), task()));
+                } else {
+                    node.onEventFromStaffTaskView(staffContext(configuration, new ProcessExecutionData(), processInstance(), task()),
+                            authored("subject", "Betreff", "body", "Nachricht"), "send");
+                }
+            });
+
+            assertEquals(partly ? "Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen. Prüfen Sie die Adressen, "
+                    + "bevor Sie den Versand wiederholen. Sonst erhalten einige Personen die E-Mail doppelt."
+                    : "Beim Versand der E-Mail ist ein Fehler aufgetreten.", exception.getMessage());
+            assertEquals(partly, ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+        }
+    }
+
+    /**
+     * Answers one connection. The replies belong to a command or to a whole line. Instead of a status code, a reply can
+     * say how the connection is lost.
+     */
     private static void answerMail(ServerSocket server, Map<String, String> replies) {
         try (var socket = server.accept();
              var requests = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
@@ -995,7 +1041,7 @@ class EMailActionNodeV1Test {
                 while (reply.equals("354") && request != null && !request.equals(".")) request = requests.readLine();
                 if (request == null) return;
                 // After half-close, nothing can be sent anymore.
-                reply = socket.isOutputShutdown() ? "silent" : replies.getOrDefault(request.split(" ")[0], "250");
+                reply = socket.isOutputShutdown() ? "silent" : replies.getOrDefault(request, replies.getOrDefault(request.split(" ")[0], "250"));
             }
         } catch (IOException ignored) {
             // The client has closed the connection.
