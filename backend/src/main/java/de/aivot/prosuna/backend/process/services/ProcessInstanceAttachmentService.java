@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.CreateEntityService;
@@ -311,9 +312,16 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         try {
             // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
             if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
-                storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                // The task can have ended, which must not keep the file.
+                ExternalRequestGuard.withoutGate(() -> {
+                    try {
+                        storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                    } catch (ResponseException exception) {
+                        throw new IllegalStateException(exception);
+                    }
+                });
             }
-        } catch (ResponseException | RuntimeException exception) {
+        } catch (RuntimeException exception) {
             logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
         }
     }

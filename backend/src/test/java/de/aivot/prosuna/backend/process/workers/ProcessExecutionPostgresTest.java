@@ -1241,7 +1241,8 @@ class ProcessExecutionPostgresTest {
 
     private void interrupt(long instanceId) {
         sql.update("update process_instance_tasks set execution_heartbeat = now() - interval '6 minutes', started = now() - interval '1 hour' where process_instance_id = ?", instanceId);
-        otherBackend().checkExecutions();
+        // Never on the thread of the element, whose requests are refused from now on.
+        CompletableFuture.runAsync(() -> otherBackend().checkExecutions()).join();
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(instanceId));
     }
 
@@ -1287,6 +1288,8 @@ class ProcessExecutionPostgresTest {
         var storage = mock(StorageService.class);
         when(storage.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
         when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
+            // Like the clients of the storage providers.
+            ExternalRequestGuard.beforeDispatch();
             onUpload.run();
             String path = call.getArgument(1);
             storedFiles.add(path);
@@ -1295,6 +1298,7 @@ class ProcessExecutionPostgresTest {
             return new StorageDocument(path, "antwort.pdf", 1L, StorageItemMetadata.empty());
         });
         doAnswer(call -> {
+            ExternalRequestGuard.beforeDispatch();
             String path = call.getArgument(1);
             storedFiles.remove(path);
             index.update("delete from storage_index_items where path_from_root = ?", path);
