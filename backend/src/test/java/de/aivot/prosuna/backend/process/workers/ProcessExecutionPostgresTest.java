@@ -1035,6 +1035,7 @@ class ProcessExecutionPostgresTest {
             default -> {
                 @SuppressWarnings("unchecked") StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
                 when(definition.retrieveDocumentContent(any(), anyString())).thenAnswer(call -> new ByteArrayInputStream(new byte[1]));
+                when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
                 when(definition.createFolder(any(), anyString())).thenAnswer(call -> new StorageFolder(call.getArgument(1), "", List.of(), List.of(), false));
                 when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(call -> {
                     String path = call.getArgument(1);
@@ -1051,8 +1052,10 @@ class ProcessExecutionPostgresTest {
                 when(definitions.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
                 var configurations = mock(StorageProviderConfigurationService.class);
                 when(configurations.mapToConfig(provider, definition)).thenReturn(new Object());
+                var index = mock(StorageIndexItemRepository.class);
+                when(index.insertIfAbsent(any())).thenReturn(1);
                 slow.delegate = new WriteExternalStorageActionNodeV1(templates, attachments, sets, new StorageService(providers, definitions,
-                        configurations, mock(StorageIndexItemRepository.class), mock(AssetRepository.class), mock(KnownExtensionsService.class),
+                        configurations, index, mock(AssetRepository.class), mock(KnownExtensionsService.class),
                         mock(AVService.class), transactions, DataSize.ofMegabytes(1)), providers, definitions);
                 var row = new WriteExternalStorageActionNodeV1.WriteExternalStorageConfig();
                 row.attachmentSetDataKeys = List.of("belege");

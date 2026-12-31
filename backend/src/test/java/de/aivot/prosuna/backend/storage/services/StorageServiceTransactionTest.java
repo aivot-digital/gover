@@ -4,16 +4,20 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
+import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
@@ -31,12 +35,14 @@ import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -72,8 +79,11 @@ class StorageServiceTransactionTest {
     private final AVService avService = mock(AVService.class);
     @SuppressWarnings("unchecked")
     private final StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
-    private final List<String> requestsInTransaction = new ArrayList<>();
-    private final List<String> requests = new ArrayList<>();
+    private final List<String> requestsInTransaction = new CopyOnWriteArrayList<>();
+    private final List<String> requests = new CopyOnWriteArrayList<>();
+    // The file that the provider holds. Every upload replaces it.
+    private final AtomicReference<StorageDocument> stored = new AtomicReference<>();
+    private volatile LongConsumer afterUpload = size -> {};
     private TransactionTemplate transaction;
     private StorageService service;
 
@@ -109,7 +119,7 @@ class StorageServiceTransactionTest {
                 .setType(StorageProviderType.Assets)
                 .setReadOnlyStorage(false)
                 .setMaxFileSizeInBytes(0L)
-                .setMetadataAttributes(List.of());
+                .setMetadataAttributes(List.of(new StorageProviderMetadataAttribute().setKey("author").setLabel("Author")));
         var providers = mock(StorageProviderRepository.class);
         when(providers.findById(1)).thenReturn(Optional.of(provider));
         var definitions = mock(StorageProviderDefinitionService.class);
@@ -120,9 +130,18 @@ class StorageServiceTransactionTest {
             record("scan");
             return null;
         }).when(avService).testFile(any(InputStream.class), anyString());
+        when(definition.getSupportsMetadataAttributes()).thenReturn(true);
+        when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
         when(definition.storeDocument(any(), any(), any(), any())).thenAnswer(call -> {
             record("upload");
-            return new StorageDocument("/report.pdf", "report.pdf", 4L, StorageItemMetadata.empty());
+            var document = new StorageDocument("/report.pdf", "report.pdf", (long) call.<InputStream>getArgument(2).readAllBytes().length, call.getArgument(3));
+            stored.set(document);
+            afterUpload.accept(document.getSizeInBytes());
+            return document;
+        });
+        when(definition.retrieveDocument(any(), anyString())).thenAnswer(call -> {
+            record("read");
+            return Optional.ofNullable(stored.get());
         });
         service = new StorageService(
                 providers,
@@ -171,7 +190,7 @@ class StorageServiceTransactionTest {
     /** The worker catches the error of an element and records the failure of its task in the same transaction. */
     @Test
     void aFailedUploadLeavesTheTransactionOfTheCallerUsable() throws Exception {
-        when(definition.storeDocument(any(), any(), any(), any())).thenThrow(new IllegalStateException("connection lost"));
+        doThrow(new IllegalStateException("connection lost")).when(definition).storeDocument(any(), any(), any(), any());
 
         transaction.executeWithoutResult(status -> {
             assertThrows(IllegalStateException.class, this::store);
@@ -204,6 +223,70 @@ class StorageServiceTransactionTest {
         assertEquals(Map.of("index", 1L, "assets", 1L), storedRows());
     }
 
+    /** The first upload returns only after another one has replaced its file, so its metadata is outdated by then. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theIndexDescribesTheFileOfTheLastUpload(boolean replacesAFile) throws Exception {
+        if (replacesAFile) store();
+        requests.clear();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            afterUpload = size -> {
+                if (size != 7) return;
+                try {
+                    executor.submit(() -> service.storeDocument(1, "/report.pdf", new byte[21], metadata("Erika"))).get(10, TimeUnit.SECONDS);
+                } catch (Exception exception) {
+                    throw new IllegalStateException(exception);
+                }
+            };
+            var overtaken = service.storeDocument(1, "/report.pdf", new byte[7], metadata("Max"));
+            assertEquals(7L, overtaken.getSizeInBytes());
+        }
+
+        assertEquals(List.of("scan", "upload", "scan", "upload", "read"), requests);
+        assertEquals(List.of(), requestsInTransaction);
+        assertEquals(Map.of("index", 1L, "assets", 1L), storedRows());
+        var item = indexItems.findAll().getFirst();
+        assertEquals(21L, item.getSizeInBytes());
+        assertEquals(metadata("Erika"), item.getMetadata());
+    }
+
+    /** Another upload can replace the file again while its current state is read. */
+    @Test
+    void theIndexIsReadAgainIfTheFileIsReplacedMeanwhile() throws Exception {
+        afterUpload = size -> {
+            if (size == 7) assertStores(21);
+        };
+        doAnswer(call -> {
+            record("read");
+            var document = stored.get();
+            if (document.getSizeInBytes() == 21) assertStores(30);
+            return Optional.of(document);
+        }).when(definition).retrieveDocument(any(), anyString());
+
+        service.storeDocument(1, "/report.pdf", new byte[7], StorageItemMetadata.empty());
+
+        assertEquals(List.of("scan", "upload", "scan", "upload", "read", "scan", "upload", "read"), requests);
+        assertEquals(30L, indexItems.findAll().getFirst().getSizeInBytes());
+    }
+
+    /** A plugin that changes file names without saying so before the upload must not leave a wrong entry, either. */
+    @Test
+    void indexesTheFileUnderThePathOfTheProvider() throws Exception {
+        when(definition.resolveDocumentPath(anyString())).thenReturn("/requested.pdf");
+
+        store();
+        store();
+
+        assertEquals(List.of("/report.pdf"), indexItems.findAll().stream().map(StorageIndexItemEntity::getPathFromRoot).toList());
+        assertEquals(List.of("scan", "upload", "read", "scan", "upload", "read"), requests);
+    }
+
+    private static StorageItemMetadata metadata(String author) {
+        var metadata = StorageItemMetadata.empty();
+        metadata.put("author", author);
+        return metadata;
+    }
+
     private void record(String request) {
         requests.add(request);
         if (TransactionSynchronizationManager.isActualTransactionActive()) requestsInTransaction.add(request);
@@ -214,8 +297,12 @@ class StorageServiceTransactionTest {
     }
 
     private void assertStores() {
+        assertStores(4);
+    }
+
+    private void assertStores(int size) {
         try {
-            store();
+            service.storeDocument(1, "/report.pdf", new byte[size], StorageItemMetadata.empty());
         } catch (ResponseException exception) {
             throw new AssertionError(exception);
         }

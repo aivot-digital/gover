@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.storage.utils;
 
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -31,6 +32,21 @@ public final class StoragePathUtils {
             throw new StorageException("Ein Dateipfad darf nicht auf das Stammverzeichnis zeigen.");
         }
         return trimTrailingSlash(normalizedPath);
+    }
+
+    /**
+     * Returns the path under which the provider will store a file with this normalized path. Refuses a path that still
+     * contains a percent sign: every later request decodes the path again, so the stored file could neither be indexed
+     * nor opened.
+     */
+    @Nonnull
+    public static String resolveDocumentPath(@Nonnull StorageProviderDefinition<?> definition,
+                                             @Nonnull String normalizedPath) throws StorageException {
+        var resolvedPath = definition.resolveDocumentPath(normalizedPath);
+        if (resolvedPath.contains("%")) {
+            throw new StorageException("Der Pfad %s darf kein Prozentzeichen enthalten.", StringUtils.quote(resolvedPath));
+        }
+        return resolvedPath;
     }
 
     @Nonnull

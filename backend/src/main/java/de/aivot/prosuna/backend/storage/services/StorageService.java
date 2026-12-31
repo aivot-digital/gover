@@ -30,6 +30,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -46,6 +47,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -53,6 +55,8 @@ import java.util.UUID;
 public class StorageService {
     public static final String FOLDER_MIME_TYPE = "inode/directory";
     public static final String UNKNOWN_MIME_TYPE = "application/octet-stream";
+    // Every further attempt requires that another upload to the same path was indexed since the previous one.
+    private static final int INDEX_ATTEMPTS = 10;
 
     private final StorageProviderRepository storageProviderRepository;
     private final StorageProviderDefinitionService storageProviderDefinitionService;
@@ -122,7 +126,20 @@ public class StorageService {
     @Nonnull
     public StorageFolder createFolder(@Nonnull Integer providerId, @Nonnull String path) throws ResponseException {
         var normalizedPath = normalizeInputFolderPath(path);
-        var provider = retrieveProvider(providerId);
+        return createFolder(retrieveProvider(providerId), normalizedPath);
+    }
+
+    /** Creates a folder like {@link #createFolder(Integer, String)}, unless the storage provider was changed. */
+    @Nonnull
+    public StorageFolder createFolder(@Nonnull Integer providerId,
+                                      @Nullable Long expectedLockVersion,
+                                      @Nonnull String path) throws ResponseException {
+        var normalizedPath = normalizeInputFolderPath(path);
+        return createFolder(retrieveUnchangedProvider(providerId, expectedLockVersion), normalizedPath);
+    }
+
+    @Nonnull
+    private StorageFolder createFolder(@Nonnull StorageProviderEntity provider, @Nonnull String normalizedPath) throws ResponseException {
         var definition = retrieveDefinition(provider);
         var config = createConfig(provider, definition);
 
@@ -461,8 +478,28 @@ public class StorageService {
                                          @Nonnull InputStream content,
                                          @Nonnull StorageItemMetadata metadata) throws ResponseException {
         var normalizedPath = normalizeInputDocumentPath(path);
-        var provider = retrieveProvider(providerId);
-        var definition = retrieveDefinition(provider);
+        return storeDocument(retrieveProvider(providerId), normalizedPath, content, metadata);
+    }
+
+    /**
+     * Stores a file like {@link #storeDocument(Integer, String, InputStream, StorageItemMetadata)}, unless the storage
+     * provider was changed. Callers that store several files together pass the lock version of the provider that they
+     * have checked, because a new configuration can point to another place.
+     */
+    public StorageDocument storeDocument(@Nonnull Integer providerId,
+                                         @Nullable Long expectedLockVersion,
+                                         @Nonnull String path,
+                                         @Nonnull InputStream content,
+                                         @Nonnull StorageItemMetadata metadata) throws ResponseException {
+        var normalizedPath = normalizeInputDocumentPath(path);
+        return storeDocument(retrieveUnchangedProvider(providerId, expectedLockVersion), normalizedPath, content, metadata);
+    }
+
+    private <T> StorageDocument storeDocument(@Nonnull StorageProviderEntity provider,
+                                              @Nonnull String normalizedPath,
+                                              @Nonnull InputStream content,
+                                              @Nonnull StorageItemMetadata metadata) throws ResponseException {
+        StorageProviderDefinition<T> definition = retrieveDefinition(provider);
         var config = createConfig(provider, definition);
 
         // Check if the provider is read-only before doing any other checks, to avoid unnecessary processing.
@@ -473,6 +510,13 @@ public class StorageService {
                             StringUtils.quote(provider.getName()),
                             provider.getId()
                     );
+        }
+
+        String targetPath;
+        try {
+            targetPath = StoragePathUtils.resolveDocumentPath(definition, normalizedPath);
+        } catch (StorageException e) {
+            throw ResponseException.badRequest(e.getMessage());
         }
 
         byte[] contentBytes;
@@ -499,6 +543,7 @@ public class StorageService {
                 : StorageItemMetadata.empty();
 
         // Store the document in the storage provider.
+        var indexedBefore = findIndexedAt(provider, targetPath);
         StorageDocument createdDocument;
         try {
             createdDocument = ExternalRequestGuard.send(() -> definition
@@ -513,14 +558,65 @@ public class StorageService {
         var createdDocumentFilteredMetadata = filterMetadataByRegisteredAttributes(provider, createdDocument.getMetadata());
         createdDocument.setMetadata(createdDocumentFilteredMetadata);
 
-        // Index the effective persisted path returned by the provider.
-        var createdPath = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
-        transaction.executeWithoutResult(status -> {
-            upsertDocumentIndexItem(provider, createdDocument, createdPath);
-            ensureAssetForDocument(provider, createdPath);
-        });
+        indexStoredDocument(provider, definition, config, createdDocument, targetPath, indexedBefore);
 
         return createdDocument;
+    }
+
+    /**
+     * Indexes a stored file under the path returned by the provider. Uploads to one path replace each other, but their
+     * index entries can be saved in another order. If another upload has saved its entry since {@code indexedBefore} was
+     * read, the file at the provider may no longer be this one, so the entry describes what the provider holds now.
+     */
+    private <T> void indexStoredDocument(@Nonnull StorageProviderEntity provider,
+                                         @Nonnull StorageProviderDefinition<T> definition,
+                                         @Nonnull T config,
+                                         @Nonnull StorageDocument createdDocument,
+                                         @Nonnull String expectedPath,
+                                         @Nullable Instant indexedBefore) throws ResponseException {
+        var path = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
+        // Without the entry of the actual path, it is unknown whether another upload has changed it.
+        var indexed = path.equals(expectedPath) && indexDocumentIfUnchanged(provider, createdDocument, path, indexedBefore);
+        for (var attempt = 0; !indexed; attempt++) {
+            if (attempt == INDEX_ATTEMPTS) {
+                throw ResponseException.internalServerError(
+                        "Die Datei %s wurde gespeichert, aber ihr Eintrag im Speicherindex konnte nicht aktualisiert werden, weil sie laufend ersetzt wird.",
+                        StringUtils.quote(path)
+                );
+            }
+            var indexedAt = findIndexedAt(provider, path);
+            Optional<StorageDocument> storedDocument;
+            try {
+                storedDocument = definition.retrieveDocument(config, path);
+            } catch (StorageException e) {
+                throw wrapStorageException(e);
+            }
+            // The file was deleted meanwhile, and its entry with it.
+            if (storedDocument.isEmpty()) return;
+            storedDocument.get().setMetadata(filterMetadataByRegisteredAttributes(provider, storedDocument.get().getMetadata()));
+            indexed = indexDocumentIfUnchanged(provider, storedDocument.get(), path, indexedAt);
+        }
+    }
+
+    /** Saves the index entry and the asset, unless the entry was changed since {@code indexedBefore} was read. */
+    private boolean indexDocumentIfUnchanged(@Nonnull StorageProviderEntity provider,
+                                             @Nonnull StorageDocument document,
+                                             @Nonnull String path,
+                                             @Nullable Instant indexedBefore) {
+        return Boolean.TRUE.equals(transaction.execute(status -> {
+            var indexItem = createDocumentIndexItem(provider, document, path);
+            var saved = indexedBefore == null
+                    ? storageIndexItemRepository.insertIfAbsent(indexItem)
+                    : storageIndexItemRepository.replaceIfUnchanged(indexItem, indexedBefore);
+            if (saved == 0) return false;
+            ensureAssetForDocument(provider, path);
+            return true;
+        }));
+    }
+
+    @Nullable
+    private Instant findIndexedAt(@Nonnull StorageProviderEntity provider, @Nonnull String path) {
+        return transaction.execute(status -> storageIndexItemRepository.findUpdated(provider.getId(), path).orElse(null));
     }
 
     public StorageDocument storeDocument(@Nonnull Integer providerId,
@@ -679,13 +775,15 @@ public class StorageService {
 
     private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,
                                          @Nonnull StorageDocument document) throws ResponseException {
-        upsertDocumentIndexItem(provider, document, normalizeInputDocumentPath(document.getPathFromRoot()));
+        storageIndexItemRepository.save(
+                createDocumentIndexItem(provider, document, normalizeInputDocumentPath(document.getPathFromRoot())));
     }
 
-    private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,
-                                         @Nonnull StorageDocument document,
-                                         @Nonnull String normalizedPath) {
-        var indexItem = new StorageIndexItemEntity(
+    @Nonnull
+    private StorageIndexItemEntity createDocumentIndexItem(@Nonnull StorageProviderEntity provider,
+                                                           @Nonnull StorageDocument document,
+                                                           @Nonnull String normalizedPath) {
+        return new StorageIndexItemEntity(
                 provider.getId(),
                 provider.getType(),
                 normalizedPath,
@@ -700,7 +798,6 @@ public class StorageService {
                 Instant.now(),
                 Instant.now()
         );
-        storageIndexItemRepository.save(indexItem);
     }
 
     private void ensureAssetForDocument(@Nonnull StorageProviderEntity provider,
@@ -856,6 +953,16 @@ public class StorageService {
                         ));
     }
 
+    @Nonnull
+    private StorageProviderEntity retrieveUnchangedProvider(@Nonnull Integer providerId,
+                                                            @Nullable Long expectedLockVersion) throws ResponseException {
+        var provider = retrieveProvider(providerId);
+        if (!Objects.equals(provider.getLockVersion(), expectedLockVersion)) {
+            throw new StorageProviderChangedException(provider);
+        }
+        return provider;
+    }
+
     private <T> StorageProviderDefinition<T> retrieveDefinition(@Nonnull StorageProviderEntity provider) throws ResponseException {
         var definition = storageProviderDefinitionService
                 .retrieveProviderDefinition(provider.getStorageProviderDefinitionKey(), provider.getStorageProviderDefinitionVersion())
@@ -909,6 +1016,14 @@ public class StorageService {
             current = current.getCause();
         }
         return false;
+    }
+
+    /** The storage provider no longer has the configuration that the caller has checked. */
+    public static final class StorageProviderChangedException extends ResponseException {
+        private StorageProviderChangedException(@Nonnull StorageProviderEntity provider) {
+            super(HttpStatus.CONFLICT, "Der Speicheranbieter %s (ID %d) wurde zwischenzeitlich geändert."
+                    .formatted(StringUtils.quote(provider.getName()), provider.getId()), (String) null);
+        }
     }
 
     private static final class MaxFileSizeExceededIOException extends IOException {

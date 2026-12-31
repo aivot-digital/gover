@@ -93,6 +93,8 @@ class StorageServiceTest {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
+        when(storageProviderDefinition.resolveDocumentPath(any())).thenCallRealMethod();
+        when(storageIndexItemRepository.insertIfAbsent(any())).thenReturn(1);
     }
 
     @Test
@@ -161,7 +163,8 @@ class StorageServiceTest {
         verify(avService).testFile(any(InputStream.class), eq("/folder/report.txt"));
         verify(storageProviderDefinition, never()).createFolder(any(), any());
         verify(storageProviderDefinition, never()).storeDocument(any(), any(), any(), any());
-        verifyNoInteractions(storageIndexItemRepository, assetRepository);
+        verify(storageIndexItemRepository, never()).insertIfAbsent(any());
+        verifyNoInteractions(assetRepository);
     }
 
     private void storeReport() throws ResponseException {
