@@ -1654,7 +1654,7 @@ class DataReviewActionNodeV1Test {
         assertFalse(open.isRowsFixed());
         assertEquals(1, open.getSubStates().size());
 
-        // Any other choice restores the removed row, which then needs a rating like every other one.
+        // Any other choice restores the removed row as it was at the last hand-over, so it has no rating in the first round.
         removed.putLiteral(choice("children"), "correct");
         var fixed = deriveStaffInputs(staff, removed);
         assertTrue(fixed.getElementStates().get("children").isRowsFixed());
@@ -1794,6 +1794,45 @@ class DataReviewActionNodeV1Test {
                 .filter(candidate -> candidate.action() == DataReviewState.Action.Corrected).findFirst().orElseThrow();
         assertEquals("Kinder › Datensatz 1 › Haustiere", entry.label());
         assertEquals(entry.elementId(), entry.changes().getFirst().elementId());
+    }
+
+    @Test
+    void restoredRowsKeepTheRatingsOfTheLastHandOver() throws Exception {
+        usePets();
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        staffEvent(EVENT_CONFIRM_REMAINING, staffView().data());
+        var correction = draft();
+        pets(correction, 0).getFirst().getValues().putLiteral("petName", "Bella")
+                .putLiteral(choice("petName"), "corrected").putLiteral(note("petName"), "Laut Impfpass");
+        staffEvent(EVENT_REQUEST_CORRECTION, correction);
+        var answer = participantView();
+        pets(answer.data(), 0).getFirst().getValues().putLiteral(choice("petName"), "agreed");
+        participantEvent(answer, answer.data());
+
+        // Staff remove the agreed value with its row or with the row around it, and then rate the list differently.
+        var staff = staffView();
+        var withoutChild = staff.data().clone().putLiteral(choice("children"), "corrected");
+        rows(withoutChild).removeFirst();
+        withoutChild.putLiteral(choice("children"), "correct");
+        var withoutPet = staffView().data();
+        rows(withoutPet).getFirst().getValues().putLiteral(choice("pets"), "corrected");
+        pets(withoutPet, 0).removeFirst();
+        rows(withoutPet).getFirst().getValues().putLiteral(choice("pets"), "correct");
+        for (var update : List.of(withoutChild, withoutPet)) {
+            var derived = deriveStaffInputs(staff, update.clone());
+            var child = DataReviewForm.rows(derived.getEffectiveValues().get("children")).getFirst();
+            var restored = DataReviewForm.rows(child.getValues().get("pets")).getFirst().getValues();
+            assertEquals("Bella", restored.get("petName"));
+            assertEquals("correct", restored.get(choice("petName")));
+            var frame = assertInstanceOf(ReviewFrameLayoutElement.class, derived.getElementStates().get("children").getSubStates().getFirst().getStates()
+                    .get("pets").getSubStates().getFirst().getStates().get(choice("petName")).getOverride());
+            assertEquals("Geeint", frame.getOptions().getFirst().label());
+        }
+
+        var result = staffEvent(EVENT_ACCEPT, withoutChild);
+        assertEquals(Map.of("firstName", "Robin", "pets", List.of(Map.of("petName", "Bella", "chip", 21), Map.of("petName", "Mia", "chip", 22))),
+                ((List<?>) result.getProcessData().get("children")).getFirst());
+        assertEquals("agreed", DataReviewState.from(task.getNodeData()).history().getLast().action().key(), "Restoring a row is no new rating");
     }
 
     @Test
