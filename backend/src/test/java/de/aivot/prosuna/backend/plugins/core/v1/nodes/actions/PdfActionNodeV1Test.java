@@ -326,8 +326,13 @@ class PdfActionNodeV1Test {
 
     /** The attachment does not exist yet if the conversion fails or is interrupted. */
     @Test
-    void init_RecordsTheFileBeforeTheConversionAndReportsTheStep() throws Exception {
+    void init_RecordsTheFileBeforeTheConversionAndReportsBothSteps() throws Exception {
         var events = new CopyOnWriteArrayList<Object>();
+        when(processInstanceAttachmentService.create(any())).thenAnswer(call -> {
+            events.add("store");
+            return call.<ProcessInstanceAttachmentEntity>getArgument(0).setKey(UUID.randomUUID()).setStorageProviderId(1).setStoragePathFromRoot("/report.pdf");
+        });
+        events.clear();
         when(pdfService.generatePdfFromHtml(anyString(), anyString(), anyString())).thenAnswer(call -> {
             events.add("convert");
             return new byte[1];
@@ -344,7 +349,8 @@ class PdfActionNodeV1Test {
         assertTrue(node.runsOutsideTransaction());
         assertEquals(Map.of("fileName", "report.pdf", "mimeType", "application/pdf"), events.getFirst());
         // The call runs on a thread of its own, so it can start before or after the report.
-        assertEquals(Set.of(ProcessTaskExecutionStep.CreatingDocument, "convert"), Set.copyOf(events.subList(1, events.size())));
+        assertEquals(Set.of(ProcessTaskExecutionStep.CreatingDocument, "convert"), Set.copyOf(events.subList(1, 3)));
+        assertEquals(List.of(ProcessTaskExecutionStep.StoringAttachments, "store"), events.subList(3, events.size()));
     }
 
     /** The client also limits its requests, unless the read timeout is 0. The limit must not end them earlier. */

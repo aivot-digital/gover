@@ -435,6 +435,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
             );
         }
 
+        context.reportStep(ProcessTaskExecutionStep.StoringAttachments);
         ProcessInstanceAttachmentEntity attachment;
         try {
             var attachmentSet = processInstanceAttachmentSetService.create(
