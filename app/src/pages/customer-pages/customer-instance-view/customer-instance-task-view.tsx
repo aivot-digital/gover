@@ -209,6 +209,7 @@ export function CustomerInstanceTaskView() {
         return {
             ...api,
             setEmailIdentity: (...args) => api.setEmailIdentity(...args).catch(onError),
+            confirmEmailIdentity: (...args) => api.confirmEmailIdentity(...args).catch(onError),
             clearIdentity: (...args) => api.clearIdentity(...args).catch(onError),
             selectCommunication: (...args) => api.selectCommunication(...args).catch(onError),
             deriveCommunication: (...args) => api.deriveCommunication(...args).catch(onError),

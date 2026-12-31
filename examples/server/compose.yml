@@ -103,6 +103,8 @@ services:
       PROSUNA_REPORT_MAIL: ${PROSUNA_REPORT_MAIL}
       # Optional. Mails backend errors to the report addresses: fallback (only without Sentry), always or off.
       PROSUNA_ERROR_MAIL_POLICY: ${PROSUNA_ERROR_MAIL_POLICY:-fallback}
+      # Optional. Comma-separated CIDR ranges of further reverse proxies with public addresses.
+      PROSUNA_TRUSTED_PROXIES: ${PROSUNA_TRUSTED_PROXIES:-}
       # Optional native CSP reporting. An empty Sentry URL keeps the reports local.
       PROSUNA_CSP_REPORTING_ENABLED: ${PROSUNA_CSP_REPORTING_ENABLED:-false}
       PROSUNA_CSP_REPORTING_SENTRY_URL: ${PROSUNA_CSP_REPORTING_SENTRY_URL:-}

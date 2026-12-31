@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook;
 
+import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
@@ -479,6 +480,28 @@ class WebhookTriggerControllerV1Test {
         assertSame(rejection, exception);
         verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
         verify(fixture.processInstanceAttachmentService(), never()).create(any(ProcessInstanceAttachmentEntity.class));
+    }
+
+    @Test
+    void handleFormDataShouldNotCreateAnInstanceWhenTheFileCheckFails() throws Exception {
+        var fixture = createControllerFixture(
+                WebhookTriggerConfigV1.REQUEST_METHOD_OPTION_POST,
+                WebhookTriggerConfigV1.REQUEST_BODY_TYPE_OPTION_FORM
+        );
+        var request = formDataRequest(Map.of());
+        var file = new MockMultipartFile("documents", "report.pdf", "application/pdf", new byte[]{1});
+        var files = new LinkedMultiValueMap<String, MultipartFile>();
+        files.add("documents", file);
+        when(request.getMultiFileMap()).thenReturn(files);
+        var rejection = new ResponseException(HttpStatus.NOT_ACCEPTABLE, "Der Inhalt passt nicht.");
+        doThrow(rejection).when(fixture.avService()).testMultipartFiles(new MultipartFile[]{file});
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().handleFormData(
+                request, PROCESS_SLUG, "example-slug", null, null, null
+        ));
+
+        assertSame(rejection, exception);
+        verify(fixture.processInstanceService(), never()).create(any(ProcessInstanceEntity.class));
     }
 
     @Test
@@ -1577,6 +1600,7 @@ class WebhookTriggerControllerV1Test {
 
         var processTestClaimRepository = mock(ProcessTestClaimRepository.class);
         var secretService = mock(SecretService.class);
+        var avService = mock(AVService.class);
         var controller = new WebhookTriggerControllerV1(
                 processInstanceService,
                 processTestClaimRepository,
@@ -1588,10 +1612,11 @@ class WebhookTriggerControllerV1Test {
                 processNodeDefinitionService,
                 new JavascriptEngineFactoryService(List.of()),
                 processNodeExecutionLoggerFactory,
-                secretService
+                secretService,
+                avService
         );
 
-        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, processTestClaimRepository, executionLogger, createdAttachments, createdAttachmentSets, secretService);
+        return new TestControllerFixture(controller, webhookConfig, processInstanceService, processInstanceAttachmentService, processTestClaimRepository, executionLogger, createdAttachments, createdAttachmentSets, secretService, avService);
     }
 
     private record TestControllerFixture(WebhookTriggerControllerV1 controller,
@@ -1602,7 +1627,8 @@ class WebhookTriggerControllerV1Test {
                                          ProcessNodeExecutionLogger executionLogger,
                                          List<ProcessInstanceAttachmentEntity> createdAttachments,
                                          List<ProcessInstanceAttachmentSetEntity> createdAttachmentSets,
-                                         SecretService secretService) {
+                                         SecretService secretService,
+                                         AVService avService) {
     }
 
     private static void useTokenAuthentication(WebhookTriggerConfigV1 config) {

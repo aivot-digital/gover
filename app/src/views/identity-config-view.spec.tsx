@@ -110,6 +110,28 @@ describe('IdentityConfigView', () => {
             expect(screen.getByRole('switch', {name: 'E-Mail-Adresse zulassen'})).toHaveProperty('checked', allowsMail);
         });
 
+        it('always requires the confirmation while allowed email addresses are set', async () => {
+            const {user, setValue} = await openProviderSelection({allowsMail: true, isOptional: true});
+            const confirmation = screen.getByRole('switch', {name: 'E-Mail-Adresse bestätigen lassen'});
+            expect(confirmation).not.toBeChecked();
+            expect(confirmation).toBeEnabled();
+
+            await user.type(screen.getByRole('combobox', {name: /Erlaubte E-Mail-Adressen/}), '*@beispiel.de{Enter}');
+
+            expect(confirmation).toBeChecked();
+            expect(confirmation).toBeDisabled();
+            expect(screen.getByText(/Diese Identität ist optional/)).toBeVisible();
+            await user.click(screen.getByRole('button', {name: 'Übernehmen'}));
+            expect(setValue).toHaveBeenCalledWith([expect.objectContaining({allowedMailAddresses: ['*@beispiel.de']})]);
+        });
+
+        it('hides the email address settings while email addresses are not allowed', async () => {
+            await openProviderSelection({allowsMail: false, allowedMailAddresses: ['*@beispiel.de']});
+
+            expect(screen.queryByRole('switch', {name: 'E-Mail-Adresse bestätigen lassen'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('combobox', {name: /Erlaubte E-Mail-Adressen/})).not.toBeInTheDocument();
+        });
+
         it('offers an active provider without an empty notice', async () => {
             mocks.providers = [{...provider, isEnabled: true}];
             await openProviderSelection();
@@ -339,7 +361,7 @@ describe('IdentityConfigView', () => {
             'Über diesen Schlüssel wird die Identität im Prozess referenziert. Er wird automatisch vergeben und kann bei Bedarf angepasst werden.',
         );
 
-        dialog.getByRole('switch', {name: 'E-Mail-Adresse zulassen'}).focus();
+        dialog.getByRole('combobox', {name: /Erlaubte E-Mail-Adressen/}).focus();
         await user.tab();
         expect(key).toHaveFocus();
         await user.clear(title);

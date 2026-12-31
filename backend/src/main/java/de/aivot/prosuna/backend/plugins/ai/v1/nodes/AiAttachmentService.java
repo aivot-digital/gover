@@ -13,16 +13,16 @@ import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
 
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
-import javax.xml.stream.XMLInputFactory;
-import javax.xml.stream.XMLStreamException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -176,10 +176,10 @@ public class AiAttachmentService {
     }
 
     @Nonnull
-    private byte[] convertOffice(@Nonnull byte[] bytes, @Nonnull String extension) throws ProcessNodeExecutionException {
+    private byte[] convertOffice(@Nonnull byte[] bytes, @Nonnull String extension) throws IOException, ProcessNodeExecutionException {
         // LibreOffice detects content independently of the extension and may load linked stylesheets
         // for HTML. Reject mislabeled documents before handing them to the converter.
-        if (!hasOfficeHeader(bytes, extension)) {
+        if (!FileFormatUtils.matchesContent(extension, new ByteArrayResource(bytes))) {
             throw new ProcessNodeExecutionExceptionInvalidDataType(
                     "Der Inhalt der Anlage passt nicht zum Office-Format. Speichern Sie die Datei im passenden Format und laden Sie sie erneut hoch.");
         }
@@ -191,40 +191,6 @@ public class AiAttachmentService {
                     "Der PDF-Dienst hat für das Office-Dokument keine PDF-Datei geliefert. Prüfen Sie die Datei und die LibreOffice-Konvertierung in Gotenberg.");
         }
         return pdf;
-    }
-
-    private static boolean hasOfficeHeader(@Nonnull byte[] bytes, @Nonnull String extension) {
-        if (bytes.length < 8) return false;
-        var header = ByteBuffer.wrap(bytes);
-        return switch (extension) {
-            // Legacy Office uses OLE compound files. Early Excel workbooks can also start with a BIFF record.
-            case "doc", "ppt", "xls" -> header.getLong(0) == 0xD0CF11E0A1B11AE1L ||
-                    ("xls".equals(extension) && switch (header.getShort(0)) {
-                        case 0x0900, 0x0902, 0x0904, 0x0908 -> true;
-                        default -> false;
-                    });
-            case "fodt", "fods", "fodp", "fodg" -> hasOpenDocumentRoot(bytes);
-            // Office Open XML and packaged OpenDocument both use ZIP containers.
-            default -> header.getInt(0) == 0x504B0304;
-        };
-    }
-
-    private static boolean hasOpenDocumentRoot(@Nonnull byte[] bytes) {
-        var factory = XMLInputFactory.newDefaultFactory();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-        try {
-            var reader = factory.createXMLStreamReader(new ByteArrayInputStream(bytes));
-            try {
-                reader.nextTag();
-                return "document".equals(reader.getLocalName())
-                        && "urn:oasis:names:tc:opendocument:xmlns:office:1.0".equals(reader.getNamespaceURI());
-            } finally {
-                reader.close();
-            }
-        } catch (XMLStreamException e) {
-            return false;
-        }
     }
 
     @Nonnull

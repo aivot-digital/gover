@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.enums.AlertType;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityProviderOptionResponseDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
@@ -91,6 +92,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.multipart.MultipartFile;
@@ -310,8 +312,13 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 "representative",
                 null,
                 11,
-                "person@example.test"
+                "person@example.test",
+                "203.0.113.7"
         )).thenReturn(new IdentitySlotService.IdentitySlotMutationResult(slotResponse, "new-session"));
+        var servletRequest = new MockHttpServletRequest();
+        servletRequest.setRemoteAddr("203.0.113.7");
+        // Anyone can claim another address in the header.
+        servletRequest.addHeader("X-Forwarded-For", "198.51.100.1");
         var servletResponse = new MockHttpServletResponse();
 
         var result = fixture.controller().setNewIdentityEmail(
@@ -321,12 +328,44 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 Map.of(),
                 null,
                 new EmailIdentityRequestDTO("person@example.test"),
+                servletRequest,
                 servletResponse
         );
 
         assertSame(slotResponse, result);
         assertEquals(1, servletResponse.getCookies().length);
         assertEquals("identity_session", servletResponse.getCookies()[0].getName());
+        assertEquals("new-session", servletResponse.getCookies()[0].getValue());
+    }
+
+    @Test
+    void confirmNewIdentityEmail_UsesTaskSlotAndReplacesIdentityCookie() throws Exception {
+        var slot = new IdentityConfigElementSlot()
+                .setId("representative")
+                .setAllowsMail(true)
+                .setRequiresMailConfirmation(true);
+        var fixture = createFixture(
+                new NoOpCustomerProcessNodeDefinition(slot),
+                new AuthoredElementValues()
+        );
+        var slotResponse = identitySlotResponse("representative", false, IdentityType.Email, true);
+        when(fixture.customerTaskIdentityService().requireNewIdentitySlot(any(), any(), eq("representative")))
+                .thenReturn(slot);
+        when(fixture.identitySlotService().confirmEmailIdentity(slot, "representative", "old-session", 11, "123456"))
+                .thenReturn(new IdentitySlotService.IdentitySlotMutationResult(slotResponse, "new-session"));
+        var servletResponse = new MockHttpServletResponse();
+
+        var result = fixture.controller().confirmNewIdentityEmail(
+                fixture.procAccess(),
+                fixture.taskAccess(),
+                "representative",
+                Map.of(),
+                "old-session",
+                new EmailIdentityConfirmationRequestDTO("123456"),
+                servletResponse
+        );
+
+        assertSame(slotResponse, result);
         assertEquals("new-session", servletResponse.getCookies()[0].getValue());
     }
 
@@ -1901,6 +1940,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 null,
                 optional,
                 true,
+                false,
                 identityType,
                 identityType == IdentityType.Email ? "person@example.test" : null,
                 ready,
