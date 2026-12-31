@@ -42,7 +42,6 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
-import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -97,20 +96,17 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
     private final PdfService pdfService;
     private final TemplateRenderService templateRenderService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private final HtmlTemplateInputElementResolver htmlTemplateInputElementResolver;
     private final HttpServiceProperties httpServiceProperties;
 
     public PdfActionNodeV1(PdfService pdfService,
                            TemplateRenderService templateRenderService,
                            ProcessInstanceAttachmentService processInstanceAttachmentService,
-                           ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
                            HtmlTemplateInputElementResolver htmlTemplateInputElementResolver,
                            HttpServiceProperties httpServiceProperties) {
         this.pdfService = pdfService;
         this.templateRenderService = templateRenderService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
-        this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
         this.htmlTemplateInputElementResolver = htmlTemplateInputElementResolver;
         this.httpServiceProperties = httpServiceProperties;
     }
@@ -438,22 +434,19 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
         context.reportStep(ProcessTaskExecutionStep.StoringAttachments);
         ProcessInstanceAttachmentEntity attachment;
         try {
-            var attachmentSet = processInstanceAttachmentSetService.create(
+            attachment = processInstanceAttachmentService.create(
                     new ProcessInstanceAttachmentSetEntity()
                             .setName(fileName)
                             .setDataKey(context.getThisNode().getDataKey())
                             .setProcessInstanceId(context.getThisProcessInstance().getId())
-                            .setProcessInstanceTaskId(context.getThisTask().getId())
-            );
-
-            attachment = processInstanceAttachmentService.create(
+                            .setProcessInstanceTaskId(context.getThisTask().getId()),
                     ProcessInstanceAttachmentEntity.of(
                             fileName,
                             1,
                             context.getThisProcessInstance().getId(),
                             context.getThisTask().getId(),
                             pdfBytes
-                    ).setAttachmentSetId(attachmentSet.getId())
+                    )
             );
         } catch (ResponseException e) {
             throw new ProcessNodeExecutionExceptionIO(

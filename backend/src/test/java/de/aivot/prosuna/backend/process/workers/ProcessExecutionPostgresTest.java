@@ -269,6 +269,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -344,7 +345,9 @@ class ProcessExecutionPostgresTest {
     private static final String CHECK_EXTERNAL_ACTION = "Eine externe Aktion, etwa eine Anfrage oder ein Versand, kann bereits stattgefunden haben. "
             + "Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private volatile Runnable onUpload = () -> {};
-    private boolean separateAttachmentSet;
+    /** How {@link #storeAttachment} stores its file: together with its set, separately, or with the PDF element. */
+    private String storedAs = "together";
+    private ProcessNodeDefinition<Object> pdfElement;
     private final Set<String> storedFiles = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
@@ -1377,7 +1380,7 @@ class ProcessExecutionPostgresTest {
                 gotenberg.setHost("pdf.example");
                 gotenberg.setPort("3000");
                 slow.delegate = new PdfActionNodeV1(new PdfService(gotenberg, null, null, null, null, null, null, prosuna,
-                        null, null, null, null, http, null, null, new SimpleMeterRegistry()), templates, storedAttachments, sets,
+                        null, null, null, null, http, null, null, new SimpleMeterRegistry()), templates, storedAttachments,
                         new HtmlTemplateInputElementResolver(assets, files(), templates), new HttpServiceProperties());
                 var pdf = new PdfActionNodeV1Config();
                 pdf.fileName = "Bescheid";
@@ -1474,8 +1477,10 @@ class ProcessExecutionPostgresTest {
 
     /** Elements outside the transaction store attachments before their result. */
     @ParameterizedTest
-    @ValueSource(strings = {"failed", "failed while locked", "not storable", "terminated", "terminated and not storable", "interrupted"})
-    void attachmentsAreDeletedIfTheResultIsNotUsed(String end) throws Exception {
+    @CsvSource({"failed, together", "failed while locked, together", "not storable, together", "terminated, together", "terminated and not storable, together",
+            "interrupted, together", "failed while locked, pdf", "not storable, pdf", "terminated, pdf", "terminated and not storable, pdf", "interrupted, pdf"})
+    void attachmentsAreDeletedIfTheResultIsNotUsed(String end, String storedAs) throws Exception {
+        storeAttachmentsAs(storedAs);
         slow.storing = this::storeAttachment;
         if (end.startsWith("failed")) slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
         slow.beforeOutcome = () -> {
@@ -1520,12 +1525,14 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
         assertEquals(0, commits.remaining.get());
-        assertEquals(1, storedAttachments.findAllByAttachmentSetId(attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").getFirst().getId()).size());
+        assertEquals(1, storedAttachments.findAllByAttachmentSetId(attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "element").getFirst().getId()).size());
     }
 
     /** Another element, a script or the attachment list must not use a file before the result it belongs to. */
-    @Test
-    void attachmentsBecomeVisibleTogetherWithTheResult() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"together", "pdf"})
+    void attachmentsBecomeVisibleTogetherWithTheResult(String storedAs) throws Exception {
+        storeAttachmentsAs(storedAs);
         var beforeOutcome = new CopyOnWriteArrayList<Integer>();
         slow.storing = this::storeAttachment;
         slow.beforeOutcome = () -> {
@@ -1547,9 +1554,9 @@ class ProcessExecutionPostgresTest {
 
     /** The interrupted attempt still runs here. It stops while it uploads its file, or right after storing it. */
     @ParameterizedTest
-    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
-    void lateAttachmentOfAnInterruptedAttemptIsNeverReadable(boolean duringUpload, boolean separateSet) throws Exception {
-        separateAttachmentSet = separateSet;
+    @CsvSource({"false, together", "false, separately", "false, pdf", "true, together", "true, separately", "true, pdf"})
+    void lateAttachmentOfAnInterruptedAttemptIsNeverReadable(boolean duringUpload, String storedAs) throws Exception {
+        storeAttachmentsAs(storedAs);
         var paused = new CountDownLatch(1);
         var resumed = new CountDownLatch(1);
         var firstAttempt = new AtomicBoolean(true);
@@ -1596,16 +1603,17 @@ class ProcessExecutionPostgresTest {
 
     /** Without an attachment, no later cleanup would find the file. */
     @ParameterizedTest
-    @CsvSource({"interrupted, false", "interrupted, true", "terminated, false", "terminated, true", "deleted, false", "deleted, true", "not storable, false"})
-    void fileIsDeletedIfItsAttachmentCannotBeStored(String end, boolean separateSet) throws Exception {
-        separateAttachmentSet = separateSet;
+    @CsvSource({"interrupted, together", "interrupted, separately", "interrupted, pdf", "terminated, together", "terminated, separately", "terminated, pdf",
+            "deleted, together", "deleted, separately", "deleted, pdf", "not storable, together", "not storable, pdf"})
+    void fileIsDeletedIfItsAttachmentCannotBeStored(String end, String storedAs) throws Exception {
+        storeAttachmentsAs(storedAs);
         slow.storing = this::storeAttachment;
         onUpload = () -> {
             switch (end) {
                 case "interrupted" -> interrupt(slow.lastInstanceId);
                 case "terminated" -> intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
                 case "deleted" -> sql.update("delete from process_instances where id = ?", slow.lastInstanceId);
-                default -> sql.update("alter table process_instance_attachments add constraint test_rejected check (file_name <> 'antwort.pdf') not valid");
+                default -> sql.update("alter table process_instance_attachments add constraint test_rejected check (false) not valid");
             }
         };
         startSlowCall();
@@ -1746,24 +1754,37 @@ class ProcessExecutionPostgresTest {
 
     /** The files that an element or a script gets for the data key of the element. */
     private List<Long> tasksOfReadableAttachments(long instanceId) {
-        return new ProcessInstanceAttachmentSetService(attachmentSets).findAllByProcessInstanceIdAndDataKey(instanceId, "antwort").stream()
+        return new ProcessInstanceAttachmentSetService(attachmentSets).findAllByProcessInstanceIdAndDataKey(instanceId, "element").stream()
                 .flatMap(set -> storedAttachments.findAllByAttachmentSetId(set.getId()).stream())
                 .map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void storeAttachmentsAs(String how) throws Exception {
+        storedAs = how;
+        if (!how.equals("pdf")) return;
+        runElement("pdf", () -> {});
+        pdfElement = (ProcessNodeDefinition<Object>) slow.delegate;
+        slow.delegate = null;
     }
 
     private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {
         var instanceId = context.getThisProcessInstance().getId();
         var taskId = context.getThisTask().getId();
         try {
+            if (storedAs.equals("pdf")) {
+                pdfElement.init(context);
+                return;
+            }
             var set = new ProcessInstanceAttachmentSetEntity()
-                    .setDataKey("antwort").setName("Antwort").setProcessInstanceId(instanceId).setProcessInstanceTaskId(taskId);
+                    .setDataKey("element").setName("Antwort").setProcessInstanceId(instanceId).setProcessInstanceTaskId(taskId);
             var attachment = ProcessInstanceAttachmentEntity.of("antwort.pdf", 1, instanceId, taskId, new byte[]{1});
-            if (separateAttachmentSet) {
+            if (storedAs.equals("separately")) {
                 storedAttachments.create(attachment.setAttachmentSetId(new ProcessInstanceAttachmentSetService(attachmentSets).create(set).getId()));
             } else {
                 storedAttachments.create(set, attachment);
             }
-        } catch (ResponseException exception) {
+        } catch (ResponseException | ProcessNodeExecutionException exception) {
             throw new IllegalStateException(exception);
         }
     }
@@ -2160,6 +2181,35 @@ class ProcessExecutionPostgresTest {
         // The target system has answered, so it can have processed the request.
         outputMappings = Map.of();
         assertNoticeStaysAfterARestart(id, message + " " + CHECK_EXTERNAL_ACTION);
+    }
+
+    /** The mail server has accepted the mail, so running the task again sends it a second time. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "false | Das Ergebnis des Prozesselements „Element“ konnte nicht gespeichert werden.",
+            "true | Die Datenzuordnung „stored.answer“ für den Ausgangswert „subject“ ist ungültig: "
+                    + "Der Datenschlüssel erwartet ein Objekt, aber an dieser Stelle ist bereits ein Wert eines anderen Typs vorhanden.",
+    })
+    void sentMailWhoseResultCannotBeStoredKeepsTheAdviceAfterARestart(boolean invalidMapping, String message) throws Exception {
+        var sent = new AtomicInteger();
+        runElement("mail", sent::incrementAndGet);
+        var next = edges.findByFromNodeIdAndViaPort(slowNodeId, "default");
+        if (invalidMapping) {
+            outputMappings = Map.of("subject", "stored.answer");
+        } else {
+            when(edges.findByFromNodeIdAndViaPort(any(), any())).thenThrow(new IllegalStateException("unexpected"));
+        }
+        var id = instance(slowNodeId);
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(1, sent.get());
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        outputMappings = Map.of();
+        doReturn(next).when(edges).findByFromNodeIdAndViaPort(any(), any());
+        assertNoticeStaysAfterARestart(id, message + " " + CHECK_EXTERNAL_ACTION);
+        assertEquals(2, sent.get());
     }
 
     private static List<ProcessNodeExecutionResult> rejectedResults() {
