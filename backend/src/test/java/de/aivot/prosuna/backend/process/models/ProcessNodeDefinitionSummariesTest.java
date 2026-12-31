@@ -1123,6 +1123,21 @@ class ProcessNodeDefinitionSummariesTest {
     }
 
     @Test
+    void paymentRequestDoesNotAttributeTheInvitationToTheIdentityCollectedLater() throws Exception {
+        var config = new PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig();
+        config.recipientMode = "new";
+        var identities = new IdentityDataMap();
+        identities.put("customer", new IdentityData("session", "customer", IdentityType.Email,
+                null, null, null, "representative@example.test", Map.of(), null, Map.of(), "Vertretung"));
+        instance.setIdentities(identities);
+
+        var markdown = summary(instantiate(PaymentRequestActionNodeV1.class), config);
+
+        assertTrue(markdown.contains(" versendet. Für die Zahlung wurde die Identität „Vertretung“ angegeben. Die Aufgabe wurde"), markdown);
+        assertFalse(markdown.contains("an die Identität"), markdown);
+    }
+
+    @Test
     void formRequestDoesNotAttributeTheInvitationToTheIdentityCollectedLater() throws Exception {
         var config = new FormRequestActionNodeV1.NodeConfig();
         config.newRecipient = new RecipientIdentityConfig.NewRecipient();

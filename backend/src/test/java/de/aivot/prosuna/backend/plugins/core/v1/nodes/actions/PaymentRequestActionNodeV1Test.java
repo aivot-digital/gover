@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineCo
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
@@ -21,6 +22,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
@@ -52,6 +54,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
@@ -61,6 +64,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
@@ -68,6 +72,8 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
+import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
@@ -94,6 +100,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -1131,6 +1138,115 @@ class PaymentRequestActionNodeV1Test {
     }
 
     @Test
+    void newRecipient_GivesAnIdentityBeforeThePaymentPageIsShown() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var configuration = newRecipientConfiguration(paymentProviderKey, "invitee@example.test");
+        var paymentProvider = paymentProvider(paymentProviderKey);
+        var transaction = paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL);
+        var prepared = new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(paymentRequest());
+        var instance = processInstance(recipientIdentity());
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider));
+        when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenReturn(Optional.of(paymentPayload()));
+        when(paymentTransactionService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(paymentTransactionService.initiate(any(), any())).thenReturn(transaction);
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(transaction));
+        var paymentProviderDefinition = mock(PaymentProviderDefinition.class);
+        when(paymentProviderDefinitionsService.getProviderDefinition(any(), any())).thenReturn(Optional.of(paymentProviderDefinition));
+
+        var requested = node.init(context(configuration, new ProcessExecutionData(), instance, task()));
+
+        assertEquals("invitee@example.test", requested.getCommunicationRequest().recipientEmailAddress());
+        assertNull(requested.getCommunicationRequest().recipientIdentityId());
+        assertEquals("payer", requested.getNodeData().get("recipientIdentityId"));
+
+        var waiting = task(requested.getRuntimeData(), requested.getNodeData(), Map.of("kept", true)).setStatus(ProcessTaskStatus.AwaitingPayment);
+        var context = customerContext(configuration, instance, waiting);
+        var identityView = node.getCustomerTaskView(context);
+        assertEquals("payer", identityView.requiredNewIdentitySlot().getId());
+        assertNull(identityView.requiredExistingIdentityId());
+        assertTrue(identityView.layout().findChild("pay", LinkButtonContentElement.class).isEmpty());
+        var information = identityView.layout().findChild("payment-information", RichTextContentElement.class).orElseThrow().getContent();
+        assertTrue(information.contains("**Gesamtbetrag:**"), information);
+        assertFalse(information.contains(transaction.getPaymentInformation().getTransactionRedirectUrl().toString()));
+        var event = identityView.events().getFirst().event();
+
+        var updated = assertInstanceOf(ProcessNodeExecutionResultTaskUpdated.class, node.onEventFromCustomerTaskView(
+                context, new AuthoredElementValues(), DerivedRuntimeElementData.empty(), event).orElseThrow());
+        assertEquals(waiting.getRuntimeData(), updated.getRuntimeData());
+        assertEquals(waiting.getNodeData(), updated.getNodeData());
+        assertEquals(Map.of("kept", true), updated.getProcessData());
+
+        // The platform stores the identity with that result.
+        instance.getIdentities().put("payer", recipientIdentity());
+        var paymentView = node.getCustomerTaskView(context);
+        assertNull(paymentView.requiredNewIdentitySlot());
+        assertTrue(paymentView.events().isEmpty());
+        assertTrue(paymentView.layout().findChild("pay", LinkButtonContentElement.class).isPresent());
+
+        // A repeated execution reuses the identity and its communication channel.
+        var repeated = node.init(context(configuration, new ProcessExecutionData(), instance, task()));
+        assertEquals("payer", repeated.getCommunicationRequest().recipientIdentityId());
+    }
+
+    @Test
+    void newRecipient_NeverSeesThePaymentPageOfAFailedTaskWithoutAnIdentity() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL)));
+
+        var view = node.getCustomerTaskView(customerContext(newRecipientConfiguration(paymentProviderKey, "invitee@example.test"),
+                processInstance(recipientIdentity()), task(Map.of(
+                        PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1",
+                        PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()
+                ), Map.of(), Map.of()).setStatus(ProcessTaskStatus.Failed)));
+
+        assertEquals(node.getKey() + "-customer-task-view", view.layout().getId());
+        assertTrue(view.events().isEmpty());
+    }
+
+    @Test
+    void newRecipient_WithAnInvalidAddressCreatesNoPayment() {
+        var paymentProviderKey = UUID.randomUUID();
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider(paymentProviderKey)));
+        var configuration = newRecipientConfiguration(paymentProviderKey, "invalid");
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context(configuration, new ProcessExecutionData(), processInstance(recipientIdentity()), task())));
+
+        verifyNoInteractions(paymentTransactionService);
+        var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
+                processNode(), configuration, DerivedRuntimeElementData.empty(), ProcessNodeConfigurationValidationPhase.Authoring));
+        assertEquals(Set.of("recipientEmailAddress"), errors.keySet());
+    }
+
+    @Test
+    void staffTask_ShowsAndUsesTheInvitationAddressOfANewRecipient() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var configuration = newRecipientConfiguration(paymentProviderKey, "invitee@example.test");
+        configuration.messageConfig = nodeConfiguration(paymentConfig(paymentProviderKey), "manual").messageConfig;
+        var instance = processInstance(recipientIdentity());
+        var preparedTask = task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()), Map.of(), Map.of());
+
+        var view = node.getStaffTaskView(staffContext(configuration, new ProcessExecutionData(), instance, preparedTask));
+        assertEquals("invitee@example.test", view.data().getLiteral("recipientEmailAddress"));
+        assertTrue(view.layout().findChild("recipientEmailAddress", TextInputElement.class).orElseThrow().getDisabled());
+
+        instance.getIdentities().put("payer", recipientIdentity());
+        view = node.getStaffTaskView(staffContext(configuration, new ProcessExecutionData(), instance, preparedTask));
+        assertTrue(view.layout().findChild("recipientEmailAddress", TextInputElement.class).isEmpty());
+    }
+
+    @Test
+    void metadata_AnnouncesOnlyTheIdentityOfANewRecipient() {
+        var configuration = newRecipientConfiguration(UUID.randomUUID(), "invitee@example.test");
+
+        var metadata = node.getMetadata(processNode(), configuration, ProcessNodeDefinitionMetadata.empty());
+        assertEquals(List.of("payer"), metadata.forwardedIdentities().stream().map(identity -> identity.identityId()).toList());
+
+        configuration.recipientMode = "existing";
+        assertTrue(node.getMetadata(processNode(), configuration, ProcessNodeDefinitionMetadata.empty()).forwardedIdentities().isEmpty());
+    }
+
+    @Test
     void customerTaskView_OffersNoPaymentBeforeTheProviderHasReportedItsPaymentPage() throws Exception {
         var paymentProviderKey = UUID.randomUUID();
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(
@@ -1258,6 +1374,24 @@ class PaymentRequestActionNodeV1Test {
         configuration.messageConfig.manualContent.content = "Bitte Ada prüfen";
         configuration.messageConfig.manualContent.assignmentContext = new AssignmentContextInputElementValue();
         return configuration;
+    }
+
+    private static PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig newRecipientConfiguration(UUID paymentProviderKey, String emailAddress) {
+        var configuration = nodeConfiguration(paymentConfig(paymentProviderKey), "automatic");
+        configuration.recipientMode = "new";
+        configuration.recipientIdentityId = null;
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
+        configuration.newRecipient.emailAddress = emailAddress;
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot("payer", "Zahlende Person", null, true, false, List.of()));
+        return configuration;
+    }
+
+    private static ProcessNodeExecutionContextUICustomer<PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig> customerContext(
+            PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig configuration,
+            ProcessInstanceEntity instance,
+            ProcessInstanceTaskEntity task
+    ) {
+        return new ProcessNodeExecutionContextUICustomer<>(logger(), processNode(), instance, task, null, null, configuration, null, new ProcessExecutionData());
     }
 
     private static PaymentConfigElementValue paymentConfig(UUID paymentProviderKey) {

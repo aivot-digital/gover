@@ -94,12 +94,12 @@ class ProcessNodeInputModePolicyTest {
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, "manual_assignment_selection");
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(SimpleSignatureActionNodeV1Config.class, "assignmentContext_selection");
         assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_selection", "manualAssignmentContext_selection");
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description", "assignment_context_selection");
         assertDynamicFields(DataChangeActionNodeV1Config.class, "assignment_context_selection");
@@ -156,7 +156,7 @@ class ProcessNodeInputModePolicyTest {
                 "assignmentContext_general_preference", "assignmentContext_repeat_preference");
         assertLiteralOnlyFields(SimpleSignatureRequestActionNodeV1Config.class, "attachmentSetDataKeys", "recipientMode", "identityId", "newIdentities",
                 "successHint", "execution_type", "manual_assignment_general_preference", "manual_assignment_repeat_preference");
-        assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
+        assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientMode", "recipientIdentityId", "newIdentities");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(ExportProcessInstanceActionNodeV1Config.class, "scope", "firstDataKey");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
