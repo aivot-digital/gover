@@ -47,6 +47,7 @@ const details = {
         },
     },
 } as AnyFormElement;
+const hint = {...generateElementWithDefaultValues(ElementType.Text), id: 'hint', label: 'Hinweis'} as AnyFormElement;
 
 /** The form editor keeps the open edit itself, other hosts leave it to the tree. The preset editor shows edits once they are saved. */
 function renderTree({hostKeepsDraft = false, saving = false, parentModalZIndex = undefined as number | undefined} = {}) {
@@ -57,7 +58,7 @@ function renderTree({hostKeepsDraft = false, saving = false, parentModalZIndex =
         const [tree, setTree] = useState<GroupLayout>({
             ...generateElementWithDefaultValues(ElementType.GroupLayout),
             id: 'group',
-            children: [breed, details],
+            children: [breed, details, hint],
         });
         const [panelDraft, setPanelDraft] = useState<ElementPanelDraft | null>(null);
         changeTree = setTree;
@@ -79,11 +80,15 @@ function renderTree({hostKeepsDraft = false, saving = false, parentModalZIndex =
     return {onChange, changeTree: (update: (tree: GroupLayout) => GroupLayout) => act(() => changeTree(update))};
 }
 
-async function applyOptions(text: string) {
+function openTab(elementId: string, tab: string) {
     act(() => {
-        window.history.replaceState({}, '', '/#breed/properties');
+        window.history.replaceState({}, '', `/#${elementId}/${tab}`);
         window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
+}
+
+async function applyOptions(text: string) {
+    openTab('breed', 'properties');
     fireEvent.click(await screen.findByRole('button', {name: 'Optionen: Einträge als Text bearbeiten'}));
     const input = screen.getByRole('textbox', {name: /^Einträge/});
     fireEvent.change(input, {target: {value: text}});
@@ -168,6 +173,31 @@ it('keeps the No-Code when the edit is applied without the adjustment', async ()
     expect(screen.queryByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'})).not.toBeInTheDocument();
     expect(appliedState(onChange.mock.lastCall?.[0])).toEqual({options: ['hund', 'sonstige'], rule: 'sonstiges'});
 });
+
+it.each([
+    ['with the new value after adapting the No-Code in the form editor', 'Ausdrücke anpassen', 'sonstige', {hostKeepsDraft: true}],
+    ['with the new value after adapting the No-Code in other editors', 'Ausdrücke anpassen', 'sonstige', {}],
+    ['unchanged after applying the edit without the adjustment', 'Ohne Anpassung übernehmen', 'sonstiges', {}],
+])('pastes a function that was copied before the value changed %s', async (_, answer, expected, host) => {
+    const {onChange} = renderTree(host);
+    openTab('details', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Mehr'}));
+    fireEvent.click(await screen.findByRole('menuitem', {name: 'Funktion kopieren'}));
+
+    openTab('breed', 'properties');
+    // The drawer of the previous element is still closing.
+    await waitFor(() => expect(screen.getAllByRole('button', {name: 'Übernehmen', hidden: true})).toHaveLength(1), {timeout: 5_000});
+    await applyOptions('Hund|hund\nSonstiges|sonstige');
+    fireEvent.click(within(await findDialog()).getByRole('button', {name: answer}));
+    await waitFor(() => expect(screen.queryByRole('button', {name: 'Übernehmen', hidden: true})).not.toBeInTheDocument(), {timeout: 5_000});
+
+    openTab('hint', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „Angabe“ einfügen', hidden: true}));
+    fireEvent.click(screen.getByRole('button', {name: 'Übernehmen', hidden: true}));
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+    expect(onChange.mock.lastCall?.[0].children[2].visibility?.noCode).toMatchObject({operands: [{elementId: 'breed'}, {value: expected}]});
+}, 20_000);
 
 it.each([
     ['the form editor', {hostKeepsDraft: true}],

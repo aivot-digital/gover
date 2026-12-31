@@ -203,9 +203,19 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     };
 
     const applyEdit = (updated: T) => {
-        const edited = adaptNoCode.current ? replaceOptionValues(updated, findOptionValueChanges(value, updated)).tree : updated;
+        const changes = adaptNoCode.current ? findOptionValueChanges(value, updated) : null;
         adaptNoCode.current = false;
-        onChange(edited);
+        if (changes == null) {
+            onChange(updated);
+            return;
+        }
+        // Pasting a function copied before this edit would bring the old values back.
+        // shortcut: undoing the edit keeps the new values in the copy, store the original as well if that causes problems.
+        setCopiedFunction((copied) => copied && {
+            ...copied,
+            element: replaceOptionValues(copied.element as AnyElement, changes).tree as CopiedElementFunction['element'],
+        });
+        onChange(replaceOptionValues(updated, changes).tree);
     };
 
     const handleScrollToElement = useCallback((elementPath: string) => {
