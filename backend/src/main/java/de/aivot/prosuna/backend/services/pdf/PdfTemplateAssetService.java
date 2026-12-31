@@ -51,12 +51,8 @@ public class PdfTemplateAssetService {
                 return Optional.empty();
             }
 
-            try (var inputStream = storageService.getDocumentContent(
-                    asset.getStorageProviderId(),
-                    asset.getPathFromRoot()
-            )) {
-                return Optional.of(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8));
-            }
+            var content = storageService.readDocument(asset.getStorageProviderId(), asset.getPathFromRoot());
+            return Optional.of(new String(content, StandardCharsets.UTF_8));
         } catch (Exception exception) {
             logger.warn("Could not load custom PDF template from asset {}: {}", assetKey, exception.getMessage());
             logger.debug("Custom PDF template loading failure", exception);

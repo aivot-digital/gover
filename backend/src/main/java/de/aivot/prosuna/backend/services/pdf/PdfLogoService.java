@@ -54,13 +54,8 @@ public class PdfLogoService {
                 return Optional.empty();
             }
 
-            try (var inputStream = storageService.getDocumentContent(
-                    asset.getStorageProviderId(),
-                    asset.getPathFromRoot()
-            )) {
-                var encodedContent = Base64.getEncoder().encodeToString(inputStream.readAllBytes());
-                return Optional.of("data:" + mediaType + ";base64," + encodedContent);
-            }
+            var content = storageService.readDocument(asset.getStorageProviderId(), asset.getPathFromRoot());
+            return Optional.of("data:" + mediaType + ";base64," + Base64.getEncoder().encodeToString(content));
         } catch (Exception exception) {
             logger.warn("Could not prepare PDF logo for asset {}: {}", assetKey, exception.getMessage());
             logger.debug("PDF logo preparation failure", exception);
