@@ -219,7 +219,7 @@ class AssetControllerTest {
                 "file",
                 "replacement.png",
                 "image/png",
-                "updated-content".getBytes()
+                "%PDF-updated-content".getBytes()
         );
 
         when(userService.fromJWT(jwt)).thenReturn(Optional.of(execUser));
@@ -261,7 +261,7 @@ class AssetControllerTest {
                 "file",
                 "replacement.PDF",
                 "application/pdf",
-                "updated-content".getBytes()
+                "%PDF-updated-content".getBytes()
         );
 
         when(userService.fromJWT(jwt)).thenReturn(Optional.of(execUser));
@@ -276,6 +276,38 @@ class AssetControllerTest {
 
         assertEquals(updatedIndexItem, result);
         verify(storageService).storeDocument(eq(42), eq("/images/existing.pdf"), any(InputStream.class), eq(StorageItemMetadata.empty()));
+    }
+
+    @Test
+    void updateFile_RejectsAReplacementWhoseContentDoesNotFitTheExtension() throws Exception {
+        mockStoredPdf(Instant.parse("2030-05-01T12:00:00Z"));
+        var replacementFile = new MockMultipartFile("file", "replacement.pdf", "application/pdf", "Hinweis".getBytes());
+
+        var exception = assertThrows(ResponseException.class, () -> assetController.updateFile(
+                jwt, 42, replacementFile, new AssetRequestDTO(true, null), null, request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertTrue(exception.getTitle().contains("existing.pdf"));
+        verify(storageService, never()).storeDocument(anyInt(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
+        verify(assetRepository, never()).save(any());
+    }
+
+    @Test
+    void createFile_ChecksTheContentAgainstTheTargetPath() throws Exception {
+        when(userService.fromJWT(jwt)).thenReturn(Optional.of(new UserEntity().setId("user-1").setFullName("Jane Doe")));
+        when(storageProviderService.retrieve(42)).thenReturn(Optional.of(new StorageProviderEntity()
+                .setId(42)
+                .setType(StorageProviderType.Assets)
+                .setReadOnlyStorage(false)));
+        when(request.getRequestURL()).thenReturn(new StringBuffer("http://localhost/api/assets/42/files/images/logo.png"));
+        var file = new MockMultipartFile("file", "logo.svg", "image/svg+xml", "<svg/>".getBytes());
+
+        var exception = assertThrows(ResponseException.class, () -> assetController.createFile(
+                jwt, 42, file, new AssetCreateRequestDTO(false, StorageItemMetadata.empty()), request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertTrue(exception.getTitle().contains("logo.png"));
+        verify(storageService, never()).storeDocument(anyInt(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
     }
 
     @Test
@@ -298,6 +330,30 @@ class AssetControllerTest {
         assetController.updateFile(jwt, 42, replacementFile, new AssetRequestDTO(true, null), "2030-05-01T12:00:00.000123Z", request);
 
         verify(storageService).storeDocument(eq(42), eq("/images/existing.pdf"), any(InputStream.class), eq(StorageItemMetadata.empty()));
+    }
+
+    @Test
+    void updateFile_RejectsAVisibilityChangeBasedOnAnOutdatedFile() throws Exception {
+        // The file picker publishes a file in the state the user confirmed. Another file under the same path has
+        // another state.
+        mockStoredPdf(Instant.parse("2030-05-01T12:00:00.000123Z"));
+
+        var exception = assertThrows(ResponseException.class, () -> assetController.updateFile(
+                jwt, 42, null, new AssetRequestDTO(false, null), "2030-05-01T11:00:00Z", request));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertEquals(LockVersioned.CONFLICT_DETAILS, exception.getDetails());
+        verify(assetRepository, never()).save(any());
+    }
+
+    @Test
+    void updateFile_ChangesTheVisibilityBasedOnTheCurrentState() throws Exception {
+        mockStoredPdf(Instant.parse("2030-05-01T12:00:00.000123Z"));
+
+        assetController.updateFile(jwt, 42, null, new AssetRequestDTO(true, null), "2030-05-01T12:00:00.000123Z", request);
+
+        verify(assetRepository).save(any());
+        verify(storageService, never()).storeDocument(anyInt(), anyString(), any(InputStream.class), any(StorageItemMetadata.class));
     }
 
     @Test
@@ -348,7 +404,7 @@ class AssetControllerTest {
         when(storageIndexItemWithAssetRepository.findById(VStorageIndexItemWithAssetEntityId.of(42, "/images/existing.pdf")))
                 .thenReturn(Optional.of(indexItem));
         when(request.getRequestURL()).thenReturn(new StringBuffer("http://localhost/api/assets/42/files/images/existing.pdf"));
-        return new MockMultipartFile("file", "replacement.pdf", "application/pdf", "updated-content".getBytes());
+        return new MockMultipartFile("file", "replacement.pdf", "application/pdf", "%PDF-updated-content".getBytes());
     }
 
     @Test

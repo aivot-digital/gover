@@ -449,4 +449,34 @@ class StorageServiceTest {
         assertEquals(Sort.Direction.ASC, effectivePageable.getSort().getOrderFor("filename").getDirection());
         assertEquals(Sort.Direction.DESC, effectivePageable.getSort().getOrderFor("updated").getDirection());
     }
+
+    @Test
+    void searchIndexItems_WithExplicitSort_AppendsThePathAsTieBreaker() {
+        when(storageIndexItemRepository.findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), org.mockito.ArgumentMatchers.<Pageable>any()))
+                .thenReturn(Page.empty());
+
+        storageService.searchIndexItems(3, "readme", false, PageRequest.of(1, 12, Sort.by(Sort.Order.desc("mimeType"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(storageIndexItemRepository).findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), pageableCaptor.capture());
+
+        // Many files share a type. Without a unique last criterion a file could appear on two pages or on none.
+        assertEquals(
+                Sort.by(Sort.Order.desc("mimeType"), Sort.Order.asc("pathFromRoot")),
+                pageableCaptor.getValue().getSort()
+        );
+    }
+
+    @Test
+    void searchIndexItems_SortedByPath_KeepsTheRequestedDirection() {
+        when(storageIndexItemRepository.findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), org.mockito.ArgumentMatchers.<Pageable>any()))
+                .thenReturn(Page.empty());
+
+        storageService.searchIndexItems(3, "readme", false, PageRequest.of(0, 12, Sort.by(Sort.Order.desc("pathFromRoot"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(storageIndexItemRepository).findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), pageableCaptor.capture());
+
+        assertEquals(Sort.by(Sort.Order.desc("pathFromRoot")), pageableCaptor.getValue().getSort());
+    }
 }

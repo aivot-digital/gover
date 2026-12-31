@@ -16,9 +16,15 @@ class KnownExtensionsServiceTest {
             "tabelle.xls, application/vnd.ms-excel",
             "Tabelle.XLSX, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "folien.ppt, application/vnd.ms-powerpoint",
-            "folien.pptx, application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "folien.pptx, application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "karte.geojson, application/json",
+            "brief.odt, application/vnd.oasis.opendocument.text",
+            "brief.fodt, application/vnd.oasis.opendocument.text-flat-xml",
+            "tabelle.fods, application/vnd.oasis.opendocument.spreadsheet-flat-xml",
+            "folien.fodp, application/vnd.oasis.opendocument.presentation-flat-xml",
+            "skizze.fodg, application/vnd.oasis.opendocument.graphics-flat-xml"
     })
-    void shouldTellLegacyAndCurrentOfficeFormatsApart(String filename, String expectedMimeType) {
+    void shouldTellSimilarEndingsApart(String filename, String expectedMimeType) {
         var service = new KnownExtensionsService(new DefaultResourceLoader());
         service.init();
 

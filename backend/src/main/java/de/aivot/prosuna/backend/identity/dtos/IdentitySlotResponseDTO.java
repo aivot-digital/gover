@@ -22,6 +22,8 @@ public record IdentitySlotResponseDTO(
         Boolean isOptional,
         @Nonnull
         Boolean allowsEmail,
+        /** Whether an email identity only becomes ready once its address was confirmed with a code. */
+        boolean requiresEmailConfirmation,
         @Nullable
         IdentityType identityType,
         @Nullable
@@ -43,7 +45,7 @@ public record IdentitySlotResponseDTO(
     @JsonIgnore
     public boolean hasValidIdentity() {
         if (identityType == IdentityType.Email) {
-            return Boolean.TRUE.equals(allowsEmail) && emailAddress != null;
+            return isReady;
         }
         if (identityType == IdentityType.IdentityProvider) {
             return availableIdentityProviders
@@ -51,5 +53,15 @@ public record IdentitySlotResponseDTO(
                     .anyMatch(provider -> Boolean.TRUE.equals(provider.isAuthenticatedWithThis()));
         }
         return false;
+    }
+
+    /**
+     * Whether the content of a form must stay hidden because this required identity is missing. A slot that accepts any
+     * unconfirmed email address protects nothing, so it does not hide the content.
+     */
+    @JsonIgnore
+    public boolean hidesFormContent() {
+        var acceptsAnyEmail = Boolean.TRUE.equals(allowsEmail) && !requiresEmailConfirmation;
+        return getIsRequired() && !acceptsAnyEmail && !hasValidIdentity();
     }
 }

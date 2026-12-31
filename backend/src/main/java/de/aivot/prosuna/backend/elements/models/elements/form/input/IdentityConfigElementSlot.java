@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import de.aivot.prosuna.backend.communication.utils.EmailAddressPatternUtils;
 import jakarta.annotation.Nullable;
 
 import java.io.Serializable;
@@ -20,6 +21,15 @@ public class IdentityConfigElementSlot implements Serializable {
     private Boolean allowsMail;
 
     @Nullable
+    private Boolean requiresMailConfirmation;
+
+    /**
+     * Exact addresses or {@code *@domain}. Only applies to directly entered email addresses, not to identity providers.
+     */
+    @Nullable
+    private List<String> allowedMailAddresses;
+
+    @Nullable
     private Boolean isOptional;
 
     @Nullable
@@ -31,8 +41,6 @@ public class IdentityConfigElementSlot implements Serializable {
     public IdentityConfigElementSlot() {
 
     }
-
-    // Full constructor
 
     public IdentityConfigElementSlot(@Nullable String id,
                                      @Nullable String title,
@@ -57,15 +65,33 @@ public class IdentityConfigElementSlot implements Serializable {
         if (o == null || getClass() != o.getClass()) return false;
         IdentityConfigElementSlot that = (IdentityConfigElementSlot) o;
         return Objects.equals(id, that.id) && Objects.equals(title, that.title) && Objects.equals(description, that.description) &&
-                Objects.equals(allowsMail, that.allowsMail) && Objects.equals(isOptional, that.isOptional) && Objects.equals(options, that.options);
+                Objects.equals(allowsMail, that.allowsMail) && Objects.equals(requiresMailConfirmation, that.requiresMailConfirmation) &&
+                Objects.equals(allowedMailAddresses, that.allowedMailAddresses) && Objects.equals(isOptional, that.isOptional) && Objects.equals(options, that.options);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, title, description, allowsMail, isOptional, options);
+        return Objects.hash(id, title, description, allowsMail, requiresMailConfirmation, allowedMailAddresses, isOptional, options);
     }
 
     // endregion
+
+    /**
+     * Whether a directly entered email address needs to be confirmed with a code. Anyone could enter an allowed address,
+     * so a list of allowed addresses always requires the confirmation.
+     */
+    public boolean requiresConfirmedMail() {
+        return Boolean.TRUE.equals(allowsMail) && (Boolean.TRUE.equals(requiresMailConfirmation) || hasAllowedMailAddresses());
+    }
+
+    public boolean allowsMailAddress(@Nullable String emailAddress) {
+        return !hasAllowedMailAddresses()
+                || allowedMailAddresses.stream().anyMatch(pattern -> EmailAddressPatternUtils.matches(pattern, emailAddress));
+    }
+
+    private boolean hasAllowedMailAddresses() {
+        return allowedMailAddresses != null && !allowedMailAddresses.isEmpty();
+    }
 
     // region Getters & Setters
 
@@ -106,6 +132,26 @@ public class IdentityConfigElementSlot implements Serializable {
 
     public IdentityConfigElementSlot setAllowsMail(@Nullable Boolean allowsMail) {
         this.allowsMail = allowsMail;
+        return this;
+    }
+
+    @Nullable
+    public Boolean getRequiresMailConfirmation() {
+        return requiresMailConfirmation;
+    }
+
+    public IdentityConfigElementSlot setRequiresMailConfirmation(@Nullable Boolean requiresMailConfirmation) {
+        this.requiresMailConfirmation = requiresMailConfirmation;
+        return this;
+    }
+
+    @Nullable
+    public List<String> getAllowedMailAddresses() {
+        return allowedMailAddresses;
+    }
+
+    public IdentityConfigElementSlot setAllowedMailAddresses(@Nullable List<String> allowedMailAddresses) {
+        this.allowedMailAddresses = allowedMailAddresses;
         return this;
     }
 

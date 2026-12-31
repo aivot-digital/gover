@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.utils.OfficeFileFixture;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.FutureTask;
@@ -232,6 +234,12 @@ class AVServiceTest {
             "hinweis.md, application/octet-stream; charset=UTF-8, false",
             "Hinweis.MD, text/plain, true",
             "hinweis.md, application/octet-stream, false",
+            "hinweis.txt, application/octet-stream, false",
+            "daten.csv, application/octet-stream, false",
+            "daten.csv, application/vnd.ms-excel, true",
+            "daten.csv, text/plain, true",
+            "hinweis.txt, text/markdown, false",
+            "hinweis.txt, application/pdf, false",
             "hinweis.html, text/plain, false"
     })
     void shouldValidateTextUploadsAgainstApplicationDefaults(String filename, String contentType, boolean allowed) throws IOException {
@@ -287,7 +295,7 @@ class AVServiceTest {
         var exception = assertThrows(ResponseException.class, () -> service.testMultipartFiles(new MultipartFile[]{file}));
 
         assertEquals(HttpStatus.NOT_ACCEPTABLE, exception.getStatus());
-        assertEquals("Die Dateiendung der Anlage \"report.exe\" ist nicht erlaubt.", exception.getTitle());
+        assertEquals("Die Dateiendung der Anlage \"report.exe\" ist nicht erlaubt. Erlaubte Dateiendungen: pdf.", exception.getTitle());
     }
 
     @ParameterizedTest
@@ -308,6 +316,114 @@ class AVServiceTest {
         var service = new AVService(prosunaConfig, new ClamConfig(), new SimpleMeterRegistry());
 
         assertTrue(service.testContentTypeAndExtension(new MockMultipartFile("file", filename, contentType, new byte[]{1})));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // The content proves the format, so the generic type is enough.
+            "report.pdf, application/octet-stream, %PDF-1.7, true",
+            "report.pdf, application/octet-stream, Hinweis, false",
+            // With parameters it needs its own entry on the list.
+            "report.pdf, application/octet-stream;type=pdf, %PDF-1.7, false",
+            "report.pdf, application/pdf, %PDF-1.7, true",
+            "report.pdf, application/pdf, Hinweis, false",
+            "report.pdf, text/plain, %PDF-1.7, false",
+            "report.pdf, image/png, %PDF-1.7, false",
+            "report.pdf., application/pdf, Hinweis, false",
+            "hinweis.txt, text/plain, %PDF-1.7, false"
+    })
+    void uploadsNeedAMatchingExtensionContentTypeAndContent(String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(new MockEnvironment(), filename, contentType, content, allowed);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // The generic type does not get around the content types of the installation.
+            "report.pdf, application/octet-stream, %PDF-1.7, false",
+            "report.pdf, application/pdf, %PDF-1.7, false",
+            "hinweis.txt, text/plain, Hinweis, true",
+            // Additional formats of the installation are only checked against its lists.
+            "plan.dwg, image/vnd.dwg, AC1032, true",
+            "plan.dwg, text/plain, AC1032, true",
+            "plan.dwg, application/octet-stream, AC1032, false"
+    })
+    void customUploadListsRemainEffective(String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_FILE_EXTENSIONS", "pdf,txt,dwg")
+                .withProperty("PROSUNA_CONTENT_TYPES", "text/plain,image/vnd.dwg"), filename, contentType, content, allowed);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "hinweis.md, Hinweis, true",
+            "report.pdf, %PDF-1.7, true",
+            "report.pdf, Hinweis, false"
+    })
+    void anExplicitlyAllowedGenericTypeStillNeedsMatchingContent(String filename, String content, boolean allowed) throws Exception {
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), filename, "application/octet-stream", content, allowed);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "report.pdf, application/octet-stream;type=pdf, %PDF-1.7, true",
+            "report.pdf, Application/Octet-Stream;Type=PDF, %PDF-1.7, true",
+            "report.pdf, application/octet-stream;type=pdf, Hinweis, false",
+            "hinweis.md, application/octet-stream;type=pdf, Hinweis, true",
+            // Only the configured parameters are allowed.
+            "report.pdf, application/octet-stream, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;type=doc, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;type=pdf;version=1, %PDF-1.7, false",
+            "report.pdf, application/octet-stream;charset=not-a-charset, %PDF-1.7, false",
+            // A malformed type does not fit any extension, even if it is on the list.
+            "report.pdf, application/;type=pdf, %PDF-1.7, false"
+    })
+    void anExplicitlyAllowedGenericTypeCanHaveParameters(String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream;type=pdf,application/;type=pdf"), filename, contentType, content, allowed);
+    }
+
+    @Test
+    void passwordProtectedOfficeFilesNeedAnAllowedContentType() throws Exception {
+        var passwordProtected = OfficeFileFixture.ole("EncryptedPackage");
+        var openXmlType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+        assertUpload(new MockEnvironment(), "antrag.docx", openXmlType, passwordProtected, true);
+        assertUpload(new MockEnvironment(), "antrag.docx", "application/octet-stream", OfficeFileFixture.of("docx"), true);
+        // The encryption hides the format, so the content does not prove it.
+        assertUpload(new MockEnvironment(), "antrag.docx", "application/octet-stream", passwordProtected, false);
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream"), "antrag.docx", "application/octet-stream", passwordProtected, true);
+        assertUpload(new MockEnvironment()
+                .withProperty("PROSUNA_CONTENT_TYPES", "application/octet-stream;type=docx"), "antrag.docx", "application/octet-stream;type=docx", passwordProtected, true);
+    }
+
+    private static void assertUpload(MockEnvironment environment, String filename, String contentType, String content, boolean allowed) throws Exception {
+        assertUpload(environment, filename, contentType, content.getBytes(StandardCharsets.UTF_8), allowed);
+    }
+
+    private static void assertUpload(MockEnvironment environment, String filename, String contentType, byte[] content, boolean allowed) throws Exception {
+        new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))
+                .forEach(environment.getPropertySources()::addLast);
+        var config = Binder.get(environment).bind("prosuna", ProsunaConfig.class).get();
+        var scanned = new ArrayList<MultipartFile>();
+        var service = new AVService(config, new ClamConfig(), new SimpleMeterRegistry()) {
+            @Override
+            public void testFile(MultipartFile file) {
+                scanned.add(file);
+            }
+        };
+        var file = new MockMultipartFile("file", filename, contentType, content);
+
+        if (allowed) {
+            service.testMultipartFiles(new MultipartFile[]{file});
+            assertEquals(List.of(file), scanned);
+        } else {
+            var exception = assertThrows(ResponseException.class, () -> service.testMultipartFiles(new MultipartFile[]{file}));
+            assertEquals(HttpStatus.NOT_ACCEPTABLE, exception.getStatus());
+            assertTrue(exception.getTitle().contains(filename));
+            assertTrue(scanned.isEmpty());
+        }
     }
 
     private static AVService createService(ServerSocket scanner) {

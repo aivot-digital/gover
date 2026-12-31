@@ -24,5 +24,5 @@ public interface UserApiKeyRepository extends JpaRepository<UserApiKeyEntity, In
             """)
     Optional<UserApiKeyEntity> findByKeyHashOfActiveUser(@Nonnull @Param("keyHash") String keyHash);
 
-    void deleteAllByUserId(@Nonnull String userId);
+    int deleteAllByUserId(@Nonnull String userId);
 }

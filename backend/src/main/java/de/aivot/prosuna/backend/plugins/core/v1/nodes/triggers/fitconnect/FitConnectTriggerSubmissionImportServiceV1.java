@@ -17,10 +17,14 @@ import dev.fitko.fitconnect.sdk.api.Attachment;
 import dev.fitko.fitconnect.sdk.api.ReceivedSubmission;
 import dev.fitko.fitconnect.sdk.api.event.CaseEvent;
 import dev.fitko.fitconnect.sdk.clients.Organisation;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
+import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.InputStreamSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
@@ -283,6 +287,9 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
             item.put("mimeType", fitConnectAttachment.getMimeType());
             item.put("purpose", fitConnectAttachment.getPurpose() == null ? null : fitConnectAttachment.getPurpose().value());
             item.put("size", content.length);
+            item.put(FitConnectTriggerNodeV1.ATTACHMENT_CONTENT_MATCHES_EXTENSION, content.length == 0
+                    ? null
+                    : contentMatchesExtension(instance.getId(), fitConnectAttachment.getFileName(), new ByteArrayResource(content)));
             item.put("storageProviderId", processAttachment.getStorageProviderId());
             item.put("storagePathFromRoot", processAttachment.getStoragePathFromRoot());
             attachmentData.add(item);
@@ -290,6 +297,35 @@ public class FitConnectTriggerSubmissionImportServiceV1 {
         }
 
         return new AttachmentImport(List.copyOf(attachmentData), List.copyOf(fileItems));
+    }
+
+    /**
+     * Rejecting a submission at FIT-Connect is final, so a wrongly named file is only noted and a failing check must not
+     * stop the import.
+     *
+     * @return null if the content neither proves nor contradicts the extension, or if the check failed
+     */
+    @Nullable
+    static Boolean contentMatchesExtension(@Nonnull Long processInstanceId,
+                                           @Nullable String originalFileName,
+                                           @Nonnull InputStreamSource content) {
+        // The stored name can be shortened, so the extension comes from the original one.
+        var extension = StringUtils.extractExtensionFromFileName(StringUtils.toNullableTrimmedString(originalFileName)).orElse("");
+        try {
+            return switch (FileFormatUtils.checkContent(extension, content)) {
+                case MATCH -> true;
+                case MISMATCH -> false;
+                case UNCONFIRMED -> null;
+            };
+        } catch (IOException | RuntimeException e) {
+            logger
+                    .atWarn()
+                    .setMessage("Failed to check the content of a FIT-Connect attachment")
+                    .setCause(e)
+                    .addKeyValue("processInstanceId", processInstanceId)
+                    .log();
+            return null;
+        }
     }
 
     @Nonnull

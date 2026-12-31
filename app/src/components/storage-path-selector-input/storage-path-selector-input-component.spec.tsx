@@ -10,6 +10,7 @@ import {BaseTheme} from '../../theming/base-theme';
 interface StorageExplorerTestProps {
     initialPath?: string | null;
     onFolderSelect?: (path: string) => void;
+    getFolderSelectDisabledReason?: (path: string) => string | undefined;
     onFileSelect?: never;
     disableFileDialog?: boolean;
 }
@@ -60,6 +61,51 @@ describe('StoragePathSelectorInputComponent', () => {
             path: '/archive/',
         });
         await waitFor(() => expect(screen.queryByTestId('storage-explorer')).not.toBeInTheDocument());
+    });
+
+    it.each([
+        '/Archiv#2026/',
+        '/Rabatt 50%/Belege/',
+        '/{{ jahr }}/',
+    ])('lets the explorer not offer the folder %s, whose path would not be used as it is written', async (folderPath) => {
+        const user = userEvent.setup();
+        renderSelector('/exports', vi.fn());
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+
+        // The path of a storage target is a template: "#" stands for the number of a file, "%" starts an encoded
+        // character. The files would be stored in another folder than the selected one.
+        expect(storageExplorerState.props?.getFolderSelectDisabledReason?.(folderPath)).toBe(
+            'Dieser Ordner kann nicht ausgewählt werden, weil sein Pfad „#“, „%“ oder einen Vorlagenausdruck enthält. '
+            + 'Prosuna würde den Pfad anders lesen, als er geschrieben ist.',
+        );
+    });
+
+    it.each(['/', '/Archiv/', '/Archiv 2026/Belege/'])('lets the explorer offer the folder %s', async (folderPath) => {
+        const user = userEvent.setup();
+        renderSelector('/exports', vi.fn());
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+
+        expect(storageExplorerState.props?.getFolderSelectDisabledReason?.(folderPath)).toBeUndefined();
+    });
+
+    it('does not take over a folder whose path would not be used as it is written', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        renderSelector('/exports', onChange);
+        await user.click(screen.getByRole('button', {name: 'Speicherpfad: Ordner auswählen'}));
+        await screen.findByTestId('storage-explorer');
+
+        act(() => {
+            storageExplorerState.props?.onFolderSelect?.('/Archiv#2026');
+        });
+
+        expect(onChange).not.toHaveBeenCalled();
+        expect(screen.getByTestId('storage-explorer')).toBeInTheDocument();
+        // The reason stands at the button of the explorer, for as long as such a folder is opened. Nothing else
+        // states it, so nothing of it stays once another folder is opened.
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
     it('should open templated paths at the root', async () => {
