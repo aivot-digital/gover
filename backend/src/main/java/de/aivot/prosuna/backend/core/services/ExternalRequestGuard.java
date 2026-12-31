@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit;
  * transport, a client must not wait for anything. The response is awaited without the lock.
  *
  * <p>A client that sends several requests, e.g. for a token first, or that repeats a failed one passes the gate before
- * each of them. A redirect that the HTTP client of the JDK follows on its own still belongs to the first request.
+ * each of them. A redirect that the HTTP client of the JDK follows on its own still belongs to the first request. The
+ * same applies to a GET request that this client repeats because the server closed a kept connection.
  *
  * <p>{@link HttpService} and the storage providers pass the gate themselves. Requests outside such an element, e.g. of
  * scripts in forms, pass it without a check.
@@ -184,15 +185,17 @@ public final class ExternalRequestGuard {
 
         /** Does the same as {@link #beforeDispatch}, but on any thread. */
         public void pass() {
-            if (scope == null) return;
-            if (call != null) call.pause();
-            try {
-                // An ended task never runs again, so there is no need to ask a second time.
-                if (!scope.refused && !check(scope.starter)) scope.refused = true;
-                if (scope.refused || isAbandoned()) throw new RefusedException();
-            } finally {
-                if (call != null) call.resume();
+            if (scope != null) {
+                if (call != null) call.pause();
+                try {
+                    // An ended task never runs again, so there is no need to ask a second time.
+                    if (!scope.refused && !check(scope.starter)) scope.refused = true;
+                    if (scope.refused) throw new RefusedException();
+                } finally {
+                    if (call != null) call.resume();
+                }
             }
+            if (isAbandoned()) throw new RefusedException();
         }
 
         private boolean isAbandoned() {
