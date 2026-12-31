@@ -440,25 +440,25 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     private ProcessNodeExecutionResult initManual(@Nonnull ProcessNodeExecutionInitContext<EMailActionNodeConfig> context,
                                                   @Nonnull EMailActionNodeConfig config) throws ProcessNodeExecutionException {
         var manualContent = requireManualContent(config);
-        var assigneeUserId = assignmentContextAssigneeResolverService
-                .resolveAssignee(
-                        context.getThisNode().getProcessId(),
-                        context.getThisNode().getProcessVersion(),
-                        context.getThisProcessInstance().getId(),
-                        context.getThisNode().getId(),
-                        context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessInstanceTaskId(),
-                        context.getThisProcessInstance().getAssignedUserId(),
-                        manualContent.assignmentContext,
-                        List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
-                )
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
-                        StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
-                ));
 
         return ProcessNodeExecutionResultTaskAssigned
-                .of(assigneeUserId)
+                // The instance can have been reassigned since the element started.
+                .of(currentInstance -> assignmentContextAssigneeResolverService
+                        .resolveAssignee(
+                                context.getThisNode().getProcessId(),
+                                context.getThisNode().getProcessVersion(),
+                                currentInstance.getId(),
+                                context.getThisNode().getId(),
+                                context.getThisTask().getId(),
+                                context.getThisTask().getPreviousProcessInstanceTaskId(),
+                                currentInstance.getAssignedUserId(),
+                                manualContent.assignmentContext,
+                                List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
+                        )
+                        .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
+                                "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                                StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
+                        )))
                 .setNewDeadlineKey(MESSAGE_DISPATCH_DEADLINE.key())
                 .setRuntimeData(new LinkedHashMap<>(context.getThisTask().getRuntimeData()));
     }

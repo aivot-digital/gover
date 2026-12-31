@@ -830,6 +830,7 @@ public class ProcessNodeExecutionResultHandler {
 
     private <NodeConfig> void handleAssigned(@Nonnull HandlerContext<NodeConfig, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        context.result.selectAssignee(context.processInstance);
         var assignedUserId = context.result.getAssignedUserId();
 
         UserEntity assignedUser;

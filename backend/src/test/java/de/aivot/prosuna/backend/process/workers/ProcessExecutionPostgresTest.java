@@ -242,9 +242,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Covers what happens to locks, connections and stored states while an element runs outside a transaction. */
@@ -282,6 +285,7 @@ class ProcessExecutionPostgresTest {
     private Map<String, String> outputMappings = Map.of();
     private final ProcessNodeService nodeService = mock(ProcessNodeService.class);
     private final ProcessTaskMailService mails = mock(ProcessTaskMailService.class);
+    private final AssignmentContextAssigneeResolverService assignees = mock(AssignmentContextAssigneeResolverService.class);
     private final AuthoredTargetHttpService templateHttp = mock(AuthoredTargetHttpService.class);
     private final String userId = UUID.randomUUID().toString();
     private final List<String> storedFiles = new CopyOnWriteArrayList<>();
@@ -909,6 +913,34 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, pendingTransitions(id));
     }
 
+    /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
+    @Test
+    void mailReviewGoesToThePersonWhoIsResponsibleForTheInstanceByThen() throws Exception {
+        var config = (EMailActionNodeV1.EMailActionNodeConfig) runElement("mail", () -> {});
+        config.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        config.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        config.messageConfig.manualContent.subject = "Bescheid";
+        config.messageConfig.manualContent.content = "Guten Tag";
+        // Prefers the person who is responsible for the instance.
+        when(assignees.resolveAssignee(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> Optional.of(call.getArgument(6)));
+        var previousOwner = UUID.randomUUID().toString();
+        sql.update("insert into users (id, first_name, last_name) values (?::uuid, 'Max', 'Muster')", previousOwner);
+        var id = instance(slowNodeId);
+        sql.update("update process_instances set assigned_user_id = ?::uuid where id = ?", previousOwner, id);
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            sql.update("update process_instances set assigned_user_id = ?::uuid where id = ?", userId, id);
+            return new ProcessNodeService.ProcessConfigurationDetails<>(config, DerivedRuntimeElementData.empty());
+        });
+
+        deliver(id);
+        finishCalls();
+
+        assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+        assertEquals(userId, sql.queryForObject("select assigned_user_id::text from process_instance_tasks where process_instance_id = ?", String.class, id));
+        verify(mails).sendAssigned(any(), argThat(user -> userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
+        verify(mails, never()).sendAssigned(any(), argThat(user -> !userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
+    }
+
     /** These elements render templates themselves and report the exceptions of their scripts as other errors. */
     @ParameterizedTest
     @CsvSource({"pdf, true", "pdf, false", "storage, true", "storage, false"})
@@ -1014,7 +1046,6 @@ class ProcessExecutionPostgresTest {
                 when(logos.createSenderLogo(any())).thenReturn(Optional.empty());
                 var mailService = new MailService(prosuna, sender, configuration, null, null, null, logos, null, null, new SimpleMeterRegistry());
                 ReflectionTestUtils.setField(mailService, "mailHost", "smtp.example.org");
-                var assignees = mock(AssignmentContextAssigneeResolverService.class);
                 when(assignees.resolveAssignee(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(Optional.of(userId));
                 var processes = mock(ProcessService.class);
                 when(processes.retrieve(processId)).thenReturn(Optional.of(new ProcessEntity().setId(processId).setDepartmentId(1)));

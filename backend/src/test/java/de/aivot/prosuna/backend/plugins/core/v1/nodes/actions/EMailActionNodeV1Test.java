@@ -44,6 +44,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -448,7 +449,7 @@ class EMailActionNodeV1Test {
                 eq(NODE_ID),
                 eq(TASK_ID),
                 nullable(Long.class),
-                nullable(String.class),
+                eq("current-owner"),
                 same(configuration.messageConfig.manualContent.assignmentContext),
                 eq(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))
         )).thenReturn(Optional.of("staff-1"));
@@ -459,7 +460,13 @@ class EMailActionNodeV1Test {
         );
         assertEquals("messageDispatch", result.getNewDeadlineKey());
 
+        verifyNoInteractions(assignmentResolver);
+        result.selectAssignee(new ProcessInstanceEntity().setId(PROCESS_INSTANCE_ID).setAssignedUserId("current-owner"));
         assertEquals("staff-1", result.getAssignedUserId());
+        var exception = assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class,
+                () -> result.selectAssignee(new ProcessInstanceEntity().setId(PROCESS_INSTANCE_ID).setAssignedUserId("other")));
+        assertEquals("Für die E-Mail-Aufgabe „E-Mail versenden“ konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                exception.getMessage());
         assertNull(result.getProcessData());
         assertEquals(Map.of(), result.getRuntimeData());
         verifyNoInteractions(mailService);
