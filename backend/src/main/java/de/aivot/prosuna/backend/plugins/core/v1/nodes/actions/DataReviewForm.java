@@ -766,6 +766,70 @@ final class DataReviewForm {
                 display(container, oldValue), display(container, newValue)));
     }
 
+    /**
+     * The single corrections in a change, so that the participant can answer or change each of them: every value, every added
+     * or removed row and the order of the rows.
+     *
+     * @param key                the key of the changed input
+     * @param includesRowValues  whether the values in the rows belong to the change. Otherwise they have their own fields.
+     * @param corrections        receives the values of a removed row or {@code null} by the key of the correction, see
+     *                           {@link DataReviewState#proposals}
+     */
+    static void collectCorrections(@Nonnull String key, @Nullable Object oldValue, @Nullable Object newValue, boolean includesRowValues,
+                                   @Nonnull Map<String, Object> corrections) {
+        if (Objects.equals(ComparableElementValue.of(oldValue), ComparableElementValue.of(newValue)) && rowIds(oldValue).equals(rowIds(newValue))) {
+            return;
+        }
+        if (!hasRows(oldValue) && !hasRows(newValue)) {
+            corrections.put(key, null);
+            return;
+        }
+        var oldIds = rowIds(oldValue);
+        var newIds = rowIds(newValue);
+        oldIds.stream().filter(id -> !newIds.contains(id)).forEach(id -> corrections.put(key + "/" + rowKeyPart(id), rowValues(oldValue, id)));
+        newIds.stream().filter(id -> !oldIds.contains(id)).forEach(id -> corrections.put(key + "/" + rowKeyPart(id), null));
+        if (hasOtherOrder(oldIds, newIds)) {
+            corrections.put(key, null);
+        }
+        if (includesRowValues) {
+            newIds.stream().filter(oldIds::contains).forEach(id -> {
+                var oldValues = rowValues(oldValue, id);
+                var newValues = rowValues(newValue, id);
+                Stream.concat(oldValues.keySet().stream(), newValues.keySet().stream()).distinct().forEach(input ->
+                        collectCorrections(key + "/" + rowKeyPart(id) + "/" + input, oldValues.get(input), newValues.get(input), true, corrections));
+            });
+        }
+    }
+
+    /** Whether the rows that both lists contain have another order. */
+    static boolean hasOtherOrder(@Nonnull List<String> firstIds, @Nonnull List<String> secondIds) {
+        return !firstIds.stream().filter(secondIds::contains).toList().equals(secondIds.stream().filter(firstIds::contains).toList());
+    }
+
+    /** Other lists, for example the rows of a table or files, are single values. */
+    static boolean hasRows(@Nullable Object value) {
+        return value instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(row -> row instanceof EffectiveReplicatingContainerLayoutElementValue
+                || row instanceof Map<?, ?> map && map.size() == 2 && map.containsKey("id") && map.containsKey("values"));
+    }
+
+    /**
+     * What a key stands for in the values, see {@link DataReviewState#proposals}: the value of an input or the values of a row.
+     *
+     * @return {@code null} without such a value or row
+     */
+    @Nullable
+    static Object valueAt(@Nonnull Map<String, Object> values, @Nonnull String key) {
+        var parts = key.split("/");
+        Object current = values;
+        for (var index = 0; index < parts.length && current != null; index++) {
+            var part = parts[index];
+            current = index % 2 == 0
+                    ? ((Map<?, ?>) current).get(part)
+                    : rows(current).stream().filter(row -> rowKeyPart(row.getId()).equals(part)).findFirst().<Object>map(row -> Objects.requireNonNullElse(row.getValues(), Map.of())).orElse(null);
+        }
+        return current;
+    }
+
     @Nonnull
     static List<String> rowIds(@Nullable Object value) {
         return rows(value).stream()
@@ -862,7 +926,13 @@ final class DataReviewForm {
     /** Precedes the element IDs of the fields in a row to form their keys in the review. */
     @Nonnull
     static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {
-        return listKey + "/" + (rowId == null ? "#" + index : rowId) + "/";
+        return listKey + "/" + (rowId == null ? "#" + index : rowKeyPart(rowId)) + "/";
+    }
+
+    /** A default can return its own IDs, and a slash in one of them would look like another row or input. */
+    @Nonnull
+    private static String rowKeyPart(@Nullable String rowId) {
+        return String.valueOf(rowId).replace("/", "%2F");
     }
 
     /** The values without those of the review elements, also in rows. */

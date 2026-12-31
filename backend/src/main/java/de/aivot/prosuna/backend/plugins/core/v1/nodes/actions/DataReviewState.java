@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
  * @param inputFields the key of the field by the key of each input at the last hand-over, see {@link DataReviewForm#inputFields}
- * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of the corrected input.
+ * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of what they corrected: an
+ *                  input, a row that they added or removed, or a list whose rows they moved.
  *                An objection leaves the corrected value in place, so the correction stays open until the participant agrees
  *                to it or changes the value. Values that are hidden or replaced lose their correction.
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
@@ -170,10 +171,20 @@ record DataReviewState(
      */
     @Nonnull
     Map<String, Proposal> proposalsIn(@Nonnull Map<String, String> nextInputFields) {
-        var nextProposals = new HashMap<>(proposals);
-        nextProposals.keySet().retainAll(nextInputFields.keySet());
-        nextProposals.replaceAll((key, proposal) -> new Proposal(nextInputFields.get(key), proposal.elementId(), proposal.label()));
+        var nextProposals = new HashMap<String, Proposal>();
+        proposals.forEach((key, proposal) -> {
+            // The list of an added or removed row is an input, but the row itself is not.
+            var decidedBy = nextInputFields.get(isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key);
+            if (decidedBy != null) {
+                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow()));
+            }
+        });
         return nextProposals;
+    }
+
+    /** The key of an input is {@code <input>} or {@code <list>/<row>/<input>}, and the one of a row is {@code <list>/<row>}. */
+    static boolean isRowKey(@Nonnull String key) {
+        return key.chars().filter(character -> character == '/').count() % 2 == 1;
     }
 
     /** Whether an input and the lists around it have the data keys of the last hand-over. */
@@ -213,13 +224,14 @@ record DataReviewState(
     }
 
     /**
-     * A value that staff corrected. The field that contains it can change, for example if a list is locked by now.
+     * Something that staff corrected. The field that contains it can change, for example if a list is locked by now.
      *
-     * @param decidedBy the key of the field that contains the value
-     * @param elementId the key of the field in which staff corrected it
-     * @param label     the label of the field in which staff corrected it
+     * @param decidedBy  the key of the field that contains it
+     * @param elementId  the key of the field in which staff corrected it
+     * @param label      the label of the field in which staff corrected it
+     * @param removedRow the values of a row that staff removed. A browser cannot restore a row, but add one with these values.
      */
-    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label) {
+    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow) {
     }
 
     /**

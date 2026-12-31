@@ -1796,8 +1796,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static Map<String, Proposal> proposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review) {
         var proposals = new HashMap<>(review.state().proposals());
         if (configuration.requiresAgreement()) {
-            review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> field.changes()
-                    .forEach(change -> proposals.put(change.elementId(), new Proposal(field.id(), field.id(), field.label()))));
+            review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> {
+                var corrections = new LinkedHashMap<String, Object>();
+                field.changes().forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(), corrections));
+                corrections.forEach((key, removedRow) -> proposals.put(key, new Proposal(field.id(), field.id(), field.label(), removedRow)));
+            });
         }
         return proposals;
     }
@@ -2207,13 +2210,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                 : field.previousRating() == Action.CorrectionNeeded || needsAgreement(review.state(), field.id()) ? Action.Objected
                                 : Action.Commented))
                 .toList();
-        // Changing a corrected value settles its correction, and so does agreeing to the field that presented it. All
+        // Changing what staff corrected settles their correction, and so does agreeing to the field that presented it. All
         // others stay open where their value is now.
         var inputFields = inputFields(configuration, review);
         var openProposals = review.state().proposalsIn(inputFields);
-        review.fields().stream().filter(field -> field.choice() != Action.Kept).flatMap(field -> field.changes().stream())
-                .filter(change -> isOwnChange(change, options.getTrustedAuthoredValues()))
-                .forEach(change -> openProposals.remove(change.elementId()));
+        var keptFieldIds = review.fields().stream().filter(field -> field.choice() == Action.Kept).map(ReviewedField::id).collect(Collectors.toSet());
+        // Defaults can change the data as well, so only a difference from these values is an answer of the participant.
+        var trusted = DataReviewForm.literals(Objects.requireNonNull(options.getTrustedAuthoredValues()));
+        var addedRows = new HashMap<String, List<Object>>();
+        openProposals.entrySet().removeIf(entry -> !keptFieldIds.contains(entry.getValue().decidedBy())
+                && isChanged(entry.getKey(), entry.getValue(), trusted, review.derived().getEffectiveValues(), addedRows));
         var history = new ArrayList<>(entries);
         var agreedFieldIds = new HashSet<String>();
         review.fields().stream().filter(field -> field.choice() == Action.Agreed).forEach(field -> review.state().proposals().forEach((key, proposal) -> {
@@ -2280,14 +2286,33 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * Whether the participant changed the value. A default can also change the rows of a list, which leaves the ones that
-     * staff corrected in place.
+     * Whether the participant changed what staff corrected.
      *
-     * @param trusted the values without anything that the participant entered for them
+     * @param key       see {@link DataReviewState#proposals}
+     * @param trusted   the values without anything that the participant entered
+     * @param addedRows the values of the rows that the participant added, by the key of the list. Each one only restores a
+     *                  single row.
      */
-    private static boolean isOwnChange(@Nonnull Change change, @Nonnull AuthoredElementValues trusted) {
-        UnaryOperator<Object> contents = value -> ComparableElementValue.of(value) instanceof List<?> rows ? new HashSet<>(rows) : ComparableElementValue.of(value);
-        return !Objects.equals(contents.apply(change.newValue()), contents.apply(trusted.getLiteral(change.elementId())));
+    private static boolean isChanged(@Nonnull String key, @Nonnull Proposal proposal, @Nonnull Map<String, Object> trusted, @Nonnull Map<String, Object> current,
+                                     @Nonnull Map<String, List<Object>> addedRows) {
+        var before = DataReviewForm.valueAt(trusted, key);
+        var after = DataReviewForm.valueAt(current, key);
+        if (proposal.removedRow() != null) {
+            var added = addedRows.computeIfAbsent(key.substring(0, key.lastIndexOf('/')), listKey -> {
+                var knownIds = DataReviewForm.rowIds(DataReviewForm.valueAt(trusted, listKey));
+                return DataReviewForm.rows(DataReviewForm.valueAt(current, listKey)).stream()
+                        .filter(row -> !knownIds.contains(row.getId()))
+                        .map(row -> ComparableElementValue.of(row.getValues()))
+                        .collect(Collectors.toCollection(ArrayList::new));
+            });
+            return added.remove(ComparableElementValue.of(proposal.removedRow()));
+        }
+        if (!DataReviewState.isRowKey(key) && (DataReviewForm.hasRows(before) || DataReviewForm.hasRows(after))) {
+            return DataReviewForm.hasOtherOrder(DataReviewForm.rowIds(before), DataReviewForm.rowIds(after));
+        }
+        // A row can also be there without any values.
+        return DataReviewState.isRowKey(key) && (before == null) != (after == null)
+                || !Objects.equals(ComparableElementValue.of(before), ComparableElementValue.of(after));
     }
 
     /** A rating does not carry over to other data, not even if they have the same value, or to inputs that the field did not contain. */
