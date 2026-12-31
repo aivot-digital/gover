@@ -299,6 +299,70 @@ describe('ElementDerivationContext', () => {
         expect(screen.getByTestId('field-error')).toHaveTextContent('Die Angabe ist weiterhin ungültig.');
     });
 
+    it.each(['staff', 'customer'] as const)('uses the latest %s task calculation after a rejected submission', async (taskViewMode) => {
+        const element = createRootElement();
+        const visibility = {type: 'NoCode', referencedIds: ['field']};
+        element.children.push(
+            {id: 'amount', type: ElementType.Text, label: 'Betrag', visibility},
+            {id: 'tax', type: ElementType.Text, label: 'Steuer', visibility},
+            {id: 'name', type: ElementType.Text, label: 'Name'},
+        );
+        const failure = {error: 'Berechnung fehlgeschlagen.', derivationFailed: true};
+        const submitted = {
+            root: {}, field: {}, amount: failure, tax: {error: null}, name: {error: 'Name fehlt.'},
+        };
+        const derive = vi.fn().mockResolvedValue(createDerivedRuntimeElementData({elementStates: {
+            root: {}, field: {}, amount: {error: null}, tax: failure, name: {error: null},
+        }}));
+        const task = (errors: ComputedElementErrors) => <ElementDerivationContext
+            element={element}
+            authoredElementValues={{}}
+            onAuthoredElementValuesChange={vi.fn()}
+            computedErrors={errors}
+            onDerive={derive}
+            deriveOnMount={false}
+            taskViewMode={taskViewMode}
+            showErrorSummary
+        />;
+        const {rerender} = render(task(submitted));
+        expect(screen.getByText('Betrag')).toBeInTheDocument();
+        expect(screen.queryByText('Steuer')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
+        expect(await screen.findByText('Steuer')).toBeInTheDocument();
+        expect(screen.queryByText('Betrag')).not.toBeInTheDocument();
+        expect(screen.getByText(/Name fehlt/)).toBeInTheDocument();
+
+        rerender(task({...submitted}));
+        expect(screen.getByText('Betrag')).toBeInTheDocument();
+        expect(screen.queryByText('Steuer')).not.toBeInTheDocument();
+    });
+
+    it('keeps task validation errors by row ID without masking fresh calculations on edited rows', async () => {
+        const element = createRootElementWithReplicatingContainer();
+        const row = (id: string, rowField: ComputedElementErrors[string]) => ({id, states: {rowField}});
+        const submitted = {rows: {subStates: [
+            row('row-1', {error: null}),
+            row('row-2', {error: 'Angabe fehlt.'}),
+        ]}};
+        const fresh = createDerivedRuntimeElementData({elementStates: {rows: {subStates: [
+            row('row-2', {error: null}),
+            row('row-1', {error: 'Berechnung fehlgeschlagen.', derivationFailed: true}),
+        ]}}});
+        render(<ElementDerivationContext
+            element={element}
+            authoredElementValues={{rows: literalAuthoredValue([{id: 'row-1', values: {}}, {id: 'row-2', values: {}}])}}
+            onAuthoredElementValuesChange={vi.fn()}
+            computedErrors={submitted}
+            onDerive={async () => fresh}
+            deriveOnMount={false}
+            taskViewMode="customer"
+        />);
+        fireEvent.click(screen.getByRole('button', {name: 'Ersten Datensatz ändern'}));
+        await waitFor(() => expect(screen.getByTestId('row-1-error')).toHaveTextContent('Berechnung fehlgeschlagen.'));
+        expect(screen.getByTestId('row-2-error')).toHaveTextContent('Angabe fehlt.');
+    });
+
     it('passes the scroll container through both element contexts', () => {
         const scrollContainerRef = React.createRef<HTMLDivElement>();
         render(<ElementDerivationContext

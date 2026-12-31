@@ -142,7 +142,7 @@ export function preserveDerivedErrors(
     };
 }
 
-function preserveComputedElementStateErrors(
+export function preserveComputedElementStateErrors(
     previousElementStates: ComputedElementStates,
     nextElementStates: ComputedElementStates,
 ): ComputedElementStates {
@@ -372,7 +372,8 @@ function clearComputedElementStateErrorAtTarget(
 ): ComputedElementStates {
     if (parentRowIndex >= target.parentRows.length) {
         const elementState = elementStates[target.elementId];
-        if (elementState == null || (elementState.error == null && elementState.errorDetails == null)) {
+        // Editing hides stale validation messages, but a calculation can still fail for the new value.
+        if (elementState == null || elementState.derivationFailed || (elementState.error == null && elementState.errorDetails == null)) {
             return elementStates;
         }
 

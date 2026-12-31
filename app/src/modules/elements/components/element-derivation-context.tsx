@@ -43,6 +43,7 @@ import {
     type ElementErrorSuppressionTarget,
     mergeElementErrorSuppressionTargets,
     normalizeReplicatingContainerValues,
+    preserveComputedElementStateErrors,
     preserveDerivedErrors,
 } from '../../../utils/element-data-utils';
 import {ViewDispatcherComponent} from '../../../components/view-dispatcher/view-dispatcher.component';
@@ -185,6 +186,7 @@ export const ElementDerivationContext = forwardRef<
         controlledDerivedData ?? createDerivedRuntimeElementData(),
     );
     const [errorSuppressionTargets, setErrorSuppressionTargets] = useState<ElementErrorSuppressionTarget[]>([]);
+    const [recalculatedTaskErrors, setRecalculatedTaskErrors] = useState<ComputedElementErrors | null>(null);
     const deriveRequestIdRef = useRef(0);
 
     const allElements = useMemo(() => {
@@ -200,7 +202,10 @@ export const ElementDerivationContext = forwardRef<
             baseDerivedData :
             {
                 ...baseDerivedData,
-                elementStates: applyComputedErrors(computedErrors, baseDerivedData.elementStates),
+                // A rejected submission wins until a later derivation supersedes its calculation results.
+                elementStates: computedErrors === recalculatedTaskErrors
+                    ? preserveComputedElementStateErrors(computedErrors, baseDerivedData.elementStates)
+                    : applyComputedErrors(computedErrors, baseDerivedData.elementStates),
             };
 
         if (errorSuppressionTargets.length === 0) {
@@ -208,7 +213,7 @@ export const ElementDerivationContext = forwardRef<
         }
 
         return applyElementErrorSuppressions(derivedDataWithComputedErrors, errorSuppressionTargets);
-    }, [computedErrors, baseDerivedData, suppressErrors, errorSuppressionTargets]);
+    }, [computedErrors, recalculatedTaskErrors, baseDerivedData, suppressErrors, errorSuppressionTargets]);
 
     const contextValue = useMemo<ElementDerivationContextType>(() => {
         const allElements = flattenElementsWithParents(element, [], false);
@@ -383,6 +388,8 @@ export const ElementDerivationContext = forwardRef<
             }
 
             if (requestId === deriveRequestIdRef.current) {
+                // Only supersede the submission that was already present when this request started.
+                setRecalculatedTaskErrors(taskViewMode == null ? null : computedErrors ?? null);
                 setInternalDerivedData(derivedRuntimeElementData);
                 onDerivedDataChange?.(derivedRuntimeElementData);
 
