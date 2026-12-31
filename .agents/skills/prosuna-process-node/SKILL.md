@@ -51,7 +51,7 @@ The platform owns the task state. A node never sets a task status: the platform 
 
 ```
 init ─┬─ TaskCompleted(viaPort) ──────────────────────────────► Completed, next node
-      ├─ TaskAssigned.of(userId) ─────► staff task ── onEventFromStaffTaskView ──► TaskUpdated │ TaskCompleted
+      ├─ TaskAssigned.of(userId) ─────► staff task ── onEventFromStaffTaskView ──► TaskUpdated │ TaskCompleted │ ExternalCall
       ├─ TaskAssignedCustomer.of(id) ─► AwaitingCustomer ── onEventFromCustomerTaskView ──► TaskCompleted
       ├─ PaymentRequested ────────────► AwaitingPayment ── resume ──► Noop (keep waiting) │ TaskCompleted │ throw
       ├─ InstanceCompleted ───────────► instance ends (termination only)
@@ -71,6 +71,7 @@ Result rules:
 - Throw a typed execution exception on technical failure. A saved intermediate snapshot belongs to that attempt. Returning a completed result with empty process data can clear all fields and advance the process.
 - Every result can carry `setProcessData`, `setNodeData`, `setRuntimeData`, `setNewDeadlineKey` and `setCommunicationRequest`.
 - **Always set `processData` explicitly.** If it is `null`, the handler falls back to the *previous* task's process data, or to the initial payload for the first task. This silently drops changes made by this task.
+- **Exceptions for a node that returns `true` from `runsOutsideTransaction()`:** The platform rejects a result with `processData`, because the data can be outdated by then, except for the first task of an instance. It also rejects a result with a communication request, because storing the result can be repeated and would send the message again, except for the message of a payment request (`ProcessNodeExecutionResultPaymentRequested`).
 - **Always set `nodeData` explicitly, too.** Every result except `Noop` replaces the stored node data, and `null` becomes an empty map. A result that keeps the task open, such as `TaskUpdated`, passes the current node data on, as the default `onAutoSaveFromStaffTaskView` does with `new LinkedHashMap<>(context.getThisTask().getNodeData())`.
 - **Always name the port.** `new ProcessNodeExecutionResultTaskCompleted()` without `setViaPort(...)` completes via the port `default`.
 - On completion the handler applies the author's output mappings: for each declared output that has a mapping, it copies the `nodeData` value to the mapped process data path. Output keys and `nodeData` keys must therefore match.
@@ -317,7 +318,7 @@ Unit tests do not cover the editor, the task views or the history. Do not start 
 - [ ] Description with the six `#` headings; abstract is plain text; copy checked against `prosuna-ui-copy` and `GLOSSAR.md`.
 - [ ] Port keys stable, unique, ≤ 32 characters, derived only from literal-only fields; deadlines via `getDeadlines`.
 - [ ] Every output key is written to `nodeData`; every process data write is announced in `getMetadata`.
-- [ ] Every result sets `processData` and `nodeData` explicitly; every `TaskCompleted` names its port.
+- [ ] Every result sets `processData` (except for nodes outside the transaction, unless they start the instance) and `nodeData` explicitly; every `TaskCompleted` names its port.
 - [ ] Errors are typed and German; nothing invalid is silently skipped.
 - [ ] Summary implemented and ends with the "Kurzbeschreibung" detail.
 - [ ] Installation-specific references removed on export.

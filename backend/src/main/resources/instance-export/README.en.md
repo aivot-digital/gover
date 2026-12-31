@@ -74,6 +74,10 @@ In `changes.json`, look for the old value under `before` and the new one under
 `after`. If `before` says “Rathaus” and `after` says “Stadtpark”, the event
 moved from the town hall to the city park.
 
+If a task has failed or was aborted, `node-data.json` can show what was meant to
+be sent, created or stored, such as the addresses and subject of an e-mail. It
+does not show whether this happened.
+
 ## How is the package organized?
 
 This example shows a package with two tasks. Numbers and file names in your
@@ -136,8 +140,9 @@ You can skip this section if you only want to read the report.
 `changes.json` compares the case data with the data recorded for the task
 identified by `previousTaskId`. For the first task, the comparison starts
 with an empty data set. If `available: false`, the data needed for comparison
-is missing. If `available: true` and the `changes` list is empty, the data
-sets match.
+is missing, for example because the task is still running or ended without a
+result. If `available: true` and the `changes` list is empty, the data sets
+match.
 
 In the venue example, the `changes` list contains an entry for the `ort` field.
 
@@ -186,8 +191,11 @@ you can find the address in `process-data.json`. You can see changes to it in
 text.
 
 For HTTP requests, `node-data.json` includes the status code (`statusCode`).
-This file omits the response headers (`headers`), the original response text
-(`rawBody`) and the processed response (`processedResponse`).
+Under `request`, the file describes the request without its content and
+credentials. This file omits the response headers (`headers`), the original
+response text (`rawBody`) and the processed response (`processedResponse`).
+For submissions via FIT-Connect, `request` describes the submission, also
+without its content and credentials.
 
 ### What should I check before sharing the package?
 

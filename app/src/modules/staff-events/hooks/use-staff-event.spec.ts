@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {renderHook} from '@testing-library/react';
-import {useStaffEvent} from './use-staff-event';
+import {useStaffEvent, useStaffRecheck} from './use-staff-event';
 import {type StaffEventListener, subscribeStaffEvents} from '../staff-event-source';
 import {AuthService} from '../../../services/auth-service';
 
@@ -134,6 +134,56 @@ describe('useStaffEvent', () => {
 
         unmount();
         expect(unsubscribe).toHaveBeenCalledOnce();
+    });
+});
+
+describe('useStaffRecheck', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        activity.active = true;
+        vi.mocked(AuthService.isAccessTokenValid).mockReturnValue(true);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        setVisibility('visible');
+    });
+
+    it('reloads regularly until it is disabled or unmounted', () => {
+        const onRecheck = vi.fn();
+        const {rerender, unmount} = renderHook(({enabled}) => useStaffRecheck({enabled, onRecheck}), {initialProps: {enabled: true}});
+        vi.advanceTimersByTime(121_000);
+        expect(onRecheck).toHaveBeenCalledTimes(2);
+
+        rerender({enabled: false});
+        vi.advanceTimersByTime(300_000);
+        expect(onRecheck).toHaveBeenCalledTimes(2);
+
+        rerender({enabled: true});
+        unmount();
+        vi.advanceTimersByTime(300_000);
+        expect(onRecheck).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for a visible tab and never renews the session of an inactive user', () => {
+        const onRecheck = vi.fn();
+        renderHook(() => useStaffRecheck({enabled: true, onRecheck}));
+
+        setVisibility('hidden');
+        vi.advanceTimersByTime(300_000);
+        expect(onRecheck).not.toHaveBeenCalled();
+        setVisibility('visible');
+        vi.advanceTimersByTime(1_000);
+        expect(onRecheck).toHaveBeenCalledOnce();
+
+        vi.mocked(AuthService.isAccessTokenValid).mockReturnValue(false);
+        activity.active = false;
+        vi.advanceTimersByTime(300_000);
+        expect(onRecheck).toHaveBeenCalledOnce();
+        activity.active = true;
+        [...activity.listeners].forEach((listener) => listener());
+        vi.advanceTimersByTime(1_000);
+        expect(onRecheck).toHaveBeenCalledTimes(2);
     });
 });
 

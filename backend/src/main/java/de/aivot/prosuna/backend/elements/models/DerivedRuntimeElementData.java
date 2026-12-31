@@ -104,6 +104,10 @@ public class DerivedRuntimeElementData implements Serializable {
         return hasError(elementStates, ComputedElementState::isDerivationFailed);
     }
 
+    public boolean hasError(@Nonnull String error) {
+        return hasError(elementStates, state -> error.equals(state.getError()));
+    }
+
     private static boolean hasError(@Nonnull ComputedElementStates computedElementStates,
                                     @Nonnull Predicate<ComputedElementState> matches) {
         return computedElementStates

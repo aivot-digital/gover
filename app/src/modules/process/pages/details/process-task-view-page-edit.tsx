@@ -46,7 +46,7 @@ import {ProcessInstanceAttachmentSetApiService} from '../../services/process-ins
 import {ProcessTaskViewAttachmentProvider} from './process-task-view-attachment-context';
 import {TaskViewEventButtons} from '../../components/task-view-event-buttons';
 import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
-import {ProcessInstanceStatus} from '../../enums/process-instance-status';
+import {isProcessInstanceBlocked, ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {isTaskDeadlineExceededError} from '../../utils/task-deadline-error';
 import {
     collectStoredTaskViewFileUploadItems,
@@ -89,6 +89,15 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const pendingOfflineRetryRef = useRef(false);
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
+    const [eventFailed, setEventFailed] = useState(false);
+    // An event of this page can wait for an external service. Its error must still reach the form with its inputs and
+    // usually arrives before the status of the task that has returned to staff.
+    const editable = isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status) ||
+        ((submittingEvent || eventFailed) && item?.task.status === ProcessTaskStatus.Executing && !isProcessInstanceBlocked(item.instance?.status));
+    // Once the task is back, only another person can execute it again. The form must not stay open then.
+    useEffect(() => {
+        if (item?.task.status !== ProcessTaskStatus.Executing) setEventFailed(false);
+    }, [item]);
     const skipChangeBlockerRef = useRef(false);
     const deadlineExceededRef = useRef(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
@@ -441,6 +450,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         storedFileItemsRef.current = new Map();
         isResolvingBlockedNavigationRef.current = false;
         setSubmittingEvent(false);
+        setEventFailed(false);
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
         setDerivedErrors(null);
@@ -479,7 +489,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         lastPersistedTaskInputDataRef.current = {};
 
         // The route remains reachable by URL, but the backend rejects staff task views outside staff statuses.
-        if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
+        if (!editable) {
             skipChangeBlockerRef.current = true;
             return () => {
                 cancelled = true;
@@ -525,7 +535,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             cancelled = true;
         };
     }, [clearUnavailableRecipient, dispatch, manualAssignment, item?.task.id, item?.task.processInstanceId, item?.task.status === ProcessTaskStatus.DeadlineExceeded,
-        isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status)]);
+        editable]);
 
     useEffect(() => {
         const handleOnline = () => {
@@ -725,7 +735,12 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
                     setDerivedErrors(err.details);
-                } else if (!isApiUnreachableError(err)) {
+                    return;
+                }
+                setEventFailed(true);
+                // The staff event that announces the new status can be lost.
+                refresh({background: true});
+                if (!isApiUnreachableError(err)) {
                     dispatch(showApiErrorSnackbar(err, 'Die Aufgabe konnte nicht verarbeitet werden.'));
                 }
             })
@@ -899,7 +914,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         return <Alert severity="error">Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen. Eine Bearbeitung ist nicht mehr möglich.</Alert>;
     }
 
-    if (!isProcessTaskEditableByStaff(item.task.status, item?.instance?.status)) {
+    if (!editable) {
         return <Alert severity="info">{PROCESS_TASK_NOT_EDITABLE_MESSAGE}</Alert>;
     }
 

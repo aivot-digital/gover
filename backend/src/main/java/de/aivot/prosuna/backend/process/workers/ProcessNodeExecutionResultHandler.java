@@ -10,12 +10,15 @@ import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
+import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
 import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -46,6 +49,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -75,6 +80,7 @@ public class ProcessNodeExecutionResultHandler {
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final UserDeputyService deputyService;
     private final ProsunaConfig prosunaConfig;
+    private final PaymentTransactionRepository payments;
 
     @Autowired
     public ProcessNodeExecutionResultHandler(ProcessAssignmentService assignmentService,
@@ -95,7 +101,8 @@ public class ProcessNodeExecutionResultHandler {
                                              ProcessInstanceAttachmentService processInstanceAttachmentService,
                                              UserDeputyService deputyService,
                                              ProsunaConfig prosunaConfig,
-                                             VDepartmentShadowedService shadowedDepartmentService) {
+                                             VDepartmentShadowedService shadowedDepartmentService,
+                                             PaymentTransactionRepository payments) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
         this.communicationService = communicationService;
@@ -116,6 +123,7 @@ public class ProcessNodeExecutionResultHandler {
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.deputyService = deputyService;
         this.prosunaConfig = prosunaConfig;
+        this.payments = payments;
     }
 
     public <NodeConfig> void handleResult(@Nonnull ProcessNodeExecutionLogger logger,
@@ -234,6 +242,8 @@ public class ProcessNodeExecutionResultHandler {
         switch (executionResult) {
             case ProcessNodeExecutionResultPaymentRequested paymentRequested ->
                     handlePaymentRequested(context.withResult(paymentRequested));
+            case ProcessNodeExecutionResultExternalCall externalCall ->
+                    handleExternalCall(context.withResult(externalCall));
             case ProcessNodeExecutionResultTaskUpdated taskUpdated ->
                     handleTaskUpdated(context.withResult(taskUpdated));
             case ProcessNodeExecutionResultTaskCompleted taskCompleted ->
@@ -447,6 +457,11 @@ public class ProcessNodeExecutionResultHandler {
         if (communicationRequest == null) {
             return;
         }
+        if (context.result.getSentCommunicationLog() != null) {
+            // An earlier attempt to store this result sent the message, but its history entry was rolled back.
+            context.result.getSentCommunicationLog().run();
+            return;
+        }
 
         IdentityData recipientIdentity = null;
         if (communicationRequest.recipientIdentityId() != null) {
@@ -502,7 +517,10 @@ public class ProcessNodeExecutionResultHandler {
                 ExecutionSummaryMarkdown.preserveMetadata(context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData()),
                 communicationReceipt(recipientIdentity)));
 
-        logCommunicationSent(context.logger, context.processInstance, recipientIdentity, communicationRequest.recipientEmailAddress(), message, sendResult);
+        var recipient = recipientIdentity;
+        context.result.setSentCommunicationLog(() -> logCommunicationSent(context.logger, context.processInstance, recipient,
+                communicationRequest.recipientEmailAddress(), message, sendResult));
+        context.result.getSentCommunicationLog().run();
 
         if (communicationRequest.nodeDataOutputKey() == null) {
             return;
@@ -783,7 +801,7 @@ public class ProcessNodeExecutionResultHandler {
         processInstanceTaskRepository.save(task);
     }
 
-    private void handlePaymentRequested(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context) {
+    private void handlePaymentRequested(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context) throws ProcessNodeExecutionException {
         context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingPayment);
         assignAndSaveDataLayersAndStatusOverride(context, false);
 
@@ -798,11 +816,33 @@ public class ProcessNodeExecutionResultHandler {
                 null,
                 null,
                 "Zahlung angefordert",
-                Map.of(),
-                "Die Zahlung wurde beim Zahlungsanbieter %s bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: %s.",
-                StringUtils.quote(context.result.getPaymentProviderName()),
-                StringUtils.quote(context.result.getTransactionKey())
+                Map.of("transactionKey", context.result.getTransactionKey()),
+                "Die Zahlung mit der Request-ID %s wurde beim Zahlungsanbieter %s bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
+                StringUtils.quote(String.valueOf(context.processInstanceTask.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID))),
+                StringUtils.quote(context.result.getPaymentProviderName())
         );
+
+        // The payment can already have ended while the task could not be resumed yet, or with the answer of the provider.
+        if (payments.findById(context.result.getTransactionKey())
+                .filter(payment -> payment.getStatus() != XBezahldienstStatus.INITIAL)
+                .isPresent()) {
+            workRequestService.enqueueResume(context.processInstance.getId(), context.processInstanceTask.getId());
+        }
+    }
+
+    /** Hands the task over to the call that {@link ProcessWorker#prepareStaffCall} runs after the commit. */
+    private void handleExternalCall(@Nonnull HandlerContext<?, ProcessNodeExecutionResultExternalCall> context)
+            throws ProcessNodeExecutionException {
+        if (context.triggeringUser == null) {
+            throw new ProcessNodeExecutionExceptionBrokenImplementation(
+                    "Der Prozesselementanbieter %s darf einen externen Aufruf nur nach einer Aktion von Mitarbeitenden zurückgeben.",
+                    StringUtils.quote(context.provider.getKey()));
+        }
+        context.processInstanceTask.setStatus(ProcessTaskStatus.Executing);
+        applyDataLayersAndStatusOverride(context, false);
+        // The task may have been started days ago, so without a heartbeat it would count as interrupted at once.
+        processInstanceTaskRepository.saveAndFlush(context.processInstanceTask);
+        processInstanceTaskRepository.renewExecutionHeartbeats(List.of(context.processInstanceTask.getId()), Instant.now());
     }
 
     @Nonnull
@@ -928,6 +968,23 @@ public class ProcessNodeExecutionResultHandler {
             return;
         }
 
+        var previousUser = previousAssignedUser;
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+            return;
+        }
+        // The assignment can still roll back and may then be stored again, but a mail cannot be taken back. No mail is sent
+        // if only the acknowledgement of the commit is lost, because the assignment then counts as stored.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null);
+            }
+        });
+    }
+
+    private void sendAssignmentMails(@Nonnull HandlerContext<?, ?> context, @Nonnull UserEntity assignedUser,
+                                     @Nullable UserEntity previousAssignedUser, boolean isReassignment) {
         // The mail service skips the triggering user but still notifies their deputies, so always call it.
         try {
             processTaskMailService.sendAssigned(
@@ -937,10 +994,10 @@ public class ProcessNodeExecutionResultHandler {
                     context.processInstanceTask,
                     context.currentNode,
                     context.provider,
-                    previousAssignedUserId != null
+                    isReassignment
             );
         } catch (Exception e) {
-            context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
             ).setHistoryMessage(
@@ -960,7 +1017,7 @@ public class ProcessNodeExecutionResultHandler {
                         context.provider
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logMailFailure(context, new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -969,6 +1026,14 @@ public class ProcessNodeExecutionResultHandler {
                 ));
             }
         }
+    }
+
+    /**
+     * After the commit, the transaction of the assignment no longer stores anything but still holds its connection.
+     * Waiting for a second one could exhaust the pool while the mail server is down, so another thread stores the entry.
+     */
+    private void logMailFailure(@Nonnull HandlerContext<?, ?> context, @Nonnull ProcessNodeExecutionException failure) {
+        Thread.ofVirtual().name("mail-failure").start(() -> context.logger.logException(failure));
     }
 
     private static boolean isSameUser(@Nullable UserEntity user1, @Nullable UserEntity user2) {
@@ -1597,12 +1662,13 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     private void assignAndSaveDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context,
-                                                          boolean applyOutputMappings) {
+                                                          boolean applyOutputMappings) throws ProcessNodeExecutionException {
         applyDataLayersAndStatusOverride(context, applyOutputMappings);
         processInstanceTaskRepository.save(context.processInstanceTask);
     }
 
-    private void applyDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context, boolean applyOutputMappings) {
+    private void applyDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context,
+                                                  boolean applyOutputMappings) throws ProcessNodeExecutionException {
         var newRuntimeData = ExecutionSummaryMarkdown.preserveMetadata(
                 context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData());
         TaskAssignmentSelection.preserve(context.processInstanceTask.getRuntimeData(), newRuntimeData);
@@ -1647,7 +1713,7 @@ public class ProcessNodeExecutionResultHandler {
     private static <NodeConfig> Map<String, Object> applyOutputMappings(@Nonnull ProcessNodeDefinition<NodeConfig> provider,
                                                                         @Nonnull Map<String, String> outputMappings,
                                                                         @Nonnull Map<String, Object> nodeData,
-                                                                        @Nonnull Map<String, Object> processData) {
+                                                                        @Nonnull Map<String, Object> processData) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         // Nested writes would otherwise change the stored data of earlier tasks, the initial payload, the node data or
         // other wildcard matches. Every destination therefore gets its own copy.
         var executionData = new ProcessExecutionData()
@@ -1684,10 +1750,12 @@ public class ProcessNodeExecutionResultHandler {
                     );
                 }
             } catch (IllegalArgumentException | IllegalStateException e) {
-                throw new IllegalStateException(
-                        "Die Datenzuordnung „%s“ für den Ausgangswert „%s“ ist ungültig: %s"
-                                .formatted(targetFieldPath, nodeProviderOutput.key(), e.getMessage()),
-                        e
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        e,
+                        "Die Datenzuordnung „%s“ für den Ausgangswert „%s“ ist ungültig: %s",
+                        targetFieldPath,
+                        nodeProviderOutput.key(),
+                        e.getMessage()
                 );
             }
         }

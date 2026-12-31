@@ -76,6 +76,10 @@ In `changes.json` steht der frühere Wert unter `before` und der neue unter
 `after`. Wenn Sie bei `before` „Rathaus“ und bei `after` „Stadtpark“ lesen,
 wurde die Veranstaltung vom Rathaus in den Stadtpark verlegt.
 
+Ist eine Aufgabe fehlgeschlagen oder abgebrochen, kann `node-data.json` zeigen,
+was gesendet, erstellt oder gespeichert werden sollte, zum Beispiel die Adressen
+und den Betreff einer E-Mail. Ob das geschehen ist, geht daraus nicht hervor.
+
 ## Wie ist das Paket aufgebaut?
 
 Das Beispiel zeigt ein Paket mit zwei Aufgaben. Die Nummern und Dateinamen
@@ -137,7 +141,8 @@ Wenn Sie nur das Protokoll lesen möchten, können Sie diesen Abschnitt überspr
 
 `changes.json` vergleicht die Vorgangsdaten mit denen der Aufgabe, die
 `previousTaskId` angibt. Für die erste Aufgabe beginnt der Vergleich mit einem
-leeren Datenbestand. Bei `available: false` fehlt die Vergleichsgrundlage.
+leeren Datenbestand. Bei `available: false` fehlt die Vergleichsgrundlage,
+zum Beispiel weil die Aufgabe noch ausgeführt wird oder ohne Ergebnis endete.
 Bei `available: true` und einer leeren Liste `changes` sind die verglichenen
 Daten gleich.
 
@@ -189,8 +194,11 @@ sie in die Vorgangsdaten, finden Sie die Adresse in `process-data.json`.
 die gesamte Antwort als Text übernimmt.
 
 Bei einer HTTP-Abfrage enthält `node-data.json` den Statuscode (`statusCode`).
+Unter `request` beschreibt die Datei die Anfrage ohne Inhalt und Zugangsdaten.
 Die Kopfzeilen (`headers`), der ursprüngliche Antworttext (`rawBody`) und die
-verarbeitete Antwort (`processedResponse`) fehlen in dieser Datei.
+verarbeitete Antwort (`processedResponse`) fehlen in dieser Datei. Bei einem
+Versand über FIT-Connect finden Sie unter `request` Angaben zur Einreichung,
+ebenfalls ohne Inhalt und Zugangsdaten.
 
 ### Was sollte ich vor der Weitergabe prüfen?
 

@@ -8,6 +8,7 @@ import {ElementType} from '../../../../data/element-type/element-type';
 import {Permission} from '../../../../data/permissions/permission';
 import {createDerivedRuntimeElementData, getLiteralElementValue, literalAuthoredValue} from '../../../../models/element-data';
 import type {GroupLayout} from '../../../../models/elements/form/layout/group-layout';
+import * as snackbar from '../../../../slices/snackbar-slice';
 import {setPermissions, setUser, userReducer} from '../../../../slices/user-slice';
 import {generateElementWithDefaultValues} from '../../../../utils/generate-element-with-default-values';
 import type {ElementDerivationContext} from '../../../elements/components/element-derivation-context';
@@ -403,6 +404,65 @@ describe('Task timestamps after autosave', () => {
                 subject: literalAuthoredValue('First draft'),
             }, [], 'complete');
         });
+    });
+
+    it('keeps the inputs and shows the error when an event fails after its external call', async () => {
+        const showError = vi.spyOn(snackbar, 'showApiErrorSnackbar');
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const reloadAs = async (status: ProcessTaskStatus) => {
+            const details = getSavedDetails();
+            getDetails.mockResolvedValueOnce({...details, task: {...details.task, status}});
+            await act(async () => mocks.staffEvent());
+        };
+        const call = Promise.withResolvers<TaskView>();
+        putView.mockReturnValueOnce(call.promise);
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Payment request'}});
+        await act(async () => { fireEvent.click(screen.getByRole('button', {name: 'Versenden'})); });
+
+        await reloadAs(ProcessTaskStatus.Executing);
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+
+        await reloadAs(ProcessTaskStatus.AwaitingStaff);
+        const error = {status: 500, message: 'Unavailable', displayableToUser: false};
+        await act(async () => call.reject(error));
+        expect(showError).toHaveBeenCalledWith(error, 'Die Aufgabe konnte nicht verarbeitet werden.');
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+        expect(getView).toHaveBeenCalledOnce();
+    });
+
+    it.each([true, false])('keeps the inputs when an event fails, but only until another person executes the task (own execution seen: %s)', async (executionSeen) => {
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const call = Promise.withResolvers<TaskView>();
+        putView.mockReturnValueOnce(call.promise);
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Payment request'}});
+        await act(async () => { fireEvent.click(screen.getByRole('button', {name: 'Versenden'})); });
+        const details = getSavedDetails();
+        const executing = {...details, task: {...details.task, status: ProcessTaskStatus.Executing}};
+        if (executionSeen) {
+            getDetails.mockResolvedValueOnce(executing);
+            await act(async () => mocks.staffEvent());
+        }
+
+        // The staff event that announces the end of the execution is lost.
+        const reloaded = Promise.withResolvers<ProcessTaskDetailsPageItem>();
+        getDetails.mockReturnValueOnce(reloaded.promise);
+        const loads = getDetails.mock.calls.length;
+        await act(async () => call.reject({status: 500, message: 'Unavailable', displayableToUser: false}));
+        expect(getDetails).toHaveBeenCalledTimes(loads + 1);
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+
+        await act(async () => reloaded.resolve({...details}));
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+        expect(screen.getByRole('button', {name: 'Versenden'})).toBeEnabled();
+        expect(getView).toHaveBeenCalledOnce();
+
+        getDetails.mockResolvedValueOnce(executing);
+        await act(async () => mocks.staffEvent());
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
     });
 
     it('lets a repeated event reference the stored files when the status lookup after the upload failed', async () => {

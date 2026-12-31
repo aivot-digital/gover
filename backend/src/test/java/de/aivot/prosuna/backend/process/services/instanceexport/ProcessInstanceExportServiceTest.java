@@ -7,8 +7,12 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.*;
@@ -45,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipInputStream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.*;
@@ -488,6 +493,27 @@ class ProcessInstanceExportServiceTest {
         }
     }
 
+    /** Staff look for the payment at the payment provider with this ID, also after the instance has been exported. */
+    @Test
+    void keepsTheRequestIdOfAPaymentThatStaffHaveToCheck() throws Exception {
+        var transaction = new PaymentTransactionEntity().setKey("internal-payment-key").setPaymentRequest(new XBezahldienstePaymentRequest());
+        transaction.getPaymentRequest().setRandomRequestId();
+        var requestId = transaction.getPaymentRequest().getRequestId();
+        first.setRuntimeData(PaymentTaskAttemptService.runtimeData(new PaymentPayload(), transaction))
+                .setNodeData(Map.of("paymentTransactionKey", transaction.getKey()));
+        var message = "Die Zahlung mit der Request-ID „" + requestId + "“ ";
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(Stream.of(
+                "Zahlung prüfen", "Zahlung angefordert", "Bestätigte Zahlung bei manueller Beendigung").map(title ->
+                event(title.length(), 1L, title).setMessage(message + title).setDetails(Map.of("transactionKey", transaction.getKey()))).toList()));
+
+        var entries = unzip(service.download(actor, 17, new ExportRequest(ExportScope.History, null, null, null)).bytes());
+
+        for (var path : List.of("history.json", "events.json")) {
+            assertEquals(3, new String(entries.get(path), StandardCharsets.UTF_8).split(message, -1).length - 1, path);
+        }
+        entries.forEach((name, bytes) -> assertFalse(new String(bytes, StandardCharsets.UTF_8).contains(transaction.getKey()), name));
+    }
+
     @Test
     void retainsMappedHttpResultsAndTheirHistoryWithoutExportingHeadersOrCredentials() throws Exception {
         var lookup = new ProcessNodeEntity().setId(2).setName("Registerauskunft").setDataKey("lookup")
@@ -524,6 +550,55 @@ class ProcessInstanceExportServiceTest {
             var text = new String(bytes, StandardCharsets.UTF_8);
             assertFalse(text.contains("private-token") || text.contains("session-key") || text.contains("session-cookie"), name);
         });
+    }
+
+    @Test
+    void keepsExecutionNoticesOfReplacedAttemptsInTheHistory() throws Exception {
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(1, 2L, "Früherer Fehler"),
+                // An element that stops waiting for an answer logs a technical error.
+                event(2, 2L, "Ergebnis unbekannt").setTechnical(true).setHistoryRelevant(false).setMessage("Bitte prüfen")
+                        .setDetails(Map.of("executionNotice", true)))));
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var step = json.readTree(entries.get("tasks/002-3/task.json"));
+        assertEquals(2, step.get("restartForTaskId").asInt());
+        assertEquals(1, step.get("events").size());
+        assertEquals("Ergebnis unbekannt", step.at("/events/0/title").asString());
+        assertEquals("Bitte prüfen", step.at("/events/0/message").asString());
+        assertEquals(2, step.at("/events/0/taskId").asInt());
+        assertFalse(step.at("/events/0").has("executionNotice"));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        assertTrue(body.getValue().contains("Ergebnis unbekannt") && body.getValue().contains("Vorheriger Ausführungsversuch"));
+        assertTrue(body.getValue().contains("Bitte prüfen"));
+    }
+
+    /** A termination can keep a requested restart from ever creating the task that would show these events. */
+    @Test
+    void keepsNoticesOfARestartWithoutAReplacementInTheHistoryPdf() throws Exception {
+        when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(first, current, task(2, 2).setStatus(ProcessTaskStatus.Restarted)));
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(
+                event(1, 2L, "Früherer Fehler"),
+                event(2, 2L, "Ergebnis unbekannt").setDetails(Map.of("executionNotice", true)),
+                event(3, 1L, "Eigener Hinweis").setDetails(Map.of("executionNotice", true)))));
+        service.download(actor, 17, new ExportRequest(ExportScope.Pdf, null, null, null));
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(pdf).generatePdfFromHtml(body.capture(), anyString(), anyString());
+        var html = body.getValue();
+        assertTrue(html.contains("Ereignisse des Vorgangs") && html.contains("Ergebnis unbekannt"));
+        assertTrue(html.contains("Vorheriger Ausführungsversuch · Aufgabe #2"));
+        assertFalse(html.contains("Früherer Fehler"));
+        assertEquals(2, html.split("Eigener Hinweis", -1).length);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Executing, false", "Failed, false", "Aborted, false", "Completed, true"})
+    void reportsRemovedDataOnlyForTasksWithAnOutcome(ProcessTaskStatus status, boolean available) throws Exception {
+        current.setPreviousProcessInstanceTaskId(3L).setStatus(status).setProcessData(Map.of());
+        var entries = unzip(service.download(actor, 17, full).bytes());
+        var changes = json.readTree(entries.get("tasks/003-4/changes.json"));
+        assertEquals(available, changes.get("available").asBoolean());
+        assertEquals(available ? 2 : 0, changes.get("changes").size());
     }
 
     private void assertChange(JsonNode changes, List<String> path, String before, String after) {

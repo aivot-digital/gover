@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
@@ -22,6 +23,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEnt
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
@@ -51,12 +53,12 @@ import jakarta.annotation.Nullable;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Component;
 
-import java.io.IOException;
-import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
 
 import static de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity.MAX_FILE_NAME_LENGTH;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
@@ -70,6 +72,9 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
     public static final String NODE_KEY = "pdf";
 
     private static final String PORT_NAME = "output";
+    private static final String MIME_TYPE = "application/pdf";
+    // For what the timeouts of the client leave out, e.g. resolving the host name.
+    private static final Duration CALL_LIMIT_MARGIN = Duration.ofSeconds(10);
 
     private static final String OUTPUT_NAME_FILE_NAME = "fileName";
     private static final String OUTPUT_NAME_MIME_TYPE = "mimeType";
@@ -94,17 +99,20 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private final HtmlTemplateInputElementResolver htmlTemplateInputElementResolver;
+    private final HttpServiceProperties httpServiceProperties;
 
     public PdfActionNodeV1(PdfService pdfService,
                            TemplateRenderService templateRenderService,
                            ProcessInstanceAttachmentService processInstanceAttachmentService,
                            ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
-                           HtmlTemplateInputElementResolver htmlTemplateInputElementResolver) {
+                           HtmlTemplateInputElementResolver htmlTemplateInputElementResolver,
+                           HttpServiceProperties httpServiceProperties) {
         this.pdfService = pdfService;
         this.templateRenderService = templateRenderService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
         this.htmlTemplateInputElementResolver = htmlTemplateInputElementResolver;
+        this.httpServiceProperties = httpServiceProperties;
     }
 
     @Nonnull
@@ -129,6 +137,11 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
     @Override
     public ProcessNodeType getType() {
         return ProcessNodeType.Action;
+    }
+
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
     }
 
     @Nonnull
@@ -167,9 +180,9 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna setzt die verfügbaren Werte in die Dokumentvorlage ein und bereitet gegebenenfalls Kopf- und Fußzeile vor. Anschließend wird das PDF erstellt und in einem neuen Anlagensatz des Vorgangs gespeichert. Der Anlagensatz trägt den fertigen Dateinamen und verwendet den Datenschlüssel des Prozesselements.
+                Prosuna setzt die verfügbaren Werte in die Dokumentvorlage ein und bereitet gegebenenfalls Kopf- und Fußzeile vor. Anschließend wird das PDF erstellt und in einem neuen Anlagensatz des Vorgangs gespeichert. Der Anlagensatz trägt den fertigen Dateinamen und verwendet den Datenschlüssel des Prozesselements. Der Vorgangsverlauf zeigt währenddessen den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden.
 
-                Der Vorgang wird nach dem Speichern der Anlage über „Dokument erstellt“ fortgesetzt. Bei einem Fehler in der Vorlage, der PDF-Erstellung oder der Speicherung schlägt die Aufgabe fehl.
+                Der Vorgang wird nach dem Speichern der Anlage über „Dokument erstellt“ fortgesetzt. Bei einem Fehler in der Vorlage, der PDF-Erstellung oder der Speicherung schlägt die Aufgabe fehl. Eine bereits gespeicherte Anlage löscht Prosuna, wenn die Aufgabe fehlschlägt oder ihr Ergebnis nicht übernommen wird. Sie können die Aufgabe deshalb erneut ausführen, auch wenn der Vorgangsverlauf „Ergebnis unbekannt“ zeigt.
 
                 # Welches Ergebnis steht danach bereit?
 
@@ -188,6 +201,8 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
                 Im Anpassungsdialog sehen Sie eine HTML-Vorschau. Für ausgewählte HTML-Dateien können Sie dort auch eine Druckvorschau mit Testdaten öffnen. Sie verwendet die für Dateivorlagen freigegebenen Vorlagenfunktionen. Prüfen Sie das PDF in einem Testvorgang, wenn es auf Seitenumbrüche und das genaue Erscheinungsbild ankommt.
 
                 Für Kopf- und Fußzeilen verwenden Sie die technischen Trennzeichen `<!-- KOPFZEILE -->` und `<!-- FUSSZEILE -->`. Die Kopfzeile steht vor `<!-- KOPFZEILE -->`, danach folgt der Dokumentinhalt. `<!-- FUSSZEILE -->` steht zwischen Dokumentinhalt und Fußzeile. Beide Trennzeichen sind optional und dürfen jeweils höchstens einmal vorkommen. Wenn Sie beide verwenden, muss der Kopfzeilentrenner zuerst stehen. Ohne Trennzeichen wird die gesamte HTML-Dokumentvorlage als Dokumentinhalt verwendet.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten in einem vorherigen Prozesselement aus.
                 """.formatted(MAX_FILE_NAME_LENGTH);
     }
 
@@ -387,22 +402,33 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
         // Never interpolate the rendered sections again: they contain untrusted process and slot values.
         var pdfHtmlSections = PdfHtmlSections.parse(template.html());
 
+        var readTimeoutSeconds = httpServiceProperties.getReadTimeoutSeconds();
         byte[] pdfBytes;
         try {
-            pdfBytes = pdfService.generatePdfFromHtml(
-                    pdfHtmlSections.content(),
-                    pdfHtmlSections.header(),
-                    pdfHtmlSections.footer()
+            pdfBytes = context.runExternalCall(
+                    Map.of(OUTPUT_NAME_FILE_NAME, fileName, OUTPUT_NAME_MIME_TYPE, MIME_TYPE),
+                    ProcessTaskExecutionStep.CreatingDocument,
+                    CALL_LIMIT_MARGIN
+                            .plusSeconds(httpServiceProperties.getConnectionTimeoutSeconds())
+                            // The client waits without a limit for 0, so a day only ends requests that hang.
+                            .plus(readTimeoutSeconds == 0 ? Duration.ofDays(1) : Duration.ofSeconds(readTimeoutSeconds)),
+                    () -> pdfService.generatePdfFromHtml(
+                            pdfHtmlSections.content(),
+                            pdfHtmlSections.header(),
+                            pdfHtmlSections.footer()
+                    )
             );
         } catch (PdfService.InvalidLetterLayoutException e) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(e, e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die PDF-Erstellung wurde unterbrochen."
             );
-        } catch (URISyntaxException | IOException e) {
+        } catch (ProcessNodeExecutionException e) {
+            throw e;
+        } catch (Exception e) {
             throw new ProcessNodeExecutionExceptionIO(
                     e, "%s",
                     "Das PDF-Dokument konnte nicht erstellt werden."
@@ -437,7 +463,7 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
 
         var nodeData = new LinkedHashMap<String, Object>();
         nodeData.put(OUTPUT_NAME_FILE_NAME, fileName);
-        nodeData.put(OUTPUT_NAME_MIME_TYPE, "application/pdf");
+        nodeData.put(OUTPUT_NAME_MIME_TYPE, MIME_TYPE);
         nodeData.put(OUTPUT_NAME_SIZE_BYTES, pdfBytes.length);
         nodeData.put(OUTPUT_NAME_ATTACHMENT_KEY, attachment.getKey());
         nodeData.put(OUTPUT_NAME_STORAGE_PROVIDER_ID, attachment.getStorageProviderId());
@@ -453,7 +479,6 @@ public class PdfActionNodeV1 implements ProcessNodeDefinition<PdfActionNodeV1Con
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
-                .setProcessData(executionData.getProcessData())
                 .setNodeData(nodeData)
                 .setRuntimeData(ExecutionSummaryMarkdown.withMetadata(null, template.sourceMetadata()));
     }

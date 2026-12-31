@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -17,6 +19,12 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ProcessInstanceAttachmentRepository extends JpaRepository<ProcessInstanceAttachmentEntity, UUID>, JpaSpecificationExecutor<ProcessInstanceAttachmentEntity> {
+    /** Waits for the instance lock like {@link ProcessInstanceAttachmentSetRepository#save}. */
+    @Nonnull
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    <S extends ProcessInstanceAttachmentEntity> S save(@Nonnull S entity);
+
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceId(Long processInstanceId);
 
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndRemovedAtIsNull(Long processInstanceId);
@@ -40,6 +48,8 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(Long processInstanceTaskId,
                                                                                             Collection<Integer> attachmentSetIds);
 
+    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNull(Long processInstanceTaskId);
+
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(Long processInstanceTaskId);
 
     List<ProcessInstanceAttachmentEntity> findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant deletionDueBefore);
@@ -51,4 +61,6 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     boolean existsByAttachmentSetId(Integer attachmentSetId);
 
     boolean existsByProcessInstanceTaskId(@Nonnull Long processInstanceTaskId);
+
+    boolean existsByProcessInstanceTaskIdAndRemovedAtIsNull(@Nonnull Long processInstanceTaskId);
 }

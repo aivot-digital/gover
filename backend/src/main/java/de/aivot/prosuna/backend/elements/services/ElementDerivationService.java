@@ -30,6 +30,7 @@ import de.aivot.prosuna.backend.exceptions.ValidationException;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptResult;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
@@ -543,6 +544,11 @@ public class ElementDerivationService {
         } catch (Exception e) {
             logger.error(currentElement, e);
             elementState.setDerivationFailed(true).setErrorDetails(null);
+            if (ScriptChangeRejectedException.isCauseOf(e)) {
+                // Callers recognize a rejected change by this message, so it is the same for everybody.
+                elementState.setError(ScriptChangeRejectedException.MESSAGE);
+                return;
+            }
             switch (options.getErrorContext()) {
                 case Customer -> elementState.setError(currentElement instanceof InputElement<?>
                         ? "Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten."

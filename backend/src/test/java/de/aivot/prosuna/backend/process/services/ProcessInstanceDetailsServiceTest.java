@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.repositories.DepartmentRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
@@ -152,7 +153,8 @@ class ProcessInstanceDetailsServiceTest {
         assertEquals("Prüfung", result.processName());
         assertEquals("Fachbereich", result.departmentName());
         assertEquals("Eingang", result.triggerName());
-        assertEquals(6, result.activeTasks().size());
+        // Includes the executing task, because it has an assignee and a deadline.
+        assertEquals(7, result.activeTasks().size());
         assertEquals(List.of((long) ProcessTaskStatus.AwaitingPayment.ordinal() + 1), result.pendingPaymentTaskIds());
         var customerTask = result.activeTasks().stream()
                 .filter(task -> task.status() == ProcessTaskStatus.AwaitingCustomer).findFirst().orElseThrow();
@@ -176,6 +178,29 @@ class ProcessInstanceDetailsServiceTest {
         verifyNoMoreInteractions(permissions);
     }
 
+    /** Unlocking the instance needs a decision on every deadline that is offered here. */
+    @Test
+    void listsExecutingTasksOnlyIfTheyWaitForAStaffAction() throws ResponseException {
+        var instance = new ProcessInstanceEntity().setId(17L).setProcessId(3).setInitialNodeId(4);
+        when(instances.findById(17L)).thenReturn(Optional.of(instance));
+        when(processes.findById(3)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(6)));
+        when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(
+                executingTask(1L),
+                executingTask(2L).setAssignedUserId("task-assignee"),
+                executingTask(3L).setDeadline(java.time.Instant.parse("2026-10-01T08:00:00Z"))));
+        when(payments.review(anyList())).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(), List.of()));
+        when(lifecycle.version(instance)).thenReturn(new ProcessVersionEntity());
+
+        var activeTasks = service.retrieve("user", 17L).activeTasks();
+
+        assertEquals(List.of(2L, 3L), activeTasks.stream().map(task -> task.id()).toList());
+        assertEquals(java.time.Instant.parse("2026-10-01T08:00:00Z"), activeTasks.getLast().deadline());
+    }
+
+    private static ProcessInstanceTaskEntity executingTask(Long id) {
+        return new ProcessInstanceTaskEntity().setId(id).setProcessNodeId(4).setStatus(ProcessTaskStatus.Executing);
+    }
+
     @Test
     void includesLastLockAndPaidFailedTasksWithoutPresentingThemAsActive() throws ResponseException {
         var instance = new ProcessInstanceEntity().setId(17L).setProcessId(3).setInitialNodeId(4).setStatus(ProcessInstanceStatus.Failed);
@@ -183,7 +208,7 @@ class ProcessInstanceDetailsServiceTest {
         when(instances.findById(17L)).thenReturn(Optional.of(instance));
         when(processes.findById(3)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(6)));
         when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(task));
-        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(8L, "tx-1"), List.of()));
+        when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(8L, new PaymentTransactionEntity()), List.of()));
         when(lifecycle.lastLockEventId(17L)).thenReturn(123L);
         when(lifecycle.version(instance)).thenReturn(new ProcessVersionEntity());
 

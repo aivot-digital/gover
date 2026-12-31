@@ -321,6 +321,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return processInstanceAttachmentRepository.existsByProcessInstanceTaskId(taskId);
     }
 
+    public boolean hasAvailableAttachmentsOfTask(@Nonnull Long taskId) {
+        return processInstanceAttachmentRepository.existsByProcessInstanceTaskIdAndRemovedAtIsNull(taskId);
+    }
+
     /**
      * Returns the attachments that a task uploaded into the given attachment sets and that are not flagged as removed.
      */
@@ -408,6 +412,31 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         scheduleRemovedAttachmentDeletion(task, null,
                 "Anlage zur Löschung vorgemerkt",
                 "Die Anlage %s wurde zur Löschung vorgemerkt, weil die Aufgabe fehlgeschlagen ist.");
+    }
+
+    /**
+     * Deletes everything that an attempt of an element outside the transaction has stored, once its result is not used.
+     * Such an element commits its attachments at once, but every attempt has its own task, so they are known by the task
+     * ID. Call this in the transaction that ends the task or discards the result. A restart or a later element then
+     * never sees the attachments; their files are deleted after the commit like in {@link #deleteRemovedUploadsOfTask}.
+     * An interrupted attempt may still store attachments afterwards, so this can be called again for the same task.
+     */
+    public void deleteAttachmentsOfAttempt(@Nonnull ProcessInstanceTaskEntity task) {
+        var now = Instant.now();
+        processInstanceAttachmentRepository
+                .findAllByProcessInstanceTaskIdAndRemovedAtIsNull(task.getId())
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setRemovedAt(now)));
+        scheduleRemovedAttachmentDeletion(task, null,
+                "Anlage zur Löschung vorgemerkt",
+                "Die Anlage %s wurde zur Löschung vorgemerkt, weil das Ergebnis der Aufgabe nicht übernommen wurde.");
+
+        // The other sets are deleted together with their last attachment.
+        var attachmentSetRepository = Objects.requireNonNull(processInstanceAttachmentSetRepository);
+        attachmentSetRepository
+                .findAllByProcessInstanceIdAndProcessInstanceTaskId(task.getProcessInstanceId(), task.getId())
+                .stream()
+                .filter(set -> !processInstanceAttachmentRepository.existsByAttachmentSetId(set.getId()))
+                .forEach(attachmentSetRepository::delete);
     }
 
     private void scheduleRemovedAttachmentDeletion(@Nonnull ProcessInstanceTaskEntity task,

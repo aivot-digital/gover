@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {clearLoadingMessage, setLoadingMessage} from '../../../slices/shell-slice';
+import {isRetryableReadError} from '../../../models/api-error';
 import {showApiErrorSnackbar} from '../../../slices/snackbar-slice';
 import {useRefreshPermissionSet} from '../../permissions/hooks/use-permissions';
 import {type ProcessInstanceEntity} from '../entities/process-instance-entity';
@@ -12,8 +13,9 @@ import {ProcessInstanceApiService} from '../services/process-instance-api-servic
 import {ProcessInstanceTaskApiService} from '../services/process-instance-task-api-service';
 import {ProcessInstanceAttachmentApiService} from '../services/process-instance-attachment-api-service';
 import {ProcessInstanceAttachmentSetApiService} from '../services/process-instance-attachment-set-api-service';
-import {useStaffEvent} from '../../staff-events/hooks/use-staff-event';
+import {useStaffEvent, useStaffRecheck} from '../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../data/process-instance-staff-event-type';
+import {ProcessTaskStatus} from '../enums/process-task-status';
 
 export interface ProcessRuntimeData {
     instance: ProcessInstanceEntity;
@@ -30,6 +32,8 @@ export function useProcessRuntimeData(instanceId: number | null) {
 
     const [runtimeData, setRuntimeData] = useState<ProcessRuntimeData | null>(null);
     const [isRefreshingRuntimeData, setIsRefreshingRuntimeData] = useState(false);
+    // Every recheck would fail once the instance is deleted, e.g. with its test session, or can no longer be read.
+    const [canRecheck, setCanRecheck] = useState(true);
     // Loads overlap, e.g. after a change of the instance, and can answer out of order. Only the latest load is shown,
     // and the loading state lasts until all have finished.
     const loadsRef = useRef({
@@ -80,6 +84,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
                 if (!isLatest()) {
                     return;
                 }
+                setCanRecheck(true);
                 setRuntimeData({
                     instance,
                     tasks: tasks.content,
@@ -91,6 +96,7 @@ export function useProcessRuntimeData(instanceId: number | null) {
             })
             .catch((error) => {
                 if (isLatest()) {
+                    setCanRecheck(isRetryableReadError(error));
                     dispatch(showApiErrorSnackbar(error, 'Der Vorgang konnte nicht geladen werden.'));
                 }
             })
@@ -116,6 +122,12 @@ export function useProcessRuntimeData(instanceId: number | null) {
         scope: instanceId,
         enabled: instanceId != null,
         onEvent: loadRuntimeData,
+    });
+
+    // Losing the backend that runs the task can also lose the event about its end.
+    useStaffRecheck({
+        enabled: canRecheck && (runtimeData?.tasks.some((task) => task.status === ProcessTaskStatus.Executing) ?? false),
+        onRecheck: loadRuntimeData,
     });
 
     return {

@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -15,6 +16,7 @@ import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.executionResult.*;
 import de.aivot.prosuna.backend.process.models.processContext.*;
@@ -55,6 +57,41 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     ProcessNodeType getType();
+
+    /**
+     * Whether {@link #init} runs without a database transaction and without the lock on the process instance. Use this
+     * for elements that wait for external services; the default runs init in the transaction that stores its result.
+     *
+     * <p>While such an element runs, its task has the status {@link ProcessTaskStatus#Executing} and staff can lock or
+     * terminate the instance. The element therefore must
+     * <ul>
+     *     <li>run without staff until its result, which completes the task with a
+     *     {@link ProcessNodeExecutionResultTaskCompleted}, assigns it with a
+     *     {@link ProcessNodeExecutionResultTaskAssigned} or waits for a payment with a
+     *     {@link ProcessNodeExecutionResultPaymentRequested}. Steps that staff trigger afterwards run in a transaction,
+     *     unless the event returns a {@link ProcessNodeExecutionResultExternalCall},</li>
+     *     <li>limit the duration of its external calls, including the time a client spends on repetitions,</li>
+     *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
+     *     task and applies the output mappings, because the data passed to the element may be outdated by then. Only the
+     *     first task has no earlier data, so a trigger can return the first process data,</li>
+     *     <li>leave the communication request of its result empty, except for the message of a payment request. Its
+     *     failed delivery must fail the task, and a repeated attempt to store the result does not send it again,</li>
+     *     <li>store a reference that must survive an interrupted call, e.g. the key of a payment, with
+     *     {@link ProcessNodeExecutionInitContext#recordRuntimeData} before the call,</li>
+     *     <li>change the instance only through its result and attachments. Everything it stores itself is committed at
+     *     once and remains if the execution fails. Only attachments and attachment sets with the ID of its task are
+     *     deleted if its result is not used,</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}, or with
+     *     {@link ProcessNodeExecutionInitContext#runExternalCall} if its client blocks until the answer arrives.
+     *     Requests that only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send}
+     *     instead.</li>
+     * </ul>
+     * Scripts in its configuration can only read data. An interrupted execution is never repeated automatically,
+     * because its external effects are unknown.
+     */
+    default boolean runsOutsideTransaction() {
+        return false;
+    }
 
     /**
      * Get the fixed execution types of the process node. The returned array must not be empty or contain duplicate values. Implementations must return a new array so callers cannot

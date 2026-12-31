@@ -130,7 +130,7 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ProcessInstanceEntity delete(@Nonnull Long id) throws ResponseException {
         var entity = retrieve(id).orElseThrow(ResponseException::notFound);
         performDelete(entity);
@@ -138,14 +138,14 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ProcessInstanceEntity deleteEntity(@Nonnull ProcessInstanceEntity entity) throws ResponseException {
         performDelete(entity);
         return entity;
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public void performDelete(@Nonnull ProcessInstanceEntity entity) throws ResponseException {
         processInstanceRepository.lockAccessById(entity.getId()).orElseThrow(ResponseException::notFound);
         if (processInstanceRepository.existsByIdAndStatus(entity.getId(), ProcessInstanceStatus.Locked)) {
@@ -154,11 +154,16 @@ public class ProcessInstanceService implements EntityService<ProcessInstanceEnti
         if (processInstanceRepository.existsByIdAndStatusAndKeepUntilAfter(entity.getId(), ProcessInstanceStatus.Aborted, Instant.now())) {
             throw ResponseException.conflict("Die Aufbewahrungsfrist des manuell beendeten Vorgangs ist noch nicht abgelaufen.");
         }
+        // Read after waiting for the lock, because the worker may have started the task while this deletion waited.
+        if (processInstanceRepository.hasExecutingTask(entity.getId())) {
+            throw ResponseException.conflict("Der Vorgang kann nicht gelöscht werden, solange eine automatische Aufgabe ausgeführt wird.");
+        }
         deleteWithAttachments(entity);
     }
 
     /**
-     * Only ending the owning test session may discard a locked or retained test instance.
+     * Only ending the owning test session may discard a locked or retained test instance, even while an element runs
+     * outside a transaction. The worker drops the late result of such an element.
      * After waiting for the worker's row lock, cleanup must see the rows it committed while we waited.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)

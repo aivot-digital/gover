@@ -14,7 +14,7 @@ import java.util.Objects;
 
 import static de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiRequestConfig.*;
 
-/** A limited projection of the outgoing request for the element data of a completed task. */
+/** A limited projection of the outgoing request for the element data of the task. */
 final class AiRequestSnapshot {
     static final String TYPE = "{ endpoint: string; model: string; systemPrompt: string; "
             + "contextMode: 'none' | 'selected' | 'all'; context?: Record<string, string>; contextKeys?: string[]; "

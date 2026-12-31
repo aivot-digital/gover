@@ -73,7 +73,7 @@ function renderPage({strict = false}: {strict?: boolean} = {}) {
                 <output aria-label="Detail">{additionalData?.detail}</output>
                 <output aria-label="Busy">{String(isBusy)}</output>
                 <label>Draft<input value={draft} onChange={event => setDraft(event.target.value)} /></label>
-                <button onClick={refresh}>Refresh from tab</button>
+                <button onClick={() => refresh()}>Refresh from tab</button>
                 <button onClick={() => setItem(current => ({...current, name: 'Edited'}))}>Edit item</button>
                 <button onClick={() => setAdditionalData({detail: 'Edited detail'})}>Edit detail</button>
                 <button onClick={() => setIsBusy(!isBusy)}>Toggle busy</button>

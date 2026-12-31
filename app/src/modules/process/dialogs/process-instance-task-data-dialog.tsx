@@ -68,7 +68,9 @@ export function ProcessInstanceTaskDataDialog({
                     )}
                     {outcome == null && task.finished == null && (
                         <Alert severity="info">
-                            Die Aufgabe ist noch nicht abgeschlossen. Die angezeigten Daten sind ein Zwischenstand.
+                            {value == null
+                                ? 'Die Aufgabe wird noch ausgeführt. Änderungen an den Vorgangsdaten stehen erst nach ihrem Abschluss fest.'
+                                : 'Die Aufgabe ist noch nicht abgeschlossen. Die angezeigten Daten sind ein Zwischenstand.'}
                         </Alert>
                     )}
                     {comparison != null && previousProcessData == null && (

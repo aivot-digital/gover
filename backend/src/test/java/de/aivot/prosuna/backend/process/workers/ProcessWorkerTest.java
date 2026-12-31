@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
@@ -25,6 +26,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.process.services.ProcessDataService;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
@@ -229,7 +231,7 @@ class ProcessWorkerTest {
                                               ProcessTaskExecutionService execution) {
         return new ProcessWorker(instanceRepository, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
                 taskRepository, mock(ProcessNodeExecutionResultHandler.class), mock(ProcessDataService.class),
-                loggerFactory, mock(ProcessNodeService.class), execution);
+                loggerFactory, mock(ProcessNodeService.class), execution, mock(ProcessInstanceAttachmentService.class));
     }
 
     @ParameterizedTest
@@ -252,7 +254,8 @@ class ProcessWorkerTest {
                 mock(ProcessDataService.class),
                 mock(ProcessNodeExecutionLoggerFactory.class),
                 mock(ProcessNodeService.class),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         when(taskRepository.findById(100L)).thenReturn(Optional.of(new ProcessInstanceTaskEntity().setId(100L).setProcessNodeId(11)));
@@ -336,7 +339,7 @@ class ProcessWorkerTest {
         });
 
         var processInstanceAttachmentRepository = createProxy(ProcessInstanceAttachmentRepository.class, (methodName, args) -> switch (methodName) {
-            case "findAllByProcessInstanceIdAndRemovedAtIsNull" -> List.of();
+            case "findAllByProcessInstanceId" -> List.of();
             default -> defaultValue(args);
         });
         var processInstanceAttachmentSetRepository = createProxy(ProcessInstanceAttachmentSetRepository.class, (methodName, args) -> switch (methodName) {
@@ -369,7 +372,8 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         worker.workOnNodeLocked(new ProcessWorker.DoWorkWorkerPayload(42L, null, null, null, 11, null));
@@ -399,6 +403,12 @@ class ProcessWorkerTest {
         }
         if (executionFailure == ExecutionFailure.MISSING_RESULT) {
             assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
+            assertTrue(event.getMessage().endsWith("Prüfen Sie die dynamischen Eingaben des Prozesselements."));
+        }
+        if (executionFailure == ExecutionFailure.REJECTED_SCRIPT_CHANGE) {
+            assertTrue(event.getMessage().endsWith(ScriptChangeRejectedException.MESSAGE));
         }
         assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
         assertFalse(output.getAll().contains(processNode.getName()));
@@ -503,7 +513,7 @@ class ProcessWorkerTest {
         });
 
         var processInstanceAttachmentRepository = createProxy(ProcessInstanceAttachmentRepository.class, (methodName, args) -> switch (methodName) {
-            case "findAllByProcessInstanceIdAndRemovedAtIsNull" -> List.of();
+            case "findAllByProcessInstanceId" -> List.of();
             default -> defaultValue(args);
         });
         var processInstanceAttachmentSetRepository = createProxy(ProcessInstanceAttachmentSetRepository.class, (methodName, args) -> switch (methodName) {
@@ -536,7 +546,8 @@ class ProcessWorkerTest {
                 ),
                 new ProcessNodeExecutionLoggerFactory(processInstanceHistoryEventRepository, null),
                 new TestProcessNodeService(executionFailure),
-                passthrough()
+                passthrough(),
+                mock(ProcessInstanceAttachmentService.class)
         );
 
         worker.resumeLocked(42L, 100L);
@@ -567,6 +578,12 @@ class ProcessWorkerTest {
         }
         if (executionFailure == ExecutionFailure.MISSING_RESULT) {
             assertTrue(event.getMessage().contains("kein verwertbares Ergebnis"));
+        }
+        if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
+            assertTrue(event.getMessage().endsWith("Prüfen Sie die dynamischen Eingaben des Prozesselements."));
+        }
+        if (executionFailure == ExecutionFailure.REJECTED_SCRIPT_CHANGE) {
+            assertTrue(event.getMessage().endsWith(ScriptChangeRejectedException.MESSAGE));
         }
         assertTrue(output.getAll().contains(processNodeDefinition.getKey()));
         assertFalse(output.getAll().contains(processNode.getName()));
@@ -609,7 +626,8 @@ class ProcessWorkerTest {
         when(executionLogger.withTaskId(100L)).thenReturn(executionLogger);
         var loggerFactory = mock(ProcessNodeExecutionLoggerFactory.class);
         when(loggerFactory.create(any(), any(), any(), any())).thenReturn(executionLogger);
-        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory, nodeService, passthrough());
+        var worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, dataService, loggerFactory, nodeService, passthrough(),
+                mock(ProcessInstanceAttachmentService.class));
 
         if (resume) {
             worker.resumeLocked(42L, 100L);
@@ -626,6 +644,7 @@ class ProcessWorkerTest {
 
     private enum ExecutionFailure {
         RUNTIME_CONFIGURATION,
+        REJECTED_SCRIPT_CHANGE,
         RUNTIME_CONFIGURATION_EXCEPTION,
         PROVIDER,
         MISSING_RESULT,
@@ -775,6 +794,9 @@ class ProcessWorkerTest {
             if (executionFailure == ExecutionFailure.RUNTIME_CONFIGURATION) {
                 derivedRuntimeElementData.putError("configuration", "invalid runtime configuration");
             }
+            if (executionFailure == ExecutionFailure.REJECTED_SCRIPT_CHANGE) {
+                derivedRuntimeElementData.putError("configuration", ScriptChangeRejectedException.MESSAGE);
+            }
             return new ProcessConfigurationDetails<>(configuration, derivedRuntimeElementData);
         }
     }
@@ -783,7 +805,7 @@ class ProcessWorkerTest {
         private boolean handleResultCalled;
 
         private TestProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

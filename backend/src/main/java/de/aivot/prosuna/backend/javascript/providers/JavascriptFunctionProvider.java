@@ -1,7 +1,9 @@
 package de.aivot.prosuna.backend.javascript.providers;
 
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.javascript.enums.JavascriptExecutionContext;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
 import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import jakarta.annotation.Nonnull;
@@ -14,6 +16,14 @@ import java.util.Map;
  * Interface for providing functions to the javascript context. The functions will be available in the javascript context under the name returned by {@link #getObjectName}. Your
  * provider should be annotated with {@link org.graalvm.polyglot.HostAccess.Export} to make the functions available in the javascript context. Please make sure, your provider is
  * public.
+ *
+ * <p>Every function that changes data in Prosuna or in another system must first call
+ * {@link ScriptChangeGuard#requireChangesAllowed}. Elements that run outside a transaction evaluate their configuration
+ * again in every attempt, so such a change would remain after a failure and be repeated. Functions that only read data
+ * stay available and need no check.
+ *
+ * <p>Every function that sends a request to another system, even if it only reads data there, must send it through
+ * {@link ExternalRequestGuard#send}, so scripts of these elements send nothing once staff have ended the task.
  */
 public interface JavascriptFunctionProvider extends PluginComponent {
     @Nonnull

@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.javascript.providers;
 import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -186,6 +188,30 @@ class ProcessAttachmentSetJavascriptPluginTest {
         } catch (Exception e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** A script of an element without a transaction would store files that remain after an interrupted attempt. */
+    @Test
+    void rejectsChangesWhileAnElementRunsOutsideATransaction() throws Exception {
+        when(processInstanceRepository.findById(PROCESS_INSTANCE_ID))
+                .thenReturn(Optional.of(processInstance(ProcessInstanceStatus.Running)));
+        when(processInstanceTaskRepository.findById(PROCESS_INSTANCE_TASK_ID))
+                .thenReturn(Optional.of(task(PROCESS_INSTANCE_ID, ProcessTaskStatus.Running)));
+        var ofTask = new ProcessInstanceAttachmentSetEntity().setId(321).setProcessInstanceId(PROCESS_INSTANCE_ID)
+                .setProcessInstanceTaskId(PROCESS_INSTANCE_TASK_ID);
+        var ofTrigger = new ProcessInstanceAttachmentSetEntity().setId(322).setProcessInstanceId(PROCESS_INSTANCE_ID);
+        when(processInstanceAttachmentSetService.retrieve(321)).thenReturn(Optional.of(ofTask));
+        when(processInstanceAttachmentSetService.retrieve(322)).thenReturn(Optional.of(ofTrigger));
+
+        try (var jsService = new JavascriptEngine(provider); var ignored = ScriptChangeGuard.readOnly()) {
+            for (var code : List.of("_attachments_v1.create('docs', 'Docs', 42, 9);",
+                    "_attachments_v1.addAttachmentString(321, 'a.txt', 'a');",
+                    "_attachments_v1.addAttachmentBase64(322, 'a.txt', 'SGVsbG8=');")) {
+                assertThrows(JavascriptException.class, () -> jsService.evaluateCode(new JavascriptCode().setCode(code)), code);
+            }
+        }
+        verify(processInstanceAttachmentSetService, never()).create(any());
+        verify(processInstanceAttachmentService, never()).create(any());
     }
 
     private void arrangeAttachmentCreation(UUID attachmentKey) throws ResponseException {

@@ -65,8 +65,11 @@ import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElemen
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -76,6 +79,7 @@ import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.nocode.services.NoCodeOperatorProviderService;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.SpringContext;
@@ -98,6 +102,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -2474,6 +2479,31 @@ class ElementDerivationServiceTest {
         assertFalse(result.getElementStates().get("rows").getSubStates().getFirst().getStates().get("hidden_child").getVisible());
     }
 
+    /** Template errors do not repeat the script error, and script errors name internal classes. */
+    @Test
+    void namesTheReasonWhenAScriptMayNotChangeData() {
+        var service = createService(Mockito.mock(AssetRepository.class), List.of(new ProcessAttachmentSetJavascriptV1(null, null, null, null)));
+        var script = "_attachments_v1.create('belege', 'Belege', 42, 9)";
+
+        for (var value : List.of(new LowCodeAuthoredInputValue(script), new LiteralAuthoredInputValue("{{ " + script + " }}"))) {
+            var values = new AuthoredElementValues();
+            values.put("field", value);
+
+            DerivedRuntimeElementData result;
+            try (var ignored = ScriptChangeGuard.readOnly()) {
+                result = service.derive(
+                        new ElementDerivationRequest(createRoot(List.of(dynamicTextField())), values, new ElementDerivationOptions(), new ProcessExecutionData()),
+                        new IdentityDataMap(),
+                        new ElementDerivationLogger(),
+                        InputModeEvaluationContext.Runtime
+                );
+            }
+
+            assertEquals(ScriptChangeRejectedException.MESSAGE, result.getElementStates().get("field").getError());
+            assertTrue(result.hasError(ScriptChangeRejectedException.MESSAGE));
+        }
+    }
+
     private static DerivedRuntimeElementData derive(
             FormLayoutElement root,
             AuthoredElementValues authoredValues,
@@ -2544,8 +2574,12 @@ class ElementDerivationServiceTest {
     }
 
     private static ElementDerivationService createService(AssetRepository assetRepository) {
+        return createService(assetRepository, List.of());
+    }
+
+    private static ElementDerivationService createService(AssetRepository assetRepository, List<JavascriptFunctionProvider> functionProviders) {
         return new ElementDerivationService(
-                new JavascriptEngineFactoryService(List.of()),
+                new JavascriptEngineFactoryService(functionProviders),
                 new NoCodeEvaluationService(List.of(new CommonOperatorsV1(
                         null,
                         null,

@@ -33,10 +33,12 @@ interface SubmittedProps {
     processVersion: number;
 }
 
-type Preparation =
+type Preparation = {copyAvailable?: boolean} & (
     | {phase: 'preparing' | 'delayed' | 'unavailable'}
-    | {phase: 'awaiting-payment' | 'completed' | 'paid'; taskAccessKey: string}
-    | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string; paymentConfirmationAvailable?: boolean};
+    | {phase: 'awaiting-payment' | 'completed'; taskAccessKey: string}
+    | {phase: 'paid'; taskAccessKey: string; paidTaskAccessKey: string}
+    | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string; paidTaskAccessKey?: string}
+);
 
 const cardTextRowMinHeight = '1.875rem';
 
@@ -97,18 +99,24 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 }
 
                 const task = response.tasks?.[0];
+                // The copy is deleted if the attempt fails before the payment is requested. After a later failure, e.g. a
+                // cancelled payment, it stays until a restart replaces it.
+                const copyAvailable = task?.submissionCopyAvailable;
+                // After a restart, an earlier attempt can hold the payment confirmation.
+                const paidTaskAccessKey = response.tasks?.find(({paymentConfirmationAvailable}) => paymentConfirmationAvailable)?.accessKey;
                 if (response.status === ProcessInstanceStatus.Locked || response.status === ProcessInstanceStatus.Aborted) {
                     clearTimeout(preparationTimer);
                     setPreparation({
                         phase: response.status === ProcessInstanceStatus.Locked ? 'locked' : 'terminated',
                         taskAccessKey: task?.accessKey,
-                        paymentConfirmationAvailable: task?.paymentConfirmationAvailable,
+                        paidTaskAccessKey,
+                        copyAvailable,
                     });
                     return;
                 }
-                if (task?.paymentConfirmationAvailable) {
+                if (task != null && paidTaskAccessKey != null) {
                     clearTimeout(preparationTimer);
-                    setPreparation({phase: 'paid', taskAccessKey: task.accessKey});
+                    setPreparation({phase: 'paid', taskAccessKey: task.accessKey, paidTaskAccessKey, copyAvailable});
                     return;
                 }
                 const failed = response.status === ProcessInstanceStatus.Failed ||
@@ -118,8 +126,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 // A completed form task means the submission was processed; later failures are internal to the process.
                 if (failed && task?.status !== ProcessTaskStatus.Completed) {
                     clearTimeout(preparationTimer);
-                    // The PDF of the submitted values can still be available after a processing failure.
-                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey});
+                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey, copyAvailable});
                     return;
                 }
                 if (task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed) {
@@ -127,6 +134,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     setPreparation({
                         phase: task.status === ProcessTaskStatus.AwaitingPayment ? 'awaiting-payment' : 'completed',
                         taskAccessKey: task.accessKey,
+                        copyAvailable,
                     });
                     return;
                 }
@@ -150,7 +158,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     }, [accessKey, preparationAttempt]);
 
     const taskAccessKey = 'taskAccessKey' in preparation ? preparation.taskAccessKey : undefined;
-    const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey);
+    const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey && preparation.copyAvailable);
     const pdfPreparing = preparation.phase === 'preparing' && accessKey.length > 0;
     const showPdfCard = Boolean(pdfFormSlug) && (pdfAvailable || pdfPreparing || preparation.phase === 'failed');
     // The cost check guides the preparation text. The backend task determines whether payment is available.
@@ -224,8 +232,8 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     <AlertComponent color="info">
                         <AlertTitle>{preparation.phase === 'locked' ? 'Der Vorgang ist vorübergehend gesperrt' : 'Der Vorgang wurde manuell beendet'}</AlertTitle>
                         Bei Fragen wenden Sie sich bitte an die zuständige Stelle.
-                        {preparation.paymentConfirmationAvailable && taskAccessKey && <Box sx={{mt: 1}}>
-                            <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={taskAccessKey}/>
+                        {preparation.paidTaskAccessKey && <Box sx={{mt: 1}}>
+                            <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.paidTaskAccessKey}/>
                         </Box>}
                         {preparation.phase === 'locked' && <Box>
                             <Button onClick={() => setPreparationAttempt(attempt => attempt + 1)}>Status erneut prüfen</Button>
@@ -276,7 +284,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     </Typography>
                 )}
                 {preparation.phase === 'paid' && <Box>
-                    <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.taskAccessKey}/>
+                    <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.paidTaskAccessKey}/>
                 </Box>}
 
                 <Box sx={{

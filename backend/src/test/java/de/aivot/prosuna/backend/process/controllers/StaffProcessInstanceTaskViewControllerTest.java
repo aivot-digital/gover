@@ -56,6 +56,7 @@ import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.workers.ProcessWorker;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import jakarta.annotation.Nonnull;
@@ -108,7 +109,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         var inputs = mock(FileUploadMultipartInputService.class);
         var data = mock(ProcessDataService.class);
         var controller = new StaffProcessInstanceTaskViewController(instanceService, taskService, definitions, nodes,
-                handler, userService, logger, derivation, inputs, data, passthrough());
+                handler, userService, logger, derivation, inputs, data, passthrough(), mock(ProcessWorker.class));
 
         var error = assertThrows(ResponseException.class, () -> {
             switch (operation) {
@@ -238,7 +239,8 @@ class StaffProcessInstanceTaskViewControllerTest {
                 elementDerivationService,
                 new PassthroughTaskViewMultipartInputService(),
                 new TestProcessDataService(),
-                passthrough()
+                passthrough(),
+                mock(ProcessWorker.class)
         );
 
         controller.derive(
@@ -677,7 +679,8 @@ class StaffProcessInstanceTaskViewControllerTest {
                 elementDerivationService,
                 fileUploadMultipartInputService,
                 new TestProcessDataService(),
-                execution
+                execution,
+                mock(ProcessWorker.class)
         );
 
         return new StaffTaskControllerFixture(jwt, instance, task, controller, fileUploadMultipartInputService);
@@ -758,7 +761,7 @@ class StaffProcessInstanceTaskViewControllerTest {
 
     private static final class ApplyingProcessNodeExecutionResultHandler extends ProcessNodeExecutionResultHandler {
         private ApplyingProcessNodeExecutionResultHandler() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

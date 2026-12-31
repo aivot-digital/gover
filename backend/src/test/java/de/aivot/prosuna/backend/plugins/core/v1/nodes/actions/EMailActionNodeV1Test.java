@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DepartmentSelectInputElement;
@@ -44,6 +45,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
@@ -60,11 +62,13 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
+import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,16 +81,27 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpStatus;
 import org.springframework.mail.MailSendException;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -445,7 +460,7 @@ class EMailActionNodeV1Test {
         assertEquals("messageDispatch", result.getNewDeadlineKey());
 
         assertEquals("staff-1", result.getAssignedUserId());
-        assertEquals(Map.of("name", "Ada"), result.getProcessData());
+        assertNull(result.getProcessData());
         assertEquals(Map.of(), result.getRuntimeData());
         verifyNoInteractions(mailService);
     }
@@ -801,6 +816,198 @@ class EMailActionNodeV1Test {
         assertSame(cause, exception.getCause());
     }
 
+    /** The content follows with the result, so an attempt that fails stores no more than the addressees and the subject. */
+    @Test
+    void recordsWhatIsSentToWhomBeforeSendingAndReportsItsSteps() throws Exception {
+        var configuration = configuration("automatic");
+        configuration.attachmentSetDataKeys = List.of("documents");
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        configuration.cc = "team@example.test";
+        configuration.bcc = "audit@example.test";
+        configuration.replyToAddress = "info@example.test";
+        when(processInstanceAttachmentSetService.findAllByProcessInstanceIdAndDataKey(PROCESS_INSTANCE_ID, "documents"))
+                .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(11)));
+        when(processInstanceAttachmentService.findAllByAttachmentSetId(11)).thenReturn(List.of(
+                new ProcessInstanceAttachmentEntity().setFileName("notice.pdf").setStorageProviderId(12).setStoragePathFromRoot("/notice.pdf")));
+        when(storageService.getDocumentContent(12, "/notice.pdf")).thenReturn(new ByteArrayInputStream(new byte[1]));
+        var events = new CopyOnWriteArrayList<String>();
+        doAnswer(call -> events.add("send")).when(mailService).sendMail(
+                any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+        var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(), task(),
+                null, new ProcessExecutionData(), configuration, new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    events.add(JsonMapperTestUtils.createMapper().writeValueAsString(new TreeMap<>(nodeData)));
+                    call.run();
+                },
+                (step, current, total) -> events.add(step.name()));
+
+        node.init(context);
+
+        assertTrue(node.runsOutsideTransaction());
+        assertEquals(List.of("PreparingAttachments", "{\"attachmentSetDataKeys\":[\"documents\"],\"bcc\":[\"audit@example.test\"],"
+                + "\"cc\":[\"team@example.test\"],\"replyTo\":\"info@example.test\",\"subject\":\"Nachricht für Ada\",\"to\":[\"customer@example.test\"]}"),
+                events.subList(0, 2));
+        // The call runs on a thread of its own, so it can start before or after the report.
+        assertEquals(Set.of("send", "SendingEmail"), Set.copyOf(events.subList(2, events.size())));
+    }
+
+    @Test
+    void sendsNothingAndPreparesNoAttachmentsIfTheTaskHasEnded() throws Exception {
+        var configuration = configuration("automatic");
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("ended", "ended");
+        var steps = new CopyOnWriteArrayList<String>();
+        var context = new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(), task(),
+                null, new ProcessExecutionData(), configuration, new EffectiveElementValues(),
+                (nodeData, call) -> { throw ended; }, (step, current, total) -> steps.add(step.name()));
+
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(context)));
+
+        assertEquals(List.of(), steps);
+        verify(mailService, never()).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void asksToCheckTheDeliveryIfTheMailServerTakesTooLong() throws Exception {
+        var configuration = configuration("automatic");
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        var context = spy(initContext(configuration, new ProcessExecutionData(), processInstance(), task()));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(Duration.ofMinutes(10)), any());
+        assertDeliveryUnknown(exception);
+    }
+
+    @Test
+    void asksToCheckTheDeliveryIfItIsInterrupted() throws Exception {
+        var configuration = configuration("automatic");
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        var caller = Thread.currentThread();
+        doAnswer(call -> {
+            caller.interrupt();
+            new CountDownLatch(1).await();
+            return null;
+        }).when(mailService).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                () -> node.init(initContext(configuration, new ProcessExecutionData(), processInstance(), task())));
+
+        assertTrue(Thread.interrupted());
+        assertDeliveryUnknown(exception);
+    }
+
+    /** The mail server can have accepted the e-mail although its reply did not arrive. */
+    @ParameterizedTest
+    @CsvSource({"automatic, true", "automatic, false", "manual, true", "manual, false"})
+    void asksToCheckTheDeliveryOnlyIfTheConnectionWasLostAfterItWasEstablished(String mode, boolean connected) throws Exception {
+        var configuration = configuration(mode);
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        var cause = new MessagingException("smtp.internal", new SocketTimeoutException("Read timed out"));
+        var failure = connected ? new MailSendException(Map.of("message", cause))
+                : new MailSendException("Mail server connection failed", cause, Map.of("message", cause));
+        doThrow(failure).when(mailService).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> {
+            if (mode.equals("automatic")) {
+                node.init(initContext(configuration, new ProcessExecutionData(), processInstance(), task()));
+            } else {
+                node.onEventFromStaffTaskView(staffContext(configuration, new ProcessExecutionData(), processInstance(), task()),
+                        authored("subject", "Betreff", "body", "Nachricht"), "send");
+            }
+        });
+
+        assertSame(failure, exception.getCause());
+        if (connected) {
+            assertDeliveryUnknown(exception);
+        } else {
+            assertEquals("Beim Versand der E-Mail ist ein Fehler aufgetreten.", exception.getMessage());
+            assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+        }
+    }
+
+    /** The exceptions differ in where they name the lost connection, so this uses the real mail client. */
+    @ParameterizedTest
+    @CsvSource({
+            // The server has all of the content, but the client does not get to know whether it accepts the e-mail.
+            "250, silent, 221, true", "250, close, 221, true", "250, half-close, 221, true", "250, reset, 221, true",
+            // The server has accepted the e-mail, and only the end of the session fails.
+            "250, 250, silent, true", "250, 250, reset, true",
+            // The server has refused the e-mail, and the end of the session does not change that. If the connection is lost
+            // at the RSET that the client sends after a refusal, it does not pass on the refusal and the notice appears.
+            "550, 250, 221, false", "550, 250, reset, false", "250, 554, 221, false", "250, 554, reset, false",
+            "unreachable, 250, 221, false"
+    })
+    void asksToCheckTheDeliveryUnlessTheMailServerHasRefusedIt(String recipientReply, String contentReply, String quitReply,
+                                                              boolean unknown) throws Exception {
+        var configuration = configuration("automatic");
+        stubAutomaticMessage(configuration, new ProcessExecutionData());
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            if (recipientReply.equals("unreachable")) server.close();
+            else Thread.ofVirtual().start(() -> answerMail(server, Map.of("RCPT", recipientReply, "DATA", "354", ".", contentReply, "QUIT", quitReply)));
+            var sender = new JavaMailSenderImpl();
+            sender.setHost("127.0.0.1");
+            sender.setPort(server.getLocalPort());
+            // Only a silent server may run into the timeout, even if the tests run slowly.
+            var silent = contentReply.equals("silent") || quitReply.equals("silent");
+            sender.getJavaMailProperties().setProperty("mail.smtp.timeout", silent ? "500" : "10000");
+            doAnswer(call -> {
+                var message = sender.createMimeMessage();
+                message.setFrom("prosuna@example.test");
+                message.setRecipients(Message.RecipientType.TO, "customer@example.test");
+                message.setText("Nachricht");
+                sender.send(message);
+                return null;
+            }).when(mailService).sendMail(any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> node.init(initContext(configuration, new ProcessExecutionData(), processInstance(), task())));
+
+            if (unknown) {
+                assertDeliveryUnknown(exception);
+            } else {
+                assertEquals("Beim Versand der E-Mail ist ein Fehler aufgetreten.", exception.getMessage());
+                assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+            }
+        }
+    }
+
+    /** Answers one connection. Instead of a status code, a reply can say how the connection is lost. */
+    private static void answerMail(ServerSocket server, Map<String, String> replies) {
+        try (var socket = server.accept();
+             var requests = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
+            var reply = "220";
+            while (true) {
+                switch (reply) {
+                    case "silent" -> { }
+                    case "half-close" -> socket.shutdownOutput();
+                    case "reset" -> {
+                        socket.setSoLinger(true, 0);
+                        return;
+                    }
+                    case "close" -> {
+                        return;
+                    }
+                    default -> socket.getOutputStream().write((reply + " Test\r\n").getBytes(StandardCharsets.US_ASCII));
+                }
+                var request = requests.readLine();
+                while (reply.equals("354") && request != null && !request.equals(".")) request = requests.readLine();
+                if (request == null) return;
+                // After half-close, nothing can be sent anymore.
+                reply = socket.isOutputShutdown() ? "silent" : replies.getOrDefault(request.split(" ")[0], "250");
+            }
+        } catch (IOException ignored) {
+            // The client has closed the connection.
+        }
+    }
+
+    private static void assertDeliveryUnknown(ProcessNodeExecutionExceptionUnknown exception) {
+        assertEquals("Der Versand der E-Mail wurde unterbrochen. Die E-Mail kann bereits versendet worden sein. Prüfen Sie dies, bevor Sie den Versand wiederholen.",
+                exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+    }
+
     @ParameterizedTest
     @MethodSource("mailPreparationFailures")
     void otherMailServiceFailuresKeepTheirCauseWithoutExposingDetails(Exception cause) throws Exception {
@@ -992,7 +1199,6 @@ class EMailActionNodeV1Test {
         return initContext(configuration, processData, processInstance, task, processNode());
     }
 
-    @SuppressWarnings("unchecked")
     private static ProcessNodeExecutionInitContext<EMailActionNodeV1.EMailActionNodeConfig> initContext(
             EMailActionNodeV1.EMailActionNodeConfig configuration,
             ProcessExecutionData processData,
@@ -1000,14 +1206,8 @@ class EMailActionNodeV1Test {
             ProcessInstanceTaskEntity task,
             ProcessNodeEntity processNode
     ) {
-        var context = (ProcessNodeExecutionInitContext<EMailActionNodeV1.EMailActionNodeConfig>)
-                mock(ProcessNodeExecutionInitContext.class);
-        when(context.getConfigurationOfExecutingNode()).thenReturn(configuration);
-        when(context.getCurrentProcessExecutionData()).thenReturn(processData);
-        when(context.getThisProcessInstance()).thenReturn(processInstance);
-        when(context.getThisTask()).thenReturn(task);
-        when(context.getThisNode()).thenReturn(processNode);
-        return context;
+        return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), processNode, processInstance, task, null,
+                processData, configuration);
     }
 
     @SuppressWarnings("unchecked")

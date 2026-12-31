@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -563,6 +564,39 @@ class ProcessInstanceAttachmentServiceTest {
 
         verify(attachmentRepository, never()).save(any());
         verifyNoInteractions(attachmentSetRepository, storageService, eventRepository, transactionManager);
+    }
+
+    @Test
+    void deleteAttachmentsOfAttempt_DeletesAllAttachmentsOfTheTaskAndItsEmptySets() throws Exception {
+        var stored = uploadedAttachment(1, 1).setFileName("Bescheid.pdf");
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNull(9L)).thenReturn(List.of(stored));
+        mockRemovedUploads(stored);
+        var filled = new ProcessInstanceAttachmentSetEntity().setId(3);
+        var empty = new ProcessInstanceAttachmentSetEntity().setId(4);
+        when(attachmentSetRepository.findAllByProcessInstanceIdAndProcessInstanceTaskId(42L, 9L)).thenReturn(List.of(filled, empty));
+        when(attachmentRepository.existsByAttachmentSetId(3)).thenReturn(true);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteAttachmentsOfAttempt(new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L));
+
+            assertNotNull(stored.getRemovedAt());
+            assertNotNull(stored.getDeletionDueAt());
+            verify(attachmentSetRepository).delete(empty);
+            verify(attachmentSetRepository, never()).delete(filled);
+            verifyNoInteractions(storageService);
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(storageService).deleteDocument(5, "/proc-7/42/attachments/uploaded-1.pdf");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        var eventCaptor = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(eventRepository).save(eventCaptor.capture());
+        assertEquals("Anlage zur Löschung vorgemerkt", eventCaptor.getValue().getTitle());
+        assertEquals("Die Anlage „Bescheid.pdf“ wurde zur Löschung vorgemerkt, weil das Ergebnis der Aufgabe nicht übernommen wurde.",
+                eventCaptor.getValue().getMessage());
     }
 
     private void mockRemovedUploads(ProcessInstanceAttachmentEntity removed) {

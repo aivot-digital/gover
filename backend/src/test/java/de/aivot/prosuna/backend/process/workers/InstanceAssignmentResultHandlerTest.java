@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -18,6 +19,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionBrokenImplementation;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceAssigned;
 import de.aivot.prosuna.backend.process.repositories.ProcessEdgeRepository;
@@ -62,7 +64,7 @@ class InstanceAssignmentResultHandlerTest {
             mock(ProcessNodeDefinitionService.class), mock(ProcessService.class),
             mock(DepartmentService.class), instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class),
             mock(UserDeputyService.class),
-            new ProsunaConfig(), null);
+            new ProsunaConfig(), null, mock(PaymentTransactionRepository.class));
 
     @BeforeEach
     void setUp() throws Exception {
@@ -209,7 +211,7 @@ class InstanceAssignmentResultHandlerTest {
         var node = node();
         node.setOutputMappings(Map.of("assignedUserId", "case..owner"));
 
-        assertThrows(IllegalStateException.class,
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> handler.handleResult(logger, null, provider, new InstanceAssignmentActionNodeV1.Config(), node, instance, task(), null, result("recipient")));
 
         assertEquals("previous", instance.getAssignedUserId());

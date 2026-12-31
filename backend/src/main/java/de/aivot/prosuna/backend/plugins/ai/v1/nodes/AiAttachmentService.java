@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.ai.v1.nodes;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -29,6 +30,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BiConsumer;
 
 import static de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiRequestConfig.*;
 
@@ -53,12 +55,16 @@ public class AiAttachmentService {
         this.limits = limits;
     }
 
+    /** Reports the number of the file it is about to prepare and the number of all files. */
     @Nonnull
-    Prepared prepare(@Nonnull Long instanceId, @Nonnull List<String> keys, @Nonnull String mode) throws ProcessNodeExecutionException {
+    Prepared prepare(@Nonnull Long instanceId, @Nonnull List<String> keys, @Nonnull String mode,
+                     @Nonnull BiConsumer<Integer, Integer> progress) throws ProcessNodeExecutionException {
         var prepared = new Prepared(limits.getMaxRequestBytes(), mode);
         int remainingBytes = limits.getMaxRequestBytes();
         int remainingPages = limits.getMaxPdfPages();
-        for (var selected : selectedFiles(instanceId, keys, mode)) {
+        var files = selectedFiles(instanceId, keys, mode);
+        for (var selected : files) {
+            progress.accept(prepared.documents.size() + 1, files.size());
             var file = selected.file();
             var name = file.getFileName();
             var label = "Anlage " + (prepared.documents.size() + 1);
@@ -252,7 +258,7 @@ public class AiAttachmentService {
     private byte[] post(@Nonnull String path, @Nonnull MultipartUtils.MultipartBodyPublisher body) throws ProcessNodeExecutionException {
         var uri = URI.create("http://" + gotenberg.getHost() + ":" + gotenberg.getPort() + "/forms/" + path);
         try {
-            var response = http.postMultipart(uri, body);
+            var response = ExternalRequestGuard.send(() -> http.postMultipart(uri, body));
             if (response.statusCode() != 200 && "libreoffice/convert".equals(path)) {
                 throw new ProcessNodeExecutionExceptionIO(
                         "Der PDF-Dienst konnte das Office-Dokument nicht umwandeln (HTTP %d). Prüfen Sie, ob die Datei ohne Passwort lesbar ist und Gotenberg die LibreOffice-Konvertierung anbietet.",

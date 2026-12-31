@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiProcessDataTransformationActionNodeV1Config.ResultField;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
@@ -60,6 +61,16 @@ class AiProcessDataTransformationActionNodeV1Test {
     }
 
     @Test
+    void sendsNothingIfTheTaskHasEnded() throws Exception {
+        f.reply("{\"betrag\":15}");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, (nodeData, call) -> {
+            throw ended;
+        }))));
+        verify(f.http, never()).sendAsync(any(), any());
+    }
+
+    @Test
     void explainsMissingStructuredContentBeforeParsingTheSchema() throws Exception {
         config.request.model = "Qwen/Qwen3.5-9B";
         config.request.reasoningEffort = "default";
@@ -101,7 +112,7 @@ class AiProcessDataTransformationActionNodeV1Test {
                 """);
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(f.context(config)));
         assertEquals("success", result.getViaPort());
-        assertEquals(Map.of("person", Map.of("name", "Ada")), result.getProcessData());
+        assertNull(result.getProcessData());
         var values = assertInstanceOf(Map.class, result.getNodeData().get("result"));
         assertTrue(values.containsKey("name"));
         assertNull(values.get("name"));

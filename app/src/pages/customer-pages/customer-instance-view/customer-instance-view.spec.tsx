@@ -173,6 +173,18 @@ describe('CustomerInstanceView', () => {
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
+    it('offers the receipt of an earlier attempt on the page of the instance', async () => {
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(createStatus([
+            createTask('latest-attempt', ProcessTaskStatus.Completed),
+            {...createTask('paid-attempt', ProcessTaskStatus.Restarted), paymentConfirmationAvailable: true},
+        ]));
+        const getPdf = vi.spyOn(CustomerTaskViewApiService.prototype, 'downloadPaymentConfirmation').mockResolvedValue(new Blob());
+        render(<CustomerInstanceView/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Zahlungsbestätigung als PDF herunterladen'}));
+        await waitFor(() => expect(getPdf).toHaveBeenCalledWith('instance-key', 'paid-attempt'));
+        expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
     it('retains the payment confirmation after unlocking with an expired payment deadline', async () => {
         mocks.params.taskAccessKey = 'payment-task';
         const paid = {...createTask('payment-task', ProcessTaskStatus.AwaitingPayment), paymentConfirmationAvailable: true};

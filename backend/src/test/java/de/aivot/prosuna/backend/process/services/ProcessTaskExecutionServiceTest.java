@@ -174,12 +174,12 @@ class ProcessTaskExecutionServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"Completed", "Aborted", "Failed", "Restarted", "DeadlineExceeded"})
-    void finishedTasksCannotBeReassigned(ProcessTaskStatus status) {
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Completed", "Aborted", "Failed", "Restarted", "DeadlineExceeded", "Executing"})
+    void finishedAndAutomaticallyExecutingTasksCannotBeReassigned(ProcessTaskStatus status) {
         jdbc.update("update tasks set status = ? where id = 2", status.name());
 
         var exception = assertThrows(ResponseException.class,
-                () -> execution.executeOnOpenTask(1L, 2L, () -> {}, () -> fail("finished")));
+                () -> execution.executeOnOpenTask(1L, 2L, () -> {}, () -> fail("finished or executing")));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatus());
     }

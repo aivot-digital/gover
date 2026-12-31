@@ -220,6 +220,8 @@ export function CustomerInstanceView() {
 
         const customerTasks = getCustomerTasks(instanceStatus.tasks);
         if (isProcessInstanceBlocked(instanceStatus.status)) return;
+        // This includes a replaced attempt: someone who has just paid it returns here before the payment is confirmed, and
+        // the new attempt would ask them to pay again.
         if (taskAccessKey != null && customerTasks.some((task) => task.accessKey === taskAccessKey)) {
             return;
         }
@@ -243,7 +245,9 @@ export function CustomerInstanceView() {
         return null;
     }
 
-    const receiptTask = taskAccessKey == null ? customerTasks[0] : selectedTask;
+    const receiptTask = taskAccessKey == null
+        ? customerTasks.find(task => task.paymentConfirmationAvailable)
+        : selectedTask;
     const blocked = isProcessInstanceBlocked(instanceStatus.status);
     const locked = instanceStatus.status === ProcessInstanceStatus.Locked;
     const showTaskView = showingHandoffReceipt || selectedTask?.status === ProcessTaskStatus.Completed

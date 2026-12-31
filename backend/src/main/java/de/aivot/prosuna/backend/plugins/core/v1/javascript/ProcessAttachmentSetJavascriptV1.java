@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
@@ -82,6 +83,8 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
                 Ermöglicht das Erstellen von Anlagensätzen und das Hinzufügen neuer Dateien aus JavaScript-Ausdrücken.
 
                 Dateiinhalte können als Base64-Daten oder als Zeichenkette übergeben werden. Für jede Anlage wird ein Dateiname angegeben; die Funktion liefert anschließend Informationen zur gespeicherten Anlage zurück.
+
+                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-Elementen, „HTTP-Schnittstelle aufrufen“, „Dokument erstellen (PDF)“ und „E-Mail versenden“, können Anlagensätze nicht geändert werden. Legen Sie die Dateien dafür in einem vorherigen Prozesselement an.
                 """;
     }
 
@@ -172,6 +175,8 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
 
     private void ensureAttachmentSetCanBeChanged(@Nonnull Long processInstanceId,
                                                  @Nullable Long processInstanceTaskId) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         var processInstance = processInstanceRepository
                 .findById(processInstanceId)
                 .orElseThrow(() -> new IllegalArgumentException("Der Vorgang wurde nicht gefunden. Vorgangs-ID: " + processInstanceId));

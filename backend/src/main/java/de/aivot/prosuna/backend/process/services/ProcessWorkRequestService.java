@@ -26,6 +26,7 @@ import java.util.List;
 @Service
 public class ProcessWorkRequestService {
     public static final String QUEUE = "process-work-request-queue";
+    public static final String EXECUTION_QUEUE = "process-execution-queue";
 
     private final ProcessWorkRequestRepository requests;
     private final StoredWorkSignals signals;
@@ -91,6 +92,11 @@ public class ProcessWorkRequestService {
     /** Publishes a request ID now. Returns whether the broker accepted the message. */
     public boolean publish(@Nonnull Long requestId) {
         return signals.publish(QUEUE, requestId);
+    }
+
+    /** Hands a request over to the consumers for elements that run outside a transaction. */
+    public boolean publishExecution(@Nonnull Long requestId) {
+        return signals.publish(EXECUTION_QUEUE, requestId);
     }
 
     private void enqueue(@Nonnull ProcessWorkRequestEntity request) {

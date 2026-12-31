@@ -4,6 +4,7 @@ import com.beust.jcommander.Strings;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
@@ -30,7 +31,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -58,6 +61,7 @@ public class StorageService {
     private final AssetRepository assetRepository;
     private final KnownExtensionsService knownExtensionsService;
     private final AVService avService;
+    private final TransactionTemplate transaction;
     private final DataSize maxUploadTotalSize;
 
     @Autowired
@@ -68,6 +72,7 @@ public class StorageService {
                           AssetRepository assetRepository,
                           KnownExtensionsService knownExtensionsService,
                           AVService avService,
+                          PlatformTransactionManager transactionManager,
                           @Value("${spring.servlet.multipart.max-request-size}") DataSize maxUploadTotalSize) {
         this.storageProviderRepository = storageProviderRepository;
         this.storageProviderDefinitionService = storageProviderDefinitionService;
@@ -76,6 +81,9 @@ public class StorageService {
         this.assetRepository = assetRepository;
         this.knownExtensionsService = knownExtensionsService;
         this.avService = avService;
+        this.transaction = new TransactionTemplate(transactionManager);
+        // Uploads to an existing path replace each other. At REPEATABLE READ, all but one would fail after storing the file.
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.maxUploadTotalSize = maxUploadTotalSize;
     }
 
@@ -129,8 +137,8 @@ public class StorageService {
 
         StorageFolder createdFolder;
         try {
-            createdFolder = definition
-                    .createFolder(config, normalizedPath);
+            createdFolder = ExternalRequestGuard.send(() -> definition
+                    .createFolder(config, normalizedPath));
         } catch (StorageException e) {
             throw wrapStorageException(e);
         }
@@ -410,7 +418,7 @@ public class StorageService {
         var config = createConfig(provider, definition);
 
         try {
-            return definition.retrieveDocumentContent(config, normalizedPath);
+            return ExternalRequestGuard.send(() -> definition.retrieveDocumentContent(config, normalizedPath));
         } catch (StorageException e) {
             throw wrapStorageException(e);
         }
@@ -444,7 +452,10 @@ public class StorageService {
         }
     }
 
-    @Transactional
+    /**
+     * Checks a file for viruses and uploads it. Both can take minutes, so this method opens no transaction for them. The
+     * index entry and the asset are saved together afterwards, in the transaction of the caller if there is one.
+     */
     public StorageDocument storeDocument(@Nonnull Integer providerId,
                                          @Nonnull String path,
                                          @Nonnull InputStream content,
@@ -476,20 +487,22 @@ public class StorageService {
             throw ResponseException.internalServerError(e, "Der Inhalt der Datei %s konnte nicht gelesen werden.", StringUtils.quote(normalizedPath));
         }
 
-        avService.testFile(new ByteArrayInputStream(contentBytes), normalizedPath);
+        ExternalRequestGuard.send(() -> {
+            avService.testFile(new ByteArrayInputStream(contentBytes), normalizedPath);
+            return null;
+        });
 
         // Only respect metadata attributes if the provider definition supports them.
         // Additionally, filter out any metadata attributes that are not supported by the provider definition.
-        var filteredMetadata = filterMetadataByRegisteredAttributes(provider, metadata);
-        if (!definition.getSupportsMetadataAttributes()) {
-            filteredMetadata = StorageItemMetadata.empty();
-        }
+        var filteredMetadata = definition.getSupportsMetadataAttributes()
+                ? filterMetadataByRegisteredAttributes(provider, metadata)
+                : StorageItemMetadata.empty();
 
         // Store the document in the storage provider.
         StorageDocument createdDocument;
         try {
-            createdDocument = definition
-                    .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata);
+            createdDocument = ExternalRequestGuard.send(() -> definition
+                    .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata));
         } catch (StorageException e) {
             if (isCausedByMaxFileSizeExceeded(e)) {
                 throw createFileTooLargeException(provider);
@@ -501,13 +514,15 @@ public class StorageService {
         createdDocument.setMetadata(createdDocumentFilteredMetadata);
 
         // Index the effective persisted path returned by the provider.
-        upsertDocumentIndexItem(provider, createdDocument);
-        ensureAssetForDocument(provider, createdDocument);
+        var createdPath = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
+        transaction.executeWithoutResult(status -> {
+            upsertDocumentIndexItem(provider, createdDocument, createdPath);
+            ensureAssetForDocument(provider, createdPath);
+        });
 
         return createdDocument;
     }
 
-    @Transactional
     public StorageDocument storeDocument(@Nonnull Integer providerId,
                                          @Nonnull String path,
                                          @Nonnull byte[] content,
@@ -664,8 +679,12 @@ public class StorageService {
 
     private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,
                                          @Nonnull StorageDocument document) throws ResponseException {
-        var normalizedPath = normalizeInputDocumentPath(document.getPathFromRoot());
+        upsertDocumentIndexItem(provider, document, normalizeInputDocumentPath(document.getPathFromRoot()));
+    }
 
+    private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,
+                                         @Nonnull StorageDocument document,
+                                         @Nonnull String normalizedPath) {
         var indexItem = new StorageIndexItemEntity(
                 provider.getId(),
                 provider.getType(),
@@ -685,12 +704,11 @@ public class StorageService {
     }
 
     private void ensureAssetForDocument(@Nonnull StorageProviderEntity provider,
-                                        @Nonnull StorageDocument document) throws ResponseException {
+                                        @Nonnull String normalizedPath) {
         if (provider.getType() != StorageProviderType.Assets) {
             return;
         }
 
-        var normalizedPath = normalizeInputDocumentPath(document.getPathFromRoot());
         var asset = assetRepository
                 .findByStorageProviderIdAndStoragePathFromRoot(provider.getId(), normalizedPath)
                 .orElseGet(() -> new AssetEntity()
