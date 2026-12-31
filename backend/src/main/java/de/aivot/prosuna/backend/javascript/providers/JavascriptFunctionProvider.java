@@ -18,9 +18,10 @@ import java.util.Map;
  * public.
  *
  * <p>Every function that changes data in Prosuna or in another system must first call
- * {@link ScriptChangeGuard#requireChangesAllowed} and save a change in Prosuna with {@link ScriptChangeGuard#change}.
- * Elements that run outside a transaction evaluate their configuration again in every attempt, so such a change would
- * remain after a failure and be repeated. Functions that only read data stay available and need no check.
+ * {@link ScriptChangeGuard#requireChangesAllowed}. The service that it uses for a change in Prosuna saves the change with
+ * {@link ScriptChangeGuard#save}. Elements that run outside a transaction evaluate their configuration again in every
+ * attempt, so such a change would remain after a failure and be repeated. Functions that only read data stay available
+ * and need no check.
  *
  * <p>Every function that sends a request to another system, even if it only reads data there, must send it through
  * {@link ExternalRequestGuard#send}, so scripts of these elements send nothing once staff have ended the task.

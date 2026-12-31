@@ -2,10 +2,9 @@ package de.aivot.prosuna.backend.javascript.services;
 
 import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import jakarta.annotation.Nonnull;
-import jakarta.annotation.Nullable;
 
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Lets scripts only read data while the current thread evaluates an element without a transaction. Their changes would
@@ -62,34 +61,22 @@ public final class ScriptChangeGuard {
     }
 
     /**
-     * Changes data in Prosuna for a script. Every function for scripts must save its changes this way: without a
-     * transaction, the task can end between the start of the script and the change.
+     * Saves a change in Prosuna. Every service that functions for scripts use to change data must save it this way:
+     * without a transaction, the task can end between the start of the script and this moment. The write runs under the
+     * lock of the attempt, so it must not contain anything that takes time or sends a request. A request would wait for
+     * the same lock forever.
+     *
+     * <p>Changes that do not belong to a script of {@link #allowChanges} are saved directly.
      */
-    @Nullable
-    public static <T, E extends Exception> T change(@Nonnull Change<T, E> change) throws E {
-        requireChangesAllowed();
+    public static <T> T save(@Nonnull Supplier<T> write) {
         var restriction = RESTRICTION.get();
-        if (restriction == null) return change.run();
+        if (restriction == null || !restriction.changesAllowed()) return write.get();
 
-        var result = new AtomicReference<T>();
-        try {
-            // Leaves the attempt with an exception, so it rolls back a change that failed.
-            var saved = restriction.attempt().runUnlessEnded(() -> {
-                try {
-                    result.set(change.run());
-                } catch (RuntimeException exception) {
-                    throw exception;
-                } catch (Exception exception) {
-                    throw new CheckedFailure(exception);
-                }
-            });
-            if (!saved) throw new IllegalStateException("Die Aufgabe wurde beendet, bevor das Skript die Änderung gespeichert hat.");
-        } catch (CheckedFailure failure) {
-            @SuppressWarnings("unchecked") // The change throws no other checked exception.
-            var cause = (E) failure.getCause();
-            throw cause;
+        var saved = new AtomicReference<T>();
+        if (!restriction.attempt().runUnlessEnded(() -> saved.set(write.get()))) {
+            throw new IllegalStateException("Die Aufgabe wurde beendet, bevor das Skript die Änderung gespeichert hat.");
         }
-        return result.get();
+        return saved.get();
     }
 
     @FunctionalInterface
@@ -99,22 +86,11 @@ public final class ScriptChangeGuard {
     }
 
     @FunctionalInterface
-    public interface Change<T, E extends Exception> {
-        T run() throws E;
-    }
-
-    @FunctionalInterface
     public interface Scope extends AutoCloseable {
         @Override
         void close();
     }
 
     private record Restriction(@Nonnull Attempt attempt, boolean changesAllowed) {
-    }
-
-    private static final class CheckedFailure extends CompletionException {
-        private CheckedFailure(@Nonnull Exception cause) {
-            super(cause);
-        }
     }
 }

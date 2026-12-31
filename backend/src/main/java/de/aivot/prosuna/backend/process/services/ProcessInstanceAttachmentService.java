@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.CreateEntityService;
@@ -269,7 +270,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         if (insertTransaction == null || TransactionSynchronizationManager.isActualTransactionActive()) {
             return insertRows(newSet, entity);
         }
-        var saved = insertTransaction.execute(status -> {
+        var saved = ScriptChangeGuard.save(() -> insertTransaction.execute(status -> {
             if (entity.getProcessInstanceTaskId() != null) {
                 // The lock keeps staff from ending the task between this check and the commit.
                 var taskStatus = processInstanceRepository.lockAccessById(entity.getProcessInstanceId())
@@ -284,7 +285,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 }
             }
             return insertRows(newSet, entity);
-        });
+        }));
         if (saved == null) {
             throw ResponseException.conflict("Die Aufgabe wurde beendet, bevor die Datei als Anlage gespeichert war.");
         }

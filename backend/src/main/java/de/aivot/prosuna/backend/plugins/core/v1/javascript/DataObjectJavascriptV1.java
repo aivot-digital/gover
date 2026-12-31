@@ -192,8 +192,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
         DataObjectItemEntity createdEntity;
         try {
-            createdEntity = ScriptChangeGuard.change(() -> dataObjectItemService
-                    .create(newEntity));
+            createdEntity = dataObjectItemService
+                    .create(newEntity);
         } catch (ResponseException e) {
             return null;
         }
@@ -270,8 +270,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
         DataObjectItemEntity updatedItemEntity;
         try {
-            updatedItemEntity = ScriptChangeGuard.change(() -> dataObjectItemService
-                    .update(dataObjectItemId, updatedEntity));
+            updatedItemEntity = dataObjectItemService
+                    .update(dataObjectItemId, updatedEntity);
         } catch (ResponseException e) {
             if (e.getStatus() == HttpStatus.CONFLICT) {
                 // A conflict must not look like a missing item: the script can catch it, otherwise the step fails.

@@ -2206,28 +2206,53 @@ class ProcessExecutionPostgresTest {
         finishCalls();
     }
 
-    /** Scripts of a submitted form may change data, but the task can end while such a script waits for a response. */
+    /**
+     * Scripts of a submitted form may change data, but the task can end while such a script waits for a response. The
+     * change can also wait itself: for a value of the data object from another system or for the upload of the file. That
+     * request passes the gate as well, so the change must not hold the lock of the instance yet.
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void permittedScriptChangesAreNotStoredOnceTheTaskHasEnded(boolean terminated) throws Exception {
-        sql.update("insert into data_object_schemas (key, name, description, id_gen, schema) values (?, 'Anträge', '', '__UUID__', '{\"type\": 3, \"id\": \"root\", \"children\": []}')", "antraege-" + terminated);
-        var derivation = mock(ElementDerivationService.class);
-        when(derivation.derive(any(ElementDerivationRequest.class))).thenAnswer(call -> DerivedRuntimeElementData.empty());
-        var script = new DataObjectJavascriptV1(new DataObjectSchemaService(schemas),
-                new DataObjectItemService(items, schemas, derivation, new AuthoredInputValueService(JsonMapperTestUtils.createMapper())));
+    @CsvSource(delimiter = '|', value = {
+            "_data_objects_v1.create('antraege', {}) | never",
+            "_data_objects_v1.create('antraege', {}) | before",
+            "_data_objects_v1.create('antraege', {}) | during",
+            "_data_objects_v1.update('antraege', '1', {}) | never",
+            "_data_objects_v1.update('antraege', '1', {}) | before",
+            "_data_objects_v1.update('antraege', '1', {}) | during",
+            "_attachments_v1.addAttachmentString(SET, 'notiz.txt', 'Notiz') | never",
+            "_attachments_v1.addAttachmentString(SET, 'notiz.txt', 'Notiz') | before",
+            "_attachments_v1.addAttachmentString(SET, 'notiz.txt', 'Notiz') | during"})
+    void permittedScriptChangesAreNotStoredOnceTheTaskHasEnded(String change, String terminated) throws Exception {
+        sql.update("insert into data_object_schemas (key, name, description, id_gen, schema) values ('antraege', 'Anträge', '', '__UUID__', '{\"type\": 3, \"id\": \"root\", \"children\": []}') on conflict do nothing");
+        sql.update("insert into data_object_items (schema_key, id, data) values ('antraege', '1', '{\"name\": \"alt\"}') on conflict do nothing");
+        Consumer<String> request = moment -> {
+            if (moment.equals(terminated)) intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+        };
         when(templateHttp.get(any(), any())).thenAnswer(call -> {
-            if (terminated) intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            request.accept(call.<URI>getArgument(0).getPath().substring(1));
             return new HttpResponseImpl<>(200, "ok");
         });
-        var created = new CopyOnWriteArrayList<Boolean>();
+        onUpload = () -> request.accept("during");
+        var http = new HttpJavascriptV1(templateHttp);
+        var derivation = mock(ElementDerivationService.class);
+        when(derivation.derive(any(ElementDerivationRequest.class))).thenAnswer(call -> {
+            try (var engine = new JavascriptEngine(http)) {
+                engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org/during', {})"));
+            }
+            return DerivedRuntimeElementData.empty();
+        });
+        var dataObjects = new DataObjectJavascriptV1(new DataObjectSchemaService(schemas),
+                new DataObjectItemService(items, schemas, derivation, new AuthoredInputValueService(JsonMapperTestUtils.createMapper())));
+        var files = new ProcessAttachmentSetJavascriptV1(new ProcessInstanceAttachmentSetService(attachmentSets), storedAttachments, instances, tasks);
+        var changed = new CopyOnWriteArrayList<Boolean>();
         slow.storing = context -> {
-            try (var ignored = ScriptChangeGuard.allowChanges(); var engine = new JavascriptEngine(script, new HttpJavascriptV1(templateHttp))) {
-                engine.evaluateCode(new JavascriptCode().setCode(
-                        "_http_v1.get('https://example.org/1', {}); _data_objects_v1.create('antraege-" + terminated + "', {})"));
-                created.add(true);
+            var set = attachmentSets.save(new ProcessInstanceAttachmentSetEntity().setDataKey("notizen").setName("Notizen").setProcessInstanceId(slow.lastInstanceId));
+            try (var ignored = ScriptChangeGuard.allowChanges(); var engine = new JavascriptEngine(dataObjects, files, http)) {
+                engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org/before', {}); " + change.replace("SET", set.getId().toString())));
+                changed.add(true);
             } catch (JavascriptException exception) {
                 // The derivation of a form only records the error of a script.
-                created.add(false);
+                changed.add(false);
             } catch (Exception exception) {
                 throw new AssertionError(exception);
             }
@@ -2237,10 +2262,14 @@ class ProcessExecutionPostgresTest {
 
         finishCalls();
 
-        assertEquals(List.of(!terminated), created);
-        assertEquals(List.of(terminated ? ProcessTaskStatus.Aborted : ProcessTaskStatus.Completed), taskStatuses(id));
+        var stored = terminated.equals("never");
+        assertEquals(List.of(stored), changed);
+        assertEquals(List.of(stored ? ProcessTaskStatus.Completed : ProcessTaskStatus.Aborted), taskStatuses(id));
         // The other tests share the database and count all rows.
-        assertEquals(terminated ? 0 : 1, sql.update("delete from data_object_items where schema_key = ?", "antraege-" + terminated));
+        var changedItems = sql.update("delete from data_object_items where schema_key = 'antraege' and data::text not like '%alt%'");
+        sql.update("delete from data_object_items where schema_key = 'antraege'");
+        assertEquals(stored ? 1 : 0, changedItems + attachmentRows.count());
+        assertEquals(attachmentRows.count(), storedFiles.size());
     }
 
     /** There are three attempts, so after three lost acknowledgements only the fallback is left. */

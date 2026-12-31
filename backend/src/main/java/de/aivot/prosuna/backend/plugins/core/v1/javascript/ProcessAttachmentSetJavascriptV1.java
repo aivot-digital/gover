@@ -109,13 +109,13 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
 
         ensureAttachmentSetCanBeChanged(normalizedProcessInstanceId, normalizedProcessInstanceTaskId);
 
-        var created = ScriptChangeGuard.change(() -> processInstanceAttachmentSetService.create(
+        var created = processInstanceAttachmentSetService.create(
                 new ProcessInstanceAttachmentSetEntity()
                         .setDataKey(normalizedDataKey)
                         .setName(normalizedName)
                         .setProcessInstanceId(normalizedProcessInstanceId)
                         .setProcessInstanceTaskId(normalizedProcessInstanceTaskId)
-        ));
+        );
 
         return created.getId();
     }
@@ -170,7 +170,7 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
                 )
                 .setAttachmentSetId(normalizedAttachmentSetId);
 
-        return attachmentToProxyObject(ScriptChangeGuard.change(() -> processInstanceAttachmentService.create(attachment)));
+        return attachmentToProxyObject(processInstanceAttachmentService.create(attachment));
     }
 
     private void ensureAttachmentSetCanBeChanged(@Nonnull Long processInstanceId,
