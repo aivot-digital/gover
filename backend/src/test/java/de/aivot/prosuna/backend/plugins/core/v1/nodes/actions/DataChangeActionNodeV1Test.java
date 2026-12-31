@@ -1674,6 +1674,45 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void aListForTwoArraysIsRejectedIfOtherListsGiveThemDifferentOrders() throws Exception {
+        for (var kind : List.of("editable", "disabled", "computed")) {
+            var labels = listOf("labelsList", "members[*].label", "profiles[*].role");
+            labels.getChildren().getFirst().setId("memberLabel");
+            labels.getChildren().getLast().setId("memberRole");
+            labels.setDisabled(!"editable".equals(kind));
+            if ("computed".equals(kind)) {
+                labels.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                        "$.members.map(member => ({memberRole: $.staging.find(entry => entry.id === member.id).role}))")));
+            }
+            var levels = listOf("levelsList", "profiles[*].level", "profiles[*].note");
+            levels.getChildren().getFirst().setId("memberLevel");
+            levels.getChildren().getLast().setId("memberNote");
+            var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), levels, labels), null),
+                    Map.of("members", List.of(ADA, BOB), "staging", STAGING, "profiles", List.of(with(ADA_PROFILE, "level", "1"), with(BOB_PROFILE, "level", "2"))));
+            for (var order : List.of(List.of(0, 1), List.of(1, 0), List.of(1))) {
+                // Someone moves or removes the rows of the first list only.
+                var inputs = node.getStaffTaskView(context).data();
+                inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", order, "memberName", ""));
+                if (!order.equals(List.of(0, 1))) {
+                    assertNotNull(rejectedStates(context, inputs).get("labelsList").getError(), kind + order);
+                    // Then the second one is changed in the same way, and an editable third one as well.
+                    inputs.putLiteral("levelsList", ListRowTestSupport.arrange(inputs, "levelsList", order, "memberLevel", ""));
+                    if ("editable".equals(kind)) {
+                        inputs.putLiteral("labelsList", ListRowTestSupport.arrange(inputs, "labelsList", order, "memberLabel", ""));
+                    }
+                }
+                var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+                assertEquals(order.stream().map(List.of("a Ada", "b Bob")::get).toList(), describe(processData.get("members"), "id", "name"), kind + order);
+                assertEquals(order.stream().map(List.of("a Vorsitz 1", "b Kasse 2")::get).toList(), describe(processData.get("profiles"), "id", "role", "level"), kind + order);
+            }
+        }
+    }
+
+    private static List<String> describe(Object items, String... keys) {
+        return ((List<?>) items).stream().map(item -> String.join(" ", Arrays.stream(keys).map(key -> String.valueOf(((Map<?, ?>) item).get(key))).toList())).toList();
+    }
+
+    @Test
     void computedRowsThatFollowAnotherListDoNotRemoveOrMixItemsOfAFurtherArray() throws Exception {
         var allMembers = List.of(ADA, BOB, CEM);
         var profiles = List.of(ADA_PROFILE, BOB_PROFILE, Map.<String, Object>of("id", "c", "role", "Archiv", "level", 3));

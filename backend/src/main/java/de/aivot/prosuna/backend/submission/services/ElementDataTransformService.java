@@ -285,6 +285,11 @@ public class ElementDataTransformService {
             allIndices.addAll(furtherIndices);
             return new RowOrder(allIndices, originalSize, list);
         }
+
+        /** Whether other lists have given another array a different order, so that the rows of a list cannot follow both. */
+        private boolean contradicts(@Nonnull RowOrder other) {
+            return IntStream.range(0, Math.min(indices.size(), other.indices().size())).anyMatch(row -> !indices.get(row).equals(other.indices().get(row)));
+        }
     }
 
     /**
@@ -436,6 +441,10 @@ public class ElementDataTransformService {
             var sharedArrays = rowListSegments.stream()
                     .filter(segments -> alignment.rowOrders().containsKey(append(scope.payloadPath(), segments)))
                     .collect(Collectors.toSet());
+            if (alignment.conflicts() != null && list.state() != null && sharedArrays.stream()
+                    .anyMatch(segments -> sharedOrder.contradicts(alignment.rowOrders().get(append(scope.payloadPath(), segments))))) {
+                alignment.conflicts().add(new RowConflict(element, list.state(), list.editable() && list.computedBy() == null ? sharedOrder.list().element() : null));
+            }
             var rowIndices = list.computedBy() == null ? findRowIndices(rows, currentRows) : IntStream.range(0, originals.ids().size()).boxed().toList();
             var order = sharedOrder.withFurtherRows(rowIndices, list.computedBy() == null
                     ? findSeparateRows(list, rows, rowIndices, sharedOrder, sharedArrays) : Set.of());
