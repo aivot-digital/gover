@@ -47,6 +47,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHisto
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
 import de.aivot.prosuna.backend.elements.models.input.InputVariableReference;
 import de.aivot.prosuna.backend.elements.models.input.VariableAuthoredInputValue;
@@ -56,6 +57,7 @@ import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
@@ -104,6 +106,7 @@ import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
@@ -264,8 +267,9 @@ class DataReviewActionNodeV1Test {
 
         assertEquals(ElementDisplayContext.CustomerFacing, layout.findChild("dataDefinition", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
         assertEquals(ElementDisplayContext.StaffFacing, layout.findChild("internalInformation", UiDefinitionInputElement.class).orElseThrow().getDisplayContext());
-        assertEquals(List.of("reviewGoal", "dataDefinition", "internalInformation", "participantIdentityId", "staffCorrections", "editableFields"),
-                layout.getChildren().stream().map(BaseElement::getId).limit(6).toList());
+        assertEquals(List.of("reviewGoal", "dataDefinition", "internalInformation", "recipientMode", "participantIdentityId", "newRecipient", "staffCorrections", "editableFields"),
+                layout.getChildren().stream().map(BaseElement::getId).limit(8).toList());
+        assertEquals("existing", node.getInitialConfiguration().getLiteral("recipientMode"));
         var assignment = assertInstanceOf(AssignmentContextPreset.class, layout.getChildren().getLast());
         assertEquals("assignmentContext", assignment.getId());
         var selection = assignment.findChild("assignmentContext_selection", DomainAndUserSelectInputElement.class).orElseThrow();
@@ -288,6 +292,8 @@ class DataReviewActionNodeV1Test {
                 .putLiteral("assignmentContext_general_preference", "uninvolvedUser")
                 .putLiteral("assignmentContext_repeat_preference", "previousIterationAssignee")
                 .putLiteral("participantIdentityId", IDENTITY_ID)
+                .putLiteral("recipientEmailAddress", "invitee@example.test")
+                .putLiteral("newIdentities", List.of(Map.of("id", "representative")))
                 .putLiteral("signature_department_id_1", 7));
 
         assertEquals(List.of("reviewGoal"), List.copyOf(exported.keySet()));
@@ -775,6 +781,59 @@ class DataReviewActionNodeV1Test {
         var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
                 .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")));
         assertTrue(error.getMessage().contains("Identität"), error.getMessage());
+    }
+
+    @Test
+    void aNewParticipantIsInvitedByEmailUntilTheirFirstCorrectionStoresTheirIdentity() throws Exception {
+        useNewParticipant("invitee@example.test");
+        assertNull(validateConfiguration());
+        assertEquals("Korrektur durch Vertretung", frame(staffView().layout(), "name").getOptions().getLast().label());
+
+        var invitation = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen"))));
+        assertNull(invitation.getIdentityId());
+        assertNull(invitation.getCommunicationRequest().recipientIdentityId());
+        assertEquals("invitee@example.test", invitation.getCommunicationRequest().recipientEmailAddress());
+
+        var view = participantView();
+        assertNull(view.requiredExistingIdentityId());
+        assertEquals("representative", view.requiredNewIdentitySlot().getId());
+        participantEvent(view, changeCity(view));
+        // The platform stores the identity with the first submitted correction.
+        instance.getIdentities().put("representative", instance.getIdentities().get(IDENTITY_ID).withTitle("Vertretung"));
+        var entry = (Map<?, ?>) ((List<?>) task.getNodeData().get("history")).getLast();
+        assertEquals("representative", entry.get("personId"));
+        assertEquals("Vertretung", entry.get("personName"));
+
+        var nextRequest = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, staffEvent(EVENT_REQUEST_CORRECTION,
+                othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Noch einmal"))));
+        assertEquals("representative", nextRequest.getIdentityId());
+        assertEquals("representative", nextRequest.getCommunicationRequest().recipientIdentityId());
+        assertNull(nextRequest.getCommunicationRequest().recipientEmailAddress());
+        assertEquals("representative", participantView().requiredExistingIdentityId());
+        assertNull(participantView().requiredNewIdentitySlot());
+    }
+
+    @Test
+    void aNewParticipantNeedsAValidInvitationAddress() throws Exception {
+        useNewParticipant(null);
+        assertEquals(Set.of("recipientEmailAddress"), validateConfiguration().keySet());
+
+        // The review itself works without the address, for example if the process data does not contain it.
+        var error = staffErrors(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data()
+                .putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Falsch")));
+        assertTrue(error.getMessage().contains("keine gültige E-Mail-Adresse"), error.getMessage());
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+    }
+
+    @Test
+    void announcesOnlyTheIdentityOfANewParticipant() {
+        assertTrue(node.getMetadata(nodeEntity, configuration, ProcessNodeDefinitionMetadata.empty()).forwardedIdentities().isEmpty());
+
+        useNewParticipant("invitee@example.test");
+
+        assertEquals(List.of("representative"), node.getMetadata(nodeEntity, configuration, ProcessNodeDefinitionMetadata.empty())
+                .forwardedIdentities().stream().map(identity -> identity.identityId()).toList());
     }
 
     @Test
@@ -4490,6 +4549,14 @@ class DataReviewActionNodeV1Test {
         proposeName("Ida Muster");
         var view = participantView();
         participantEvent(view, view.data().putLiteral(choice("name"), "kept").putLiteral(note("name"), "Ich heiße Mustr"));
+    }
+
+    private void useNewParticipant(String emailAddress) {
+        configuration.recipientMode = "new";
+        configuration.participantIdentityId = null;
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
+        configuration.newRecipient.emailAddress = emailAddress;
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot("representative", "Vertretung", null, true, false, List.of()));
     }
 
     private void useManualMessage() {

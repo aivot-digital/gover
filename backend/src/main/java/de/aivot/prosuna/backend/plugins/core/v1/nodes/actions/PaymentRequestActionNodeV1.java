@@ -307,7 +307,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
 
                 Die E-Mail-Adresse für die Einladung wird nicht als Identität des Vorgangs übernommen. Ist die unter dem konfigurierten Schlüssel erwartete Identität bereits im Vorgang vorhanden, wird sie erneut verwendet und über ihren hinterlegten Zustellweg benachrichtigt.
 
-                Der Link zur Zahlung ist ohne Anmeldung nutzbar, sobald die Identität im Vorgang vorhanden ist. Geben Sie ihn nur an die zahlende Person oder Organisation weiter.
+                Bei einer vorhandenen Identität ist der Link zur Zahlung ohne Anmeldung nutzbar. Geben Sie ihn nur an die zahlende Person oder Organisation weiter. Haben neue Beteiligte für die Zahlung ein Konto bei einem Identitätsanbieter verwendet, ist die Zahlungsseite danach nur mit diesem Konto zugänglich.
 
                 Ist bei einem Neustart derselben Aufgabe bereits eine bestätigte Zahlung aus einem früheren Versuch vorhanden, übernimmt Prosuna diese und fordert keine neue Zahlung an. Bei teilautomatisierter Ausführung prüft Prosuna dies vor dem Versand noch einmal. Ist eine frühere Zahlung noch offen oder nicht bekannt, ob sie angelegt wurde, fordert Prosuna eine neue Zahlung an und nennt die Request-ID der früheren im Vorgangsverlauf. Der bisherige Zahlungslink bietet die offene Zahlung dann nicht mehr an. Prüfen Sie die frühere Zahlung anhand dieser ID beim Zahlungsanbieter, damit Beteiligte nicht doppelt zahlen.
 
@@ -319,6 +319,12 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
     @Override
     public Class<PaymentRequestActionNodeConfig> getNodeConfigurationClass() {
         return PaymentRequestActionNodeConfig.class;
+    }
+
+    @Nonnull
+    @Override
+    public AuthoredElementValues getInitialConfiguration() {
+        return new AuthoredElementValues().putLiteral(RecipientIdentityConfig.MODE_FIELD_ID, RecipientIdentityConfig.MODE_EXISTING);
     }
 
     @Nonnull

@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
+import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
@@ -27,7 +28,6 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -45,6 +45,7 @@ import de.aivot.prosuna.backend.elements.enums.ReviewFrameIcon;
 import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.LockVersioned;
@@ -65,12 +66,11 @@ import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
-import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
-import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
 import de.aivot.prosuna.backend.process.models.processContext.*;
@@ -255,7 +255,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Gestalten Sie unter **„Zu prüfende Daten“** die Felder für die Prüfung. Mit dem Element **„UI-Definition einbinden“** können Sie zum Beispiel die Felder eines Formulars wiederverwenden. Unter **„Interne Zusatzinformationen“** gestalten Sie bei Bedarf weitere Felder, die nur Mitarbeiter:innen sehen. Sollen einzelne Felder nicht bearbeitet werden, deaktivieren Sie diese oder fügen Sie sie in eine Zusammenfassung ein.
 
-                Wählen Sie unter **„Identität für Korrekturen“**, wer angeforderte Korrekturen vornimmt.
+                Legen Sie unter **„Person oder Organisation für Korrekturen“** fest, wer angeforderte Korrekturen vornimmt. Wählen Sie eine **„Vorhandene Identität“** des Vorgangs oder laden Sie eine **„Neue Person oder Organisation“** per E-Mail ein. Für neue Beteiligte hinterlegen Sie die **„E-Mail-Adresse für die Einladung“** und konfigurieren genau eine **„Erforderliche Identität“**.
 
                 Unter **„Zustimmung der Beteiligten“** legen Sie fest, ob eigene Korrekturen der Mitarbeiter:innen mit den Beteiligten geeint werden müssen.
 
@@ -311,7 +311,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 Die zuständige Person braucht am Vorgang die Berechtigungen **„Vorgang anzeigen“** und **„Aufgaben bearbeiten“**.
 
-                Die ausgewählte Identität muss im Vorgang vorhanden sein, bevor eine Korrektur angefordert wird. An einer Prüfung ist immer genau eine Identität beteiligt.
+                Eine vorhandene Identität muss im Vorgang vorhanden sein, bevor eine Korrektur angefordert wird. An einer Prüfung ist immer genau eine Identität beteiligt.
+
+                Neue Beteiligte geben die erforderliche Identität an, bevor sie Daten sehen. Mit der ersten übermittelten Korrektur übernimmt Prosuna die Identität in den Vorgang. Weitere Korrekturen werden über ihren hinterlegten Zustellweg angefordert. Bis dahin geht jede Anforderung an die E-Mail-Adresse für die Einladung.
 
                 Beteiligte sehen weder das Prüfziel noch die internen Zusatzinformationen, den Prüfvermerk oder die Namen von Mitarbeiter:innen. Die Kommentare zu den Feldern sehen sie. An bestätigten Feldern sehen sie, ob die Prüfung oder sie selbst die Angabe bestätigt haben.
 
@@ -352,6 +354,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     field.setElementType(ElementType.GroupLayout);
                     field.setDisplayContext(ElementDisplayContext.StaffFacing);
                 });
+        RecipientIdentityConfig.initConfigurationLayout(layout, DataReviewActionNodeV1Config.PARTICIPANT_IDENTITY_ID_FIELD_ID);
         layout.findChild(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, SelectInputElement.class)
                 .ifPresent(field -> field.setOptions(List.of(
                         SelectInputElementOption.of(DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED, "Nur beanstandete, korrigierte und neu sichtbare Felder"),
@@ -392,6 +395,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public AuthoredElementValues getInitialConfiguration() {
         return new AuthoredElementValues()
+                .putLiteral(RecipientIdentityConfig.MODE_FIELD_ID, RecipientIdentityConfig.MODE_EXISTING)
                 .putLiteral(DataReviewActionNodeV1Config.EDITABLE_FIELDS_FIELD_ID, DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED)
                 .putLiteral(DataReviewActionNodeV1Config.STAFF_CORRECTIONS_FIELD_ID, DataReviewActionNodeV1Config.STAFF_CORRECTIONS_ACCEPT);
     }
@@ -401,6 +405,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
         AssignmentContextPreset.removeForExport(configuration, DataReviewActionNodeV1Config.ASSIGNMENT_CONTEXT_FIELD_ID);
         configuration.remove(DataReviewActionNodeV1Config.PARTICIPANT_IDENTITY_ID_FIELD_ID);
+        RecipientIdentityConfig.removeForExport(configuration);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
         return configuration;
@@ -482,36 +487,41 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
                                                      @Nonnull DataReviewActionNodeV1Config configuration,
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
-        return ProcessNodeDefinitionMetadata
+        var metadata = ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
                 .withLayout(configuration.dataDefinition, processNodeEntity, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID)
                 .withLayout(configuration.internalInformation, processNodeEntity, DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID);
+        RecipientIdentityConfig.addForwardedIdentity(metadata, configuration.recipientMode, configuration.newRecipient, processNodeEntity);
+        return metadata;
     }
 
     @Nullable
     @Override
     public Map<String, List<String>> validateConfiguration(@Nonnull ProcessNodeConfigurationValidationContext<DataReviewActionNodeV1Config> context) {
         var configuration = context.configuration();
+        var errors = new HashMap<>(RecipientIdentityConfig.validate(configuration.recipientMode, configuration.newRecipient,
+                context.isDeferred(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID)));
         if (configuration.dataDefinition == null) {
-            return null;
+            return errors.isEmpty() ? null : errors;
         }
 
         var dataElementIds = elementIds(configuration.dataDefinition);
         // An unresolved reference is reported on its own and says nothing about the fields it would add.
         if (!dataElementIds.containsValue(ElementType.UiStructureReference)
                 && DataReviewForm.fields(configuration.dataDefinition).isEmpty()) {
-            return Map.of(DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID,
+            errors.put(DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID,
                     List.of("Fügen Sie mindestens ein Eingabefeld hinzu, das geprüft werden soll."));
+            return errors;
         }
 
         // Staff see both definitions in one view, where equal IDs would share one value.
         if (configuration.internalInformation != null
                 && !Collections.disjoint(dataElementIds.keySet(), elementIds(configuration.internalInformation).keySet())) {
-            return Map.of(DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID,
+            errors.put(DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID,
                     List.of("Die internen Zusatzinformationen enthalten Elemente, die bereits unter „Zu prüfende Daten“ verwendet werden. Entfernen Sie die doppelten Elemente."));
+            return errors;
         }
 
-        var errors = new HashMap<String, List<String>>();
         putListsWithUnknownRows(errors, DataReviewActionNodeV1Config.DATA_DEFINITION_FIELD_ID, configuration.dataDefinition);
         putListsWithUnknownRows(errors, DataReviewActionNodeV1Config.INTERNAL_INFORMATION_FIELD_ID, configuration.internalInformation);
         return errors.isEmpty() ? null : errors;
@@ -1330,8 +1340,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         + (configuration.requiresAgreement() ? " oder „Selbst korrigieren“" : "")
                         + ", bevor Sie eine Korrektur anfordern.");
             }
-            if (participantName(context.getThisProcessInstance(), configuration) == null) {
+            var participant = findParticipant(context.getThisProcessInstance(), configuration);
+            if (participant == null) {
                 throw ResponseException.badRequest("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
+            }
+            // The address can come from the process data, so the configuration does not guarantee it.
+            if (participant.isNew() && !EmailAddressUtils.isValidTransportAddress(participant.configuredEmailAddress())) {
+                throw ResponseException.badRequest("Für die Einladung ist keine gültige E-Mail-Adresse vorhanden. Sie können die Daten nur akzeptieren oder endgültig ablehnen.");
             }
         }
     }
@@ -1733,7 +1748,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .signatureDepartment(SemiAutomaticMessageConfig.resolveSignatureDepartment(configuration.messageConfig, vDepartmentShadowedService))
                 .build();
 
-        var participant = participantName(instance, configuration);
+        var participant = requireParticipant(instance, configuration);
         var details = new LinkedHashMap<String, Object>();
         details.put("requestedFields", requested);
         details.put("proposedFields", proposed);
@@ -1742,21 +1757,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
-                context.getCallingUser().getId(), configuration.participantIdentityId, participant,
+                context.getCallingUser().getId(), participant.identityId(), participantName(participant),
                 "Korrektur angefordert",
                 details,
                 "In Runde %d hat %s eine Rückmeldung von %s angefordert.%s%s%s",
                 state.round(),
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
-                StringUtils.quote(participant),
+                StringUtils.quote(participantName(participant)),
                 requested.isEmpty() ? "" : " Für " + count(requested.size(), "Feld", "Felder") + " ist eine Korrektur nötig.",
                 proposed.isEmpty() ? "" : " " + count(proposed.size(), "Feld wurde", "Felder wurden") + " zur Einigung vorgelegt.",
                 reviewer.userId().equals(context.getCallingUser().getId()) ? ""
                         : " Die Bewertungen stammen von " + StringUtils.quote(ProcessHistoryLabels.nameOrId(reviewer.userId(), reviewer.name())) + "."
         );
 
-        return ProcessNodeExecutionResultTaskAssignedCustomer.of(configuration.participantIdentityId)
-                .setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest(configuration.participantIdentityId, message))
+        return participant.assignTask(message)
                 .setClearCurrentlyAssignedUser(true)
                 .setNewDeadlineKey(CORRECTION_DEADLINE.key())
                 .setRuntimeData(Map.of())
@@ -1790,6 +1804,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         }
 
         var configuration = context.getConfigurationOfExecutingNode();
+        final RecipientIdentityConfig.Recipient participant;
+        try {
+            participant = requireParticipant(context.getThisProcessInstance(), configuration);
+        } catch (ProcessNodeExecutionException e) {
+            throw ResponseException.internalServerError(e, e.getMessage());
+        }
         var state = DataReviewState.from(task.getNodeData());
         var inputs = new AuthoredElementValues();
         var states = lockParticipantInputs(context, inputs, new ElementDerivationOptions()).states();
@@ -1817,7 +1837,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 layout,
                 List.of(new TaskViewEvent("Korrektur übermitteln", EVENT_SUBMIT)),
                 data,
-                configuration.participantIdentityId
+                participant.existingIdentityId(),
+                participant.newIdentitySlot()
         );
     }
 
@@ -2181,14 +2202,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (!isSettled(configuration.dataDefinition, loaded.states(), derivedDefinition.getElementStates())) {
             throw ResponseException.badRequest("Die Daten konnten nicht vollständig geladen werden. Damit keine Angaben verloren gehen, können Sie die Korrektur derzeit nicht übermitteln. Wenden Sie sich an die zuständige Stelle.");
         }
-        var participant = participantName(context.getThisProcessInstance(), configuration);
+        var recipient = requireParticipant(context.getThisProcessInstance(), configuration);
+        var participantId = recipient.identityId();
+        var participant = participantName(recipient);
         var now = Instant.now().toString();
         // Values can change without the participant, which says nothing about the correction they answered.
         Predicate<ReviewedField> answersProposal = field -> (field.choice() == Action.Agreed || field.choice() == Action.Kept)
                 && needsAgreement(review.state(), field.id());
         var entries = review.fields().stream()
                 .filter(field -> field.isAnswered() || field.choice() == Action.Agreed)
-                .map(field -> field.entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
+                .map(field -> field.entry(review.state().round(), now, false, participantId, participant,
                         (!field.changes().isEmpty() || field.previousRating() == null) && !answersProposal.test(field) ? Action.Changed
                                 : field.choice() == Action.Agreed ? Action.Agreed
                                 : field.previousRating() == Action.CorrectionNeeded || needsAgreement(review.state(), field.id()) ? Action.Objected
@@ -2207,7 +2230,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             // A field that is not rated on its own, for example in the row of a locked list, has no answer of its own.
             if (proposal.decidedBy().equals(field.id()) && openProposals.remove(key) != null
                     && review.fields().stream().noneMatch(other -> other.id().equals(proposal.elementId())) && agreedFieldIds.add(proposal.elementId())) {
-                history.add(new Entry(review.state().round(), now, false, configuration.participantIdentityId, participant,
+                history.add(new Entry(review.state().round(), now, false, participantId, participant,
                         proposal.elementId(), proposal.label(), Action.Agreed, null, List.of(), false));
             }
         }));
@@ -2238,11 +2261,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 .setNodeData(nodeData(context, state))
                 .setProcessData(context.getThisTask().getProcessData());
 
-        var participantLabel = StringUtils.quote(ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, participant));
+        var participantLabel = StringUtils.quote(participant);
         var answered = entries.stream().filter(entry -> entry.action() != Action.Agreed).map(Entry::label).toList();
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info, false, true, true,
-                null, configuration.participantIdentityId, participant,
+                null, participantId, participant,
                 "Korrektur übermittelt",
                 Map.of("answeredFields", answered),
                 "%s hat die Korrektur für Runde %d übermittelt.%s",
@@ -2254,7 +2277,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (!agreed.isEmpty()) {
             context.getLogger().logf(
                     ProcessNodeExecutionLogLevel.Info, false, true, true,
-                    null, configuration.participantIdentityId, participant,
+                    null, participantId, participant,
                     "Angaben geeint",
                     Map.of("agreedFields", agreed),
                     "%s hat in Runde %d den Korrekturen für %s zugestimmt.",
@@ -2933,19 +2956,36 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return nodeData;
     }
 
-    /** {@code null} if the identity does not exist in the process instance. */
+    /** {@code null} if nobody can correct data in this process instance. */
     @Nullable
-    private static String participantName(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
-        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
-        return identity == null ? null : ProcessHistoryLabels.nameOrId(configuration.participantIdentityId, identity.title());
+    private static RecipientIdentityConfig.Recipient findParticipant(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
+        try {
+            return requireParticipant(instance, configuration);
+        } catch (ProcessNodeExecutionException e) {
+            return null;
+        }
+    }
+
+    @Nonnull
+    private static RecipientIdentityConfig.Recipient requireParticipant(@Nonnull ProcessInstanceEntity instance,
+                                                                       @Nonnull DataReviewActionNodeV1Config configuration) throws ProcessNodeExecutionException {
+        var participant = RecipientIdentityConfig.resolve(configuration.recipientMode, configuration.participantIdentityId, configuration.newRecipient, instance);
+        if (!participant.isNew() && (instance.getIdentities() == null || !instance.getIdentities().containsKey(participant.identityId()))) {
+            throw new ProcessNodeExecutionExceptionMissingValue("In diesem Vorgang ist die Identität für Korrekturen nicht vorhanden.");
+        }
+        return participant;
+    }
+
+    @Nonnull
+    private static String participantName(@Nonnull RecipientIdentityConfig.Recipient participant) {
+        return ProcessHistoryLabels.nameOrId(participant.identityId(), participant.title());
     }
 
     /** Names the participant by the title that the process gives their identity. */
     @Nonnull
     private static String participantChoiceLabel(@Nonnull ProcessInstanceEntity instance, @Nonnull DataReviewActionNodeV1Config configuration) {
-        var identity = instance.getIdentities() == null ? null : instance.getIdentities().get(configuration.participantIdentityId);
-        var title = identity == null ? null : trimmed(identity.title());
-        return "Korrektur durch " + (title == null ? "Beteiligte" : title);
+        var participant = findParticipant(instance, configuration);
+        return "Korrektur durch " + (participant == null || participant.title() == null ? "Beteiligte" : participant.title());
     }
 
     @Nonnull

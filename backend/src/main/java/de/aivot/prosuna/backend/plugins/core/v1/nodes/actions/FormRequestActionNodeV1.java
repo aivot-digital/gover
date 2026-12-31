@@ -582,10 +582,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 ))
                 .build();
 
-        var assignmentResult = recipient.isNew()
-                ? ProcessNodeExecutionResultTaskAssignedCustomer.withoutIdentity()
-                : ProcessNodeExecutionResultTaskAssignedCustomer.of(recipient.identityId());
-        return assignmentResult.setCommunicationRequest(recipient.communicationRequest(message))
+        return recipient.assignTask(message)
                 .setNewDeadlineKey(FORM_SUBMISSION_DEADLINE.key());
     }
 

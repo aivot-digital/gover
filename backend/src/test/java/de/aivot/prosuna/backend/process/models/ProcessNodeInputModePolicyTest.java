@@ -87,7 +87,7 @@ class ProcessNodeInputModePolicyTest {
     @Test
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
         assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent", "assignmentContext_selection");
-        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal", "assignmentContext_selection");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal", "assignmentContext_selection", "recipientEmailAddress");
         assertDynamicFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc", "manual_assignment_selection");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
@@ -122,7 +122,7 @@ class ProcessNodeInputModePolicyTest {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext_general_preference", "assignmentContext_repeat_preference", "previousNodes");
         assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext_general_preference", "assignmentContext_repeat_preference",
-                "dataDefinition", "internalInformation", "participantIdentityId", "editableFields", "staffCorrections", "execution_type");
+                "dataDefinition", "internalInformation", "recipientMode", "participantIdentityId", "newIdentities", "editableFields", "staffCorrections", "execution_type");
         assertLiteralOnlyFields(
                 AttachMediaFilesActionNodeV1Config.class,
                 AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,

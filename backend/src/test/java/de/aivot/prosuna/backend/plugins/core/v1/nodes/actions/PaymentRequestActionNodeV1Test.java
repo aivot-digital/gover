@@ -185,6 +185,7 @@ class PaymentRequestActionNodeV1Test {
                 ProcessIdentityIdInputElement.class
         ).orElseThrow();
         assertEquals("Empfangende Identität", recipient.getLabel());
+        assertEquals("existing", node.getInitialConfiguration().getLiteral(RecipientIdentityConfig.MODE_FIELD_ID));
         assertTrue(recipient.getHint().contains("hinterlegten Zustellweg"));
         assertTrue(layout.findChild(
                 PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.PAYMENT_FIELD_ID,

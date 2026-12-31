@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.enums.InputMode;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.enums.ElementType;
 import jakarta.annotation.Nullable;
@@ -57,7 +58,20 @@ public class DataReviewActionNodeV1Config {
     @Nullable
     public GroupLayoutElement internalInformation;
 
-    /** The only person or organization that corrects data. It must exist in the process instance before a correction is requested. */
+    /** A missing mode in older process definitions means an existing identity. */
+    @InputElementPOJOBinding(id = RecipientIdentityConfig.MODE_FIELD_ID, type = ElementType.Select, properties = {
+            @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
+            @ElementPOJOBindingProperty(key = "label", strValue = "Person oder Organisation für Korrekturen"),
+            @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine im Vorgang vorhandene Identität oder laden Sie mit der ersten Korrekturanforderung eine neue Person oder Organisation per E-Mail ein."),
+            @ElementPOJOBindingProperty(key = "required", boolValue = true)
+    })
+    @Nullable
+    public String recipientMode;
+
+    /**
+     * The only person or organization that corrects data in the mode for an existing identity. It must exist in the
+     * process instance before a correction is requested.
+     */
     @InputElementPOJOBinding(id = PARTICIPANT_IDENTITY_ID_FIELD_ID, type = ElementType.ProcessIdentityIdInput, properties = {
             @ElementPOJOBindingProperty(key = "label", strValue = "Identität für Korrekturen"),
             @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie die Identität des Vorgangs aus, an die die Korrekturaufforderung versendet werden soll. Prosuna verwendet deren hinterlegten Zustellweg."),
@@ -66,6 +80,10 @@ public class DataReviewActionNodeV1Config {
     })
     @Nullable
     public String participantIdentityId;
+
+    /** The only person or organization that corrects data in the mode for a new one. */
+    @Nullable
+    public RecipientIdentityConfig.NewRecipient newRecipient;
 
     /**
      * {@link #STAFF_CORRECTIONS_ACCEPT} or {@link #STAFF_CORRECTIONS_AGREE}. With the latter, staff cannot accept their

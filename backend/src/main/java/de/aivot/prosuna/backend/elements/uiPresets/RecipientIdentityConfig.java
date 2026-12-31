@@ -27,7 +27,9 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -245,6 +247,16 @@ public final class RecipientIdentityConfig {
             return isNew()
                     ? ProcessNodeExecutionResultCommunicationRequest.toEmail(requireEmailAddress(), message)
                     : new ProcessNodeExecutionResultCommunicationRequest(identityId, message);
+        }
+
+        /** Hands the task over to the recipient and sends the message, which has to contain the link to the task. */
+        @Nonnull
+        public ProcessNodeExecutionResult assignTask(@Nonnull CommunicationMessage message)
+                throws ProcessNodeExecutionExceptionInvalidConfiguration {
+            return (isNew()
+                    ? ProcessNodeExecutionResultTaskAssignedCustomer.withoutIdentity()
+                    : ProcessNodeExecutionResultTaskAssignedCustomer.of(identityId))
+                    .setCommunicationRequest(communicationRequest(message));
         }
     }
 
