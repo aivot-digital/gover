@@ -18,7 +18,8 @@ import java.util.function.BooleanSupplier;
  * transport, a client must not wait for anything. The response is awaited without the lock.
  *
  * <p>A client that sends several requests, e.g. for a token first, or that repeats a failed one passes the gate before
- * each of them. A redirect that the HTTP client of the JDK follows on its own still belongs to the first request.
+ * each of them. A redirect that the HTTP client of the JDK follows on its own still belongs to the first request. The
+ * same applies to a GET request that this client repeats because the server closed a kept connection.
  *
  * <p>{@link HttpService} and the storage providers pass the gate themselves. Requests outside such an element, e.g. of
  * scripts in forms, pass it without a check.
@@ -132,10 +133,12 @@ public final class ExternalRequestGuard {
 
         /** Does the same as {@link #beforeDispatch}, but on any thread. */
         public void pass() {
-            if (scope == null) return;
-            // An ended task never runs again, so there is no need to ask a second time.
-            if (!scope.refused && !check(scope.starter)) scope.refused = true;
-            if (scope.refused || abandoned.getAsBoolean()) throw new RefusedException();
+            if (scope != null) {
+                // An ended task never runs again, so there is no need to ask a second time.
+                if (!scope.refused && !check(scope.starter)) scope.refused = true;
+                if (scope.refused) throw new RefusedException();
+            }
+            if (abandoned.getAsBoolean()) throw new RefusedException();
         }
 
         private static boolean check(@Nonnull Starter starter) {

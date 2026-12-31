@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.core.services;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
@@ -196,12 +198,13 @@ class ExternalRequestGuardTest {
     }
 
     /** Some clients ignore an interrupt while they wait to repeat a request. The element has already reported a failure. */
-    @Test
-    void refusesARepetitionAfterTheElementHasStoppedWaiting() throws Exception {
+    @ParameterizedTest(name = "within an element: {0}")
+    @ValueSource(booleans = {true, false})
+    void refusesARepetitionAfterTheElementHasStoppedWaiting(boolean withinElement) throws Exception {
         var sent = new AtomicInteger();
         var waits = new CountDownLatch(1);
         var refused = new CompletableFuture<Boolean>();
-        try (var ignored = ExternalRequestGuard.startWith(ExternalRequestGuardTest::start)) {
+        try (var ignored = withinElement ? ExternalRequestGuard.startWith(ExternalRequestGuardTest::start) : null) {
             var call = ExternalRequestGuard.<Void, RuntimeException>task(() -> {
                 ExternalRequestGuard.beforeDispatch();
                 sent.incrementAndGet();
