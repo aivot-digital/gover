@@ -6,7 +6,9 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import de.aivot.prosuna.backend.PostgresTestDatabase;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
+import de.aivot.prosuna.backend.asset.entities.VStorageIndexItemWithAssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.asset.repositories.VStorageIndexItemWithAssetRepository;
 import de.aivot.prosuna.backend.asset.services.AssetContentResolverService;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
@@ -211,7 +213,9 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -248,6 +252,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
+import javax.imageio.ImageIO;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -312,6 +317,8 @@ class ProcessExecutionPostgresTest {
     private final StorageProviderDefinitionService definitions = mock(StorageProviderDefinitionService.class);
     @SuppressWarnings("unchecked")
     private final StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
+    private final VStorageIndexItemWithAssetRepository logoAssets = mock(VStorageIndexItemWithAssetRepository.class);
+    private final ThemeEntity theme = new ThemeEntity();
     private Duration readLimit = Duration.ofMinutes(10);
     private ProcessNodeExecutionResultHandler handler;
     private final UserService users = mock(UserService.class);
@@ -1167,6 +1174,41 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, pendingTransitions(id));
     }
 
+    /** The mail is prepared within the call, and the element data has already been stored for it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void mailIsNotHandedToTheMailServerIfTheTaskEndsWhileItsLogoIsLoaded(boolean terminated) throws Exception {
+        var sent = new AtomicInteger();
+        runElement("mail", sent::incrementAndGet);
+        theme.setLogoKey(UUID.randomUUID());
+        when(logoAssets.findByAssetKey(theme.getLogoKey())).thenReturn(Optional.of(new VStorageIndexItemWithAssetEntity()
+                .setAssetKey(theme.getLogoKey()).setDirectory(false).setMissing(false).setMimeType("image/png").setStorageProviderId(2).setPathFromRoot("/logo.png")));
+        var logo = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB), "png", logo);
+        var loading = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        when(definition.retrieveDocumentContent(any(), anyString())).thenAnswer(call -> {
+            loading.countDown();
+            awaitLatch(resume);
+            return new ByteArrayInputStream(logo.toByteArray());
+        });
+        var id = instance(slowNodeId);
+        deliver(id);
+        assertTrue(loading.await(10, TimeUnit.SECONDS));
+        if (terminated) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+        resume.countDown();
+
+        finishCalls();
+
+        assertEquals(terminated ? 0 : 1, sent.get());
+        assertTrue(nodeDataMatches(id, "@>", "{\"subject\": \"Bescheid\"}"));
+        if (terminated) {
+            assertEndedBeforeTheNextRequest(id);
+        } else {
+            assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
+        }
+    }
+
     /** The limit of the storage client ends with the first byte of a file. */
     @ParameterizedTest
     @CsvSource({"mail, Die Anlage „1.pdf“ konnte für den E-Mail-Versand nicht geladen werden.",
@@ -1353,8 +1395,7 @@ class ProcessExecutionPostgresTest {
                 var configuration = mock(SystemConfigService.class);
                 when(configuration.retrieve(ProviderNameSystemConfigDefinition.KEY)).thenReturn(
                         new SystemConfigEntity().setKey(ProviderNameSystemConfigDefinition.KEY).setValue("Musterstadt").setPublicConfig(true));
-                var logos = mock(MailLogoService.class);
-                when(logos.createSenderLogo(any())).thenReturn(Optional.empty());
+                var logos = new MailLogoService(logoAssets, files());
                 var mailService = new MailService(prosuna, sender, configuration, null, null, null, logos, null, null, new SimpleMeterRegistry());
                 ReflectionTestUtils.setField(mailService, "mailHost", "smtp.example.org");
                 when(assignees.resolveAssignee(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(Optional.of(userId));
@@ -1363,7 +1404,7 @@ class ProcessExecutionPostgresTest {
                 var departments = mock(VDepartmentShadowedService.class);
                 when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity().setId(1).setName("Bürgerbüro")));
                 var system = mock(SystemService.class);
-                when(system.retrieveDefaultTheme()).thenReturn(new ThemeEntity());
+                when(system.retrieveDefaultTheme()).thenReturn(theme);
                 slow.delegate = new EMailActionNodeV1(mailService, attachments, sets, files(), assignees, processes, departments, null, system);
                 var mail = new EMailActionNodeV1.EMailActionNodeConfig();
                 mail.to = "erika@example.org";
