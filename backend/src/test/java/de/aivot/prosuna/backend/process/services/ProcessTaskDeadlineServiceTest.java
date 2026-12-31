@@ -166,6 +166,20 @@ class ProcessTaskDeadlineServiceTest {
         verifyNoInteractions(nodes, workRequests, events);
     }
 
+    /** The deadline worker leaves a running external call alone. Only the confirmation of staff ends its task. */
+    @Test
+    void endsAnExecutingTaskOnlyIfStaffHaveConfirmedIt() {
+        task.setStatus(ProcessTaskStatus.Executing);
+
+        service.expireIfDue(instance, task);
+        assertEquals(ProcessTaskStatus.Executing, task.getStatus());
+        verifyNoInteractions(nodes, workRequests, events);
+
+        service.expireConfirmed(instance, task);
+        assertEquals(ProcessTaskStatus.DeadlineExceeded, task.getStatus());
+        verify(workRequests).enqueueTransition(1L, 2L, "customer_overdue", 4);
+    }
+
     @ParameterizedTest
     @EnumSource(value = ProcessInstanceStatus.class, names = "Running", mode = EnumSource.Mode.EXCLUDE)
     void skipsInstancesThatAreNotRunning(ProcessInstanceStatus status) {

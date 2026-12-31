@@ -111,6 +111,8 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineConfiguration;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDeadlineDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessNodePort;
@@ -364,7 +366,7 @@ class ProcessExecutionPostgresTest {
 
         var nodes = mock(ProcessNodeRepository.class);
         when(nodes.findById(any())).thenAnswer(call -> Optional.of(new ProcessNodeEntity().setId(call.getArgument(0))
-                .setProcessId(processId).setProcessVersion(1).setName("Element").setDataKey("element").setDeadlines(Map.of())
+                .setProcessId(processId).setProcessVersion(1).setName("Element").setDataKey("element").setDeadlines(Map.of("dispatch", new ProcessNodeDeadlineConfiguration(3, true)))
                 .setOutputMappings(outputMappings).setProcessNodeDefinitionKey("test").setProcessNodeDefinitionVersion(1)));
         when(edges.findByFromNodeIdAndViaPort(any(), any())).thenReturn(
                 Optional.of(new ProcessEdgeEntity().setToNodeId(endNodeId).setViaPort("default")));
@@ -375,6 +377,9 @@ class ProcessExecutionPostgresTest {
                 new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), DerivedRuntimeElementData.empty()));
         when(nodeService.resolvePorts(any(), any(), any())).thenReturn(
                 new ProcessNodePortResolution(List.of(new ProcessNodePort("default", "Weiter", "")), List.of(), List.of()));
+        when(nodeService.resolvePorts(any())).thenReturn(new ProcessNodePortResolution(
+                List.of(new ProcessNodePort("overdue", "Frist überschritten", "", "dispatch")), List.of(),
+                List.of(new ProcessNodeDeadlineDefinition("dispatch", "Versand", "", new ProcessNodePort("overdue", "Frist überschritten", "")))));
         var data = mock(ProcessDataService.class);
         when(data.foldProcessInstanceData(any(), any(), any())).thenAnswer(call ->
                 new ProcessExecutionData().addProcessData("copy", "read before the call"));
@@ -391,9 +396,10 @@ class ProcessExecutionPostgresTest {
         }).when(rabbit).convertAndSend(anyString(), any(Object.class));
 
         var time = new BusinessTime(ZoneOffset.UTC, Clock.systemUTC());
-        var deadlines = mock(ProcessTaskDeadlineService.class);
         requestService = new ProcessWorkRequestService(requests, new StoredWorkSignals(rabbit), time);
         commits = new UnacknowledgedCommits(transactions);
+        var deadlines = new ProcessTaskDeadlineService(nodes, nodeService, edges, instances, tasks, new ProcessNodeExecutionLoggerFactory(events, null),
+                new ProcessTaskDeadlineResultHandler(tasks, requestService, attachments), time, new SimpleMeterRegistry());
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
         var storage = storage();
         storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage, storageConfiguration(), instances,
@@ -2080,6 +2086,33 @@ class ProcessExecutionPostgresTest {
         slow.answer.countDown();
         sending.get(10, TimeUnit.SECONDS);
         assertEquals(List.of(ProcessTaskStatus.AwaitingPayment), taskStatuses(id));
+    }
+
+    /** The next step starts at once, so the late result must neither send its message nor change the ended task. */
+    @Test
+    void confirmedExpiryOnUnlockEndsTheTaskDuringItsStaffAction() throws Exception {
+        slow.paymentKey = "zahlung-1";
+        slow.result = paymentRequested();
+        var id = staffTask();
+        var sending = send(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
+        // The action started in time.
+        sql.update("update process_instance_tasks set deadline = now() - interval '1 minute', deadline_key = 'dispatch', deadline_strict = true where process_instance_id = ?", id);
+
+        intervene(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked,
+                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), ProcessInstanceInterventionRequest.Strategy.Keep, null, true));
+        assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
+        assertEquals(List.of(ProcessTaskStatus.DeadlineExceeded), taskStatuses(id));
+
+        slow.answer.countDown();
+        assertEquals(HttpStatus.CONFLICT, failureOf(sending).getStatus());
+
+        assertEquals(List.of(ProcessTaskStatus.DeadlineExceeded), taskStatuses(id));
+        assertEquals("dispatch", sql.queryForObject("select deadline_key from process_instance_tasks where process_instance_id = ?", String.class, id));
+        assertEquals(1, sql.queryForObject("select count(*) from process_work_requests where process_instance_id = ? and via_port = 'default'", Integer.class, id));
+        assertNotice(id, "Zahlung prüfen", "mit der Request-ID „anfrage-1“");
+        verify(communication, never()).sendMessageToEmail(anyString(), any());
     }
 
     /** Everything after the answer must wait for these changes. Under REPEATABLE READ, it would fail once they are committed. */

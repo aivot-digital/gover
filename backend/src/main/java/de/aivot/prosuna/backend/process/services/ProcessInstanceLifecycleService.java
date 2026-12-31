@@ -254,7 +254,8 @@ public class ProcessInstanceLifecycleService {
             if (task.getDeadlineStrict() && !deadline.isAfter(now)) expired.add(task);
         }
         if (!byTask.isEmpty()) throw changed();
-        if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment)) {
+        if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment
+                || task.getStatus() == ProcessTaskStatus.Executing)) {
             checkedPayments(allTasks, request);
         }
         details.put("lockedAt", lock.getTimestamp());
@@ -265,7 +266,7 @@ public class ProcessInstanceLifecycleService {
         var heldRequests = requests.findIdsByProcessInstanceId(instance.getId());
         instance.setStatus(ProcessInstanceStatus.Running);
         for (var task : expired) {
-            deadlines.expireIfDue(instance, task);
+            deadlines.expireConfirmed(instance, task);
         }
         // An execution rollback can be reported after the manual lock won the race for the instance row.
         // Leave the failed request for an explicit restart, as we would without the intervening lock.

@@ -214,11 +214,11 @@ class ProcessInstanceLifecycleServiceTest {
             assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
             task.setStatus(ProcessTaskStatus.DeadlineExceeded);
             return null;
-        }).when(deadlines).expireIfDue(instance, task);
+        }).when(deadlines).expireConfirmed(instance, task);
         run(InstanceUnlocked, new DeadlineChange(41L, Strategy.Keep, null, true));
         var order = inOrder(requests, deadlines, work);
         order.verify(requests).findIdsByProcessInstanceId(17L);
-        order.verify(deadlines).expireIfDue(instance, task);
+        order.verify(deadlines).expireConfirmed(instance, task);
         order.verify(work).redispatchAfterCommit(List.of(23L));
         assertEquals(ProcessTaskStatus.DeadlineExceeded, task.getStatus());
         assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
@@ -323,10 +323,11 @@ class ProcessInstanceLifecycleServiceTest {
         verify(audit).addRequiredAuditEntry(any());
     }
 
-    @Test
-    void paymentArrivingBeforeUnlockRequiresAnotherDecisionOnTheExpiredPaymentDeadline() {
+    @ParameterizedTest
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Executing", "AwaitingPayment"})
+    void paymentArrivingBeforeUnlockRequiresAnotherDecisionOnTheExpiredPaymentDeadline(ProcessTaskStatus status) {
         locked();
-        task.setStatus(ProcessTaskStatus.AwaitingPayment).setDeadline(now).setDeadlineKey("payment").setDeadlineStrict(true);
+        task.setStatus(status).setDeadline(now).setDeadlineKey("payment").setDeadlineStrict(true);
         when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, payment()), List.of()));
 
         var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked,
