@@ -22,6 +22,7 @@ import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
@@ -227,11 +228,11 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -301,6 +302,8 @@ class ProcessExecutionPostgresTest {
     @SuppressWarnings("unchecked")
     private final StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
     private Duration readLimit = Duration.ofMinutes(10);
+    private ProcessNodeExecutionResultHandler handler;
+    private final UserService users = mock(UserService.class);
     private final AuthoredTargetHttpService templateHttp = mock(AuthoredTargetHttpService.class);
     private final String userId = UUID.randomUUID().toString();
     private final List<String> storedFiles = new CopyOnWriteArrayList<>();
@@ -382,10 +385,9 @@ class ProcessExecutionPostgresTest {
             tasks.saveAndFlush(task.setStatus(ProcessTaskStatus.AwaitingStaff).setAssignedUserId(call.getArgument(1)));
             return null;
         }).when(assignments).saveRuntimeAssignment(any(), anyString());
-        var users = mock(UserService.class);
         when(users.retrieve(userId)).thenReturn(Optional.of(new UserEntity().setId(userId).setFullName("Erika Muster")));
-        var handler = new ProcessNodeExecutionResultHandler(assignments, requestService, null, instances, null, tasks, edges, users, mails,
-                nodes, definitions, null, null, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null);
+        handler = new ProcessNodeExecutionResultHandler(assignments, requestService, null, instances, null, tasks, edges, users, mails,
+                nodes, definitions, null, null, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null, execution);
         worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, data,
                 new ProcessNodeExecutionLoggerFactory(events, null), nodeService, execution, attachments);
         worker.storeRetryDelays = List.of(Duration.ofMillis(10), Duration.ofMillis(10));
@@ -1007,6 +1009,7 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(userId, sql.queryForObject("select assigned_user_id::text from process_instance_tasks where process_instance_id = ?", String.class, id));
+        handler.finishAssignmentMails();
         verify(mails).sendAssigned(any(), argThat(user -> userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
         verify(mails, never()).sendAssigned(any(), argThat(user -> !userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
     }
@@ -1757,6 +1760,7 @@ class ProcessExecutionPostgresTest {
         }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
 
         finishCalls();
+        handler.finishAssignmentMails();
 
         assertEquals(0, commits.failing.get());
         assertEquals(1, slow.runs.get());
@@ -1788,34 +1792,75 @@ class ProcessExecutionPostgresTest {
         assertRecordsTheFailedNotification(id);
     }
 
-    /** The committed transactions still hold their connections while the mails are sent, so there may be no other one. */
     @Test
-    void failedNotificationsDoNotWaitForASecondConnection() throws Exception {
+    void notificationsHoldNoConnectionsWhileTheMailServerIsSlow() throws Exception {
         slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
-        var usedConnections = new AtomicInteger();
-        var sending = new CyclicBarrier(4, () -> usedConnections.set(pool.getHikariPoolMXBean().getActiveConnections()));
+        var sending = new CountDownLatch(4);
+        var answer = new CountDownLatch(1);
         doAnswer(call -> {
-            sending.await(5, TimeUnit.SECONDS);
             // The mail service reads from the database, too.
             tasks.count();
+            sending.countDown();
+            answer.await();
             throw new IllegalStateException("unavailable");
         }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
         var ids = List.of(startSlowCall(), startSlowCall(), startSlowCall(), startSlowCall());
+
+        finishCalls();
+
+        assertTrue(sending.await(5, TimeUnit.SECONDS));
         await().until(() -> pool.getHikariPoolMXBean().getActiveConnections() == 0);
-        var otherWork = new ArrayList<Connection>();
-        try {
-            while (otherWork.size() < pool.getMaximumPoolSize() - ids.size()) otherWork.add(pool.getConnection());
-
-            finishCalls();
-
-            assertEquals(pool.getMaximumPoolSize(), usedConnections.get());
-            for (var id : ids) {
-                assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
-                assertRecordsTheFailedNotification(id);
-            }
-        } finally {
-            for (var connection : otherWork) connection.close();
+        answer.countDown();
+        for (var id : ids) {
+            assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+            assertRecordsTheFailedNotification(id);
         }
+    }
+
+    /** Staff can reassign or end the task as soon as it is committed. Their own notices would arrive before this one. */
+    @ParameterizedTest
+    @CsvSource({"unchanged, false, sent", "reassigned, false, dropped", "ended, false, dropped", "deleted, false, dropped",
+            "unchanged, true, sent", "assigned back, true, dropped"})
+    void outdatedNotificationIsDropped(String change, boolean removal, String expected) throws Exception {
+        var otherUser = UUID.randomUUID().toString();
+        sql.update("insert into users (id, first_name, last_name) values (?::uuid, 'Max', 'Muster')", otherUser);
+        when(users.retrieve(otherUser)).thenReturn(Optional.of(new UserEntity().setId(otherUser).setFullName("Max Muster")));
+        slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
+        var preparing = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var results = new LinkedBlockingQueue<String>();
+        Answer<Void> notice = call -> {
+            preparing.countDown();
+            resume.await();
+            try {
+                ExternalRequestGuard.send(() -> results.add("sent"));
+            } catch (ExternalRequestGuard.RefusedException exception) {
+                results.add("dropped");
+                throw exception;
+            }
+            return null;
+        };
+        if (removal) {
+            doAnswer(notice).when(mails).sendUnassigned(any(), any(), any(), any(), any(), any());
+        } else {
+            doAnswer(notice).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        }
+        var id = startSlowCall();
+        if (removal) sql.update("update process_instance_tasks set assigned_user_id = ?::uuid where process_instance_id = ?", otherUser, id);
+
+        finishCalls();
+        assertTrue(preparing.await(5, TimeUnit.SECONDS));
+        switch (change) {
+            case "reassigned", "assigned back" -> sql.update("update process_instance_tasks set assigned_user_id = ?::uuid where process_instance_id = ?", otherUser, id);
+            case "ended" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            case "deleted" -> sql.update("delete from process_instances where id = ?", id);
+            default -> { }
+        }
+        resume.countDown();
+
+        assertEquals(expected, results.poll(5, TimeUnit.SECONDS));
+        handler.finishAssignmentMails();
+        assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'E-Mail-Benachrichtigung nicht versendet'", Integer.class, id));
     }
 
     /** Another thread records the failure. */
@@ -1831,11 +1876,9 @@ class ProcessExecutionPostgresTest {
         slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
         doAnswer(call -> {
             ProcessInstanceTaskEntity task = call.getArgument(3);
-            Thread.ofVirtual().start(() -> {
-                sql.update("update process_instance_tasks set status = ? where id = ?", ProcessTaskStatus.Failed.getDatabaseValue(), task.getId());
-                new ProcessNodeExecutionLoggerFactory(events, null).create(task.getProcessInstanceId(), task.getId(), null, null)
-                        .logException(new ProcessNodeExecutionExceptionUnknown("Das Dokument konnte nicht geprüft werden."));
-            }).join();
+            sql.update("update process_instance_tasks set status = ? where id = ?", ProcessTaskStatus.Failed.getDatabaseValue(), task.getId());
+            new ProcessNodeExecutionLoggerFactory(events, null).create(task.getProcessInstanceId(), task.getId(), null, null)
+                    .logException(new ProcessNodeExecutionExceptionUnknown("Das Dokument konnte nicht geprüft werden."));
             throw new IllegalStateException("unavailable");
         }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
         var id = startSlowCall();

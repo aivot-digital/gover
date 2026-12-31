@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.mail.services;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.enums.MailTemplate;
@@ -198,6 +199,9 @@ public class ProcessTaskMailService {
             data.putAll(deputyData);
             try {
                 mailService.sendMailToUser(theme, deputy, subject, template, data);
+            } catch (ExternalRequestGuard.RefusedException exception) {
+                // The notice is outdated for all of them, so this is not a failure.
+                throw exception;
             } catch (Exception exception) {
                 logger.warn("Could not send the deputy notification {} to user {}.", template.getKey(), deputy.getId(), exception);
             }
