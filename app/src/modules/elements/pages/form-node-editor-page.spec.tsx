@@ -1,4 +1,5 @@
 import {createTheme as createMuiTheme, ThemeProvider} from '@mui/material';
+import {configureStore} from '@reduxjs/toolkit';
 import React from 'react';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -20,14 +21,16 @@ import {ProcessDefinitionVersionApiService} from '../../process/services/process
 import {ProcessTestClaimApiService} from '../../process/services/process-test-claim-api-service';
 import {IdentityProvidersApiService} from '../../identity/identity-providers-api-service';
 import {SearchItemService} from '../../search/search-item-service';
-import {FormTriggerApiService} from '../../forms/services/form-trigger-api-service';
+import {FormTriggerApiService, type FormTriggerCostCalculationResponseV1} from '../../forms/services/form-trigger-api-service';
 import {XdfApiService} from '../../xdf/v1/xdf-api-service';
 import {ElementType} from '../../../data/element-type/element-type';
 import {ProcessStatus} from '../../process/enums/process-status';
-import {literalAuthoredValue} from '../../../models/element-data';
+import {createDerivedRuntimeElementData, type DerivedRuntimeElementData, literalAuthoredValue} from '../../../models/element-data';
 import {SnackbarAction} from '../../../slices/shell-slice';
+import {resetStepper, setCurrentStep, stepperReducer} from '../../../slices/stepper-slice';
 
 const StaffAccount = React.createContext<string | undefined>('staff-user');
+const stepper = configureStore({reducer: stepperReducer});
 
 const mocks = vi.hoisted(() => ({
     api: {},
@@ -37,6 +40,7 @@ const mocks = vi.hoisted(() => ({
     downloadBlobFile: vi.fn(),
     withRouter: false,
     withRealTree: false,
+    withRealPreview: false,
     replaceAuthoredElementValues: vi.fn(),
     observeScrollContainer: vi.fn(),
     submitValues: {} as Record<string, unknown>,
@@ -68,9 +72,10 @@ vi.mock('../../../hooks/use-app-selector', () => ({
     useAppSelector: (selector: (state: unknown) => unknown) => {
         const userId = React.useContext(StaffAccount);
         return selector({
+            stepper: React.useSyncExternalStore(stepper.subscribe, stepper.getState),
             adminSettings: {
                 devToolsTab: mocks.devToolsTab,
-                disableAutoScrollForSteps: false,
+                disableAutoScrollForSteps: true,
                 disableElementContextMenu: false,
                 hideComponentTree: !mocks.withRouter,
             },
@@ -151,8 +156,9 @@ vi.mock('../../../components/generic-page-header/generic-page-header', () => ({
     ),
 }));
 
-vi.mock('../components/element-derivation-context', () => ({
-    ElementDerivationContext: React.forwardRef((
+vi.mock('../components/element-derivation-context', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../components/element-derivation-context')>();
+    const MockContext = React.forwardRef((
         {element, onEvent, onDerive, scrollContainerRef}: {
             element: FormLayoutElement;
             onEvent: (values: Record<string, unknown>, event: string) => Promise<void>;
@@ -179,8 +185,14 @@ vi.mock('../components/element-derivation-context', () => ({
                 )}
             </>
         );
-    }),
-}));
+    });
+    return {
+        ...original,
+        get ElementDerivationContext() {
+            return mocks.withRealPreview ? original.ElementDerivationContext : MockContext;
+        },
+    };
+});
 
 vi.mock('../../../components/submitted/submitted', () => ({
     Submitted: ({startedProcessAccessKey, caseNumber}: {startedProcessAccessKey: string; caseNumber: string}) => (
@@ -206,22 +218,30 @@ vi.mock('../../../components/element-tree-2/element-tree', async (importOriginal
     };
 });
 vi.mock('../../../components/developer-tools/developer-tools', () => ({
-    DeveloperTools: ({onElementDataChange}: {
+    DeveloperTools: ({onElementDataChange, derivedData}: {
         onElementDataChange: (elementData: Record<string, unknown>) => void;
+        derivedData: DerivedRuntimeElementData;
     }) => (
-        <button
-            type="button"
-            onClick={() => onElementDataChange({field: 'imported'})}
-        >
-            Formulareingaben importieren
-        </button>
+        <>
+            <output aria-label="Laufzeitdaten">{JSON.stringify(derivedData.effectiveValues)}</output>
+            <button
+                type="button"
+                onClick={() => onElementDataChange({field: 'imported'})}
+            >
+                Formulareingaben importieren
+            </button>
+        </>
     ),
 }));
-vi.mock('../../../components/form/form-header-component', () => ({FormHeaderComponent: () => null}));
+vi.mock('../../../components/form/form-header-component', async (importOriginal) => {
+    const {FormHeaderComponent} = await importOriginal<typeof import('../../../components/form/form-header-component')>();
+    return {
+        FormHeaderComponent: (props: React.ComponentProps<typeof FormHeaderComponent>) =>
+            mocks.withRealPreview ? <FormHeaderComponent {...props}/> : null,
+    };
+});
+vi.mock('../../../components/color-mode-picker/color-mode-picker', () => ({ColorModePicker: () => null}));
 vi.mock('../../../components/form/root-component-footer', () => ({RootComponentFooter: () => null}));
-vi.mock('../../../components/form/root-structure-actions-context', () => ({
-    RootStructureActionsContextProvider: ({children}: {children?: React.ReactNode}) => <>{children}</>,
-}));
 vi.mock('../../../dialogs/add-element-dialog/add-element-dialog', () => ({AddElementDialog: () => null}));
 vi.mock('../../../dialogs/prefill-form-dialog/prefill-form-dialog', () => ({PrefillFormDialog: () => null}));
 vi.mock('../../../dialogs/help-dialog/help.dialog', () => ({HelpDialog: () => null, HelpDialogId: 'help'}));
@@ -241,11 +261,13 @@ describe('FormNodeEditorPage', () => {
         mocks.confirm.mockReset().mockResolvedValue(true);
         mocks.devToolsTab = undefined;
         mocks.dispatch.mockReset();
+        stepper.dispatch(resetStepper());
         mocks.downloadBlobFile.mockReset();
         window.history.replaceState({}, '', '/');
         initializeEditorDraftLoginReturn();
         mocks.withRouter = false;
         mocks.withRealTree = false;
+        mocks.withRealPreview = false;
         mocks.replaceAuthoredElementValues.mockReset().mockResolvedValue(undefined);
         mocks.submitValues = {};
         mocks.uploadTextFile.mockReset().mockResolvedValue('<xdf/>');
@@ -1244,6 +1266,181 @@ describe('FormNodeEditorPage', () => {
         });
     });
 
+    it('opens the first section when its visibility is confirmed by the initial derivation', async () => {
+        const initial = Promise.withResolvers<DerivedRuntimeElementData>();
+        await renderConditionalPreview(initial.promise);
+        expect(screen.getByRole('textbox', {name: /Nachname/})).toBeDisabled();
+
+        await act(async () => initial.resolve(firstSectionVisibility(true)));
+
+        expect(stepper.getState().currentStep).toBe(0);
+        expect(screen.getByRole('textbox', {name: /Vorname/})).toBeEnabled();
+    });
+
+    it('returns to the first visible section after clearing identities and deriving the empty preview', async () => {
+        const {derive, clearIdentity} = await renderConditionalPreview(Promise.resolve(firstSectionVisibility(true)));
+        act(() => { stepper.dispatch(setCurrentStep(1)); });
+        await waitFor(() => expect(screen.getByRole('textbox', {name: /Nachname/})).toBeEnabled());
+
+        const cleared = Promise.withResolvers<Response>();
+        const initial = Promise.withResolvers<DerivedRuntimeElementData>();
+        clearIdentity.mockReturnValueOnce(cleared.promise);
+        derive.mockClear().mockReturnValueOnce(initial.promise);
+        await discardPreviewInputs();
+        expect(derive).not.toHaveBeenCalled();
+        await act(async () => cleared.resolve(new Response(null, {status: 204})));
+        expect(derive).toHaveBeenCalledOnce();
+        expect(screen.getByRole('textbox', {name: /Nachname/})).toBeDisabled();
+        await act(async () => initial.resolve(firstSectionVisibility(true)));
+
+        expect(stepper.getState().currentStep).toBe(0);
+        expect(screen.getByRole('textbox', {name: /Vorname/})).toBeEnabled();
+    });
+
+    it('keeps the active section when an edit reveals an earlier section after initialization', async () => {
+        const {derive} = await renderConditionalPreview(Promise.resolve(firstSectionVisibility(false)));
+        const field = screen.getByRole('textbox', {name: /Nachname/});
+        expect(field).toBeEnabled();
+        expect(screen.queryByRole('heading', {name: 'Vorname'})).not.toBeInTheDocument();
+
+        derive.mockResolvedValueOnce(firstSectionVisibility(true));
+        fireEvent.change(field, {target: {value: 'Meier'}});
+
+        expect(await screen.findByRole('heading', {name: 'Vorname'})).toBeVisible();
+        expect(stepper.getState().currentStep).toBe(1);
+        expect(field).toHaveValue('Meier');
+    });
+
+    it('discards the visible preview inputs immediately and derives the unsaved form again after clearing identities', async () => {
+        const {field, derive, clearIdentity} = await renderFormPreview();
+        editFormTitle('Entwurf');
+        await waitFor(() => expect(field()).toBeEnabled());
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        expect(field()).toHaveValue('Marie');
+        expect(screen.getByLabelText('Laufzeitdaten')).toHaveTextContent('Marie');
+
+        const cleared = Promise.withResolvers<Response>();
+        clearIdentity.mockReturnValueOnce(cleared.promise);
+        const initial = Promise.withResolvers<DerivedRuntimeElementData>();
+        derive.mockClear().mockReturnValueOnce(initial.promise);
+        mocks.dispatch.mockClear();
+        await discardPreviewInputs();
+
+        expect(field()).toHaveValue('');
+        expect(field()).toBeDisabled();
+        expect(clearIdentity).toHaveBeenCalledWith(
+            expect.stringContaining('/api/public/identity/session/?relatedProcessNodeId=1'), {method: 'DELETE'},
+        );
+        expect(screen.getByLabelText('Laufzeitdaten')).toHaveTextContent('{}');
+        expectDispatchedAction('stepper/setCurrentStep', 0);
+        expect(derive).not.toHaveBeenCalled();
+        expect(screen.getByRole('textbox', {name: 'Formulartitel'})).toHaveValue('Entwurf');
+        expect(formSaveButton()).toBeEnabled();
+
+        await act(async () => cleared.resolve(new Response(null, {status: 204})));
+        expect(derive).toHaveBeenCalledTimes(1);
+        expect(derive).toHaveBeenCalledWith(
+            1, 'formLayout', expect.objectContaining({publicTitle: 'Entwurf'}), {},
+            createDerivationOptions(), expect.any(AbortSignal),
+        );
+        expect(field()).toHaveValue('');
+        await act(async () => initial.resolve(createDerivedRuntimeElementData({effectiveValues: {firstName: 'Anna'}})));
+        expect(field()).toHaveValue('Anna');
+        expect(ProcessNodeApiService.prototype.update).not.toHaveBeenCalled();
+    });
+
+    it('clears preview errors and validates the empty field on the next step attempt', async () => {
+        const {field, derive} = await renderFormPreview();
+        const validate = async (error: string) => {
+            derive.mockResolvedValueOnce(createDerivedRuntimeElementData({
+                elementStates: {section: {}, firstName: {error}},
+            }));
+            fireEvent.click(screen.getByRole('button', {name: 'Weiter'}));
+            await waitFor(() => expect(field()).toHaveAccessibleDescription(error), {timeout: 2000});
+        };
+        fireEvent.change(field(), {target: {value: 'M'}});
+        await validate('Geben Sie mindestens zwei Zeichen ein.');
+        await discardPreviewInputs();
+        await waitFor(() => expect(field()).toBeEnabled());
+        expect(field()).toHaveValue('');
+        expect(field()).not.toHaveAttribute('aria-invalid', 'true');
+        expect(screen.queryByText('Geben Sie mindestens zwei Zeichen ein.')).toBeNull();
+
+        await validate('Geben Sie Ihren Vornamen ein.');
+        expect(derive.mock.lastCall?.[3]).toEqual({});
+    });
+
+    it('ignores a pending calculation from the discarded preview, including in the developer tools', async () => {
+        const {field, derive} = await renderFormPreview({withDependency: true});
+        const previous = Promise.withResolvers<DerivedRuntimeElementData>();
+        derive.mockClear().mockReturnValueOnce(previous.promise);
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        expect(derive).toHaveBeenCalledOnce();
+        await discardPreviewInputs();
+        await waitFor(() => expect(field()).toBeEnabled());
+
+        await act(async () => previous.resolve(createDerivedRuntimeElementData({effectiveValues: {firstName: 'Marie'}})));
+        expect(field()).toHaveValue('');
+        expect(screen.getByLabelText('Laufzeitdaten')).toHaveTextContent('{}');
+    });
+
+    it('does not advance the new preview when validation from the discarded step finishes', async () => {
+        const {field, derive} = await renderFormPreview();
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        const validation = Promise.withResolvers<DerivedRuntimeElementData>();
+        derive.mockClear().mockReturnValueOnce(validation.promise);
+        fireEvent.click(screen.getByRole('button', {name: 'Weiter'}));
+        expect(derive).toHaveBeenCalledOnce();
+        await discardPreviewInputs();
+        // Let the response arrive after the minimum duration of the validation indicator.
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+        await act(async () => validation.resolve(createDerivedRuntimeElementData()));
+        expectActionTypeNotDispatched('stepper/nextStep');
+        expect(field()).toHaveValue('');
+    });
+
+    it('stops preparing a test submission when its preview is discarded', async () => {
+        const {field} = await renderFormPreview({singleStep: true});
+        const costs = Promise.withResolvers<FormTriggerCostCalculationResponseV1>();
+        vi.mocked(FormTriggerApiService.prototype.calculateCosts).mockReturnValueOnce(costs.promise);
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        vi.useFakeTimers();
+        try {
+            fireEvent.click(screen.getByRole('button', {name: 'Angaben übermitteln'}));
+            await act(() => vi.advanceTimersByTimeAsync(1200));
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(FormTriggerApiService.prototype.calculateCosts).toHaveBeenCalledOnce();
+        await discardPreviewInputs();
+        await act(async () => costs.resolve({
+            totalCost: 0, hasTaxes: false, paymentItems: [], paymentProviderName: '',
+        }));
+        expect(FormTriggerApiService.prototype.submitForm).not.toHaveBeenCalled();
+        expect(field()).toHaveValue('');
+    });
+
+    it('reports a failed identity reset and keeps the cleared preview usable', async () => {
+        const {field, clearIdentity} = await renderFormPreview();
+        clearIdentity.mockResolvedValueOnce(new Response(null, {status: 500}));
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        await discardPreviewInputs();
+        expectSnackbar('Die Identitäten für den Formulartest konnten nicht zurückgesetzt werden.');
+        expect(field()).toHaveValue('');
+        await waitFor(() => expect(field()).toBeEnabled());
+    });
+
+    it('keeps the preview inputs and identities when discard is cancelled', async () => {
+        const {field, derive, clearIdentity} = await renderFormPreview();
+        fireEvent.change(field(), {target: {value: 'Marie'}});
+        derive.mockClear();
+        mocks.confirm.mockResolvedValueOnce(false);
+        await discardPreviewInputs();
+        expect(field()).toHaveValue('Marie');
+        expect(clearIdentity).not.toHaveBeenCalled();
+        expect(derive).not.toHaveBeenCalled();
+    });
+
     it('derives element data imported through the developer tools', async () => {
         mocks.devToolsTab = 0;
         await renderLoadedEditor();
@@ -1369,6 +1566,60 @@ describe('FormNodeEditorPage', () => {
         expectActionTypeDispatched('shell/clearLoadingMessage');
     });
 });
+
+function firstSectionVisibility(visible: boolean) {
+    return createDerivedRuntimeElementData({elementStates: {first: {visible}}});
+}
+
+async function renderConditionalPreview(initial: Promise<DerivedRuntimeElementData>) {
+    mocks.withRealPreview = true;
+    mocks.dispatch.mockImplementation(stepper.dispatch);
+    const form = createFormLayout([
+        {
+            id: 'first', type: ElementType.Step, title: 'Vorname',
+            visibility: {type: 'NoCode', referencedIds: ['lastName']},
+            children: [{id: 'firstName', type: ElementType.Text, label: 'Vorname'}],
+        },
+        {
+            id: 'second', type: ElementType.Step, title: 'Nachname',
+            children: [{id: 'lastName', type: ElementType.Text, label: 'Nachname'}],
+        },
+    ]);
+    vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(form));
+    const derive = vi.mocked(ProcessNodeApiService.prototype.deriveUiDefinition).mockReturnValueOnce(initial);
+    const clearIdentity = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', clearIdentity);
+    await renderDraftEditor();
+    return {derive, clearIdentity};
+}
+
+async function renderFormPreview({withDependency = false, singleStep = false} = {}) {
+    mocks.withRealPreview = true;
+    mocks.devToolsTab = 0;
+    const form = createFormLayout([
+        {
+            id: 'section', type: ElementType.Step, title: 'Abschnitt',
+            children: [{id: 'firstName', type: ElementType.Text, label: 'Vorname', required: true}],
+        },
+        ...(singleStep ? [] : [{
+            id: 'second', type: ElementType.Step, title: 'Ende', children: [],
+            ...(withDependency ? {visibility: {type: 'NoCode', referencedIds: ['firstName']}} : {}),
+        }]),
+    ]);
+    vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(form));
+    const clearIdentity = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, {status: 204}));
+    vi.stubGlobal('fetch', clearIdentity);
+    await renderDraftEditor();
+    const field = () => screen.getByRole('textbox', {name: /Vorname/});
+    await waitFor(() => expect(field()).toBeEnabled());
+    return {field, derive: vi.mocked(ProcessNodeApiService.prototype.deriveUiDefinition), clearIdentity};
+}
+
+async function discardPreviewInputs() {
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', {name: 'Weitere Optionen'}));
+    fireEvent.click(await screen.findByRole('menuitem', {name: 'Eingaben verwerfen'}));
+    await waitFor(() => expect(screen.queryByRole('menuitem', {name: 'Eingaben verwerfen'})).toBeNull());
+}
 
 async function renderLoadedEditor(): Promise<void> {
     render(<FormNodeEditorPage/>);

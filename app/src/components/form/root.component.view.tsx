@@ -108,10 +108,16 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
     // Create a ref for each step to allow scrolling to the step when it becomes active.
     const stepRefs = useRef(allVisibleSteps.map(() => React.createRef<HTMLDivElement>()));
 
+    const formRef = useRef<HTMLElement>(null);
     const [isBusyNavigating, setIsBusyNavigating] = useState(false);
     const [hasSteppedOnce, setHasSteppedOnce] = useState(false);
 
     useEffect(() => {
+        // Conditional sections can still be missing until the first derivation settles.
+        if (isBusy && previousVisibleStepIdsRef.current == null) {
+            return;
+        }
+
         // Keep the persisted step index aligned with mutable editor structures.
         // If the active step still exists, stay on it; otherwise fall back to the same index or the last available step.
         if (activeStepIndex != null && activeStepIndex !== currentStep) {
@@ -124,6 +130,7 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
         activeStepIndex,
         currentStep,
         dispatch,
+        isBusy,
         visibleStepIds,
     ]);
 
@@ -140,6 +147,11 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
             [currentStepElement.id],
             (children ?? []).filter((step) => step.id !== currentStepElement.id).map((step) => step.id),
         );
+
+        // A preview reset can unmount this form during validation. Never advance or submit its replacement.
+        if (formRef.current == null) {
+            return;
+        }
 
         const currentPageHasErrors = hasAnyErrorRecursivelyInParent(
             currentStepElement,
@@ -175,7 +187,7 @@ export function RootComponentView(props: BaseViewProps<FormLayoutElement, void>)
     };
 
     return (
-        <main role="main">
+        <main ref={formRef} role="main">
             <span
                 aria-live="polite"
                 className="visually-hidden"

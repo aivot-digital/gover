@@ -177,7 +177,9 @@ export const ElementDerivationContext = forwardRef<
 
     const dispatch = useAppDispatch();
 
-    const [mode, setMode] = useState<'deriving' | 'busy' | 'idle'>('idle');
+    const [mode, setMode] = useState<'initial' | 'deriving' | 'busy' | 'idle'>('initial');
+    // The preview can enable derivation after clearing identities. Cover the render before the effect starts.
+    const isBusy = disabled || mode === 'busy' || (mode === 'initial' && deriveOnMount && onDerive != null);
 
     const [derivationTriggerIdQueue, setDerivationTriggerIdQueue] = useState<string[]>([]);
 
@@ -482,7 +484,7 @@ export const ElementDerivationContext = forwardRef<
             >
                 <ViewDispatcherComponent
                     element={element}
-                    isBusy={mode === 'busy' || (disabled ?? false)}
+                    isBusy={isBusy}
                     isDeriving={mode === 'deriving'}
                     authoredElementValues={authoredElementValues}
                     derivedData={derivedData}
