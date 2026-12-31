@@ -287,7 +287,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 - **Korrektur anfordern.** Die Beteiligten erhalten eine Nachricht mit einem Link. Wird die Nachricht vor dem Versand geprüft, sieht die prüfende Person zuerst Betreff und Nachricht und versendet sie dann mit **„Nachricht versenden“**. Mit **„Zurück zur Prüfung“** ändert sie ihre Bewertungen. Sie wählen zu jeder Angabe, die sie bearbeiten dürfen, ob sie diese ändern oder beibehalten. Eine beanstandete Angabe behalten sie nur mit einem Kommentar bei. Einer Korrektur, die zur Einigung vorgelegt wurde, stimmen sie zu, sie ändern die Angabe oder widersprechen mit einem Kommentar. Einen optionalen **„Hinweis an Beteiligte“** setzt Prosuna unter den Nachrichtentext und zeigt ihn auch in der Aufgabe der Beteiligten. Danach geht die Aufgabe möglichst an dieselbe Person zurück. Geänderte und kommentierte Felder müssen neu bewertet werden.
                 - **Endgültig ablehnen.** Die Prüfung endet ohne weitere Korrektur. Mindestens eine Angabe ist nicht als korrekt bewertet oder Beteiligte haben einer Korrektur widersprochen. Der Vorgang folgt dem Ausgang **„Abgelehnt“**.
 
-                Widersprechen die Beteiligten einer Korrektur, die geeint werden muss, können Sie die Angabe nicht als korrekt bewerten. Korrigieren Sie sie erneut oder legen Sie sie mit **„Korrektur durch …“** und einem Kommentar noch einmal vor.
+                Widersprechen die Beteiligten einer Korrektur, die geeint werden muss, können Sie die Angabe nicht als korrekt bewerten. Korrigieren Sie sie erneut oder legen Sie sie mit **„Korrektur durch …“** und einem Kommentar noch einmal vor. Dasselbe gilt, wenn die Beteiligten in einer Feldgruppe nur andere Angaben ändern als die, die Sie korrigiert haben.
 
                 Haben Sie eine automatische Beendigung bei Fristüberschreitung eingerichtet, kann die Aufgabe stattdessen ohne Entscheidung enden. Der Vorgang folgt dann dem Ausgang **„Prüfungsfrist überschritten“** oder **„Korrekturfrist überschritten“**.
 
@@ -2612,8 +2612,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * Adds the rows that only an array contains which the fields in the rows of a list did not address at the last hand-over.
      * Nobody has seen them yet, let alone removed them.
      *
-     * shortcut: lists inside of rows do not get these rows. {@link DataReviewWriteCheck} then stops the decision, so load
-     * them here once somebody needs such a structure.
+     * shortcut: a list inside a row does not get them after a hand-over. {@link DataReviewWriteCheck} then stops the
+     * decision, so load them here once somebody needs such a structure.
      */
     private void addRowsOfNewArrays(@Nonnull List<BaseFormElement> inputs,
                                     @Nonnull Map<String, Object> processData,
@@ -2627,7 +2627,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             var lastList = new ReplicatingContainerLayoutElement();
             lastList.setId(list.getId());
-            lastDataKeys.entrySet().stream().filter(entry -> entry.getKey().startsWith(list.getId() + "/")).forEach(entry -> {
+            // The entry of a list without its own data key only names arrays like "jobs[*". The fields in its rows have own entries.
+            lastDataKeys.entrySet().stream().filter(entry -> entry.getKey().startsWith(list.getId() + "/") && !entry.getValue().endsWith("*")).forEach(entry -> {
                 var field = new TextInputElement();
                 field.setId(entry.getKey());
                 field.setDestinationKey(entry.getValue());

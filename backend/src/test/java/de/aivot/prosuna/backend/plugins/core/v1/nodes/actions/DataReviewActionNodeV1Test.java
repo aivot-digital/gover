@@ -3311,6 +3311,74 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    @Test
+    void arraysOfAListInsideARowStayCompleteOrStopTheDecisionWhenAGroupSwitchesBetweenThem() throws Exception {
+        for (var placeholderKey : Arrays.asList(null, "children[*].jobs[*].title")) {
+            useChildren();
+            var friends = new ReplicatingContainerLayoutElement();
+            friends.setId("friends");
+            friends.setLabel("Freunde");
+            friends.setChildren(List.of(text("name", "Name", "children[*].people[*].name"), dynamic("work",
+                    "[{...element.children[0], destinationKey: 'children[*].' + (ctx.effectiveValues.name === 'Kim' ? 'jobs' : 'next') + '[*].title'}]", text("title", "Beruf", placeholderKey))));
+            var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+            list.setDestinationKey(null);
+            list.setChildren(List.of(text("firstName", "Vorname", "children[*].firstName"), friends));
+            configuration.dataDefinition = group("data", list);
+            for (var isParticipant : List.of(false, true)) {
+                for (var peopleCount : List.of(1, 2)) {
+                    for (var jobCount : List.of(1, 3)) {
+                        var people = records("name", "Kim", peopleCount);
+                        var jobs = records("title", "Job", jobCount);
+                        var next = records("title", "Next", 4 - jobCount);
+                        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
+                                .setProcessData(new HashMap<>(Map.of("children", List.of(Map.of("firstName", "Ida", "people", people, "jobs", jobs, "next", next)))));
+                        var update = staffView().data();
+                        putInFriend(update, choice("name"), isParticipant ? "correction_needed" : "corrected");
+                        putInFriend(update, note("name"), "Laut Register");
+                        if (isParticipant) {
+                            staffEvent(EVENT_CONFIRM_REMAINING, update);
+                            staffEvent(EVENT_REQUEST_CORRECTION, staffView().data());
+                            var view = participantView();
+                            var input = view.data();
+                            putInFriend(input, choice("name"), "changed");
+                            putInFriend(input, "name", "Robin");
+                            // The first attempt shows the data of the other array.
+                            participantErrors(view, input);
+                            participantEvent(view, input);
+                            update = staffView().data();
+                        } else {
+                            putInFriend(update, "name", "Robin");
+                        }
+                        var name = placeholderKey + (isParticipant ? " participant " : " staff ") + people.size() + jobs.size() + next.size();
+                        staffEvent(EVENT_CONFIRM_REMAINING, deriveAgain(update));
+                        var before = json(task.getProcessData());
+                        if (isParticipant && next.size() > jobs.size()) {
+                            // The further records of the other array are not shown, so nobody may accept them unseen.
+                            var error = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, staffView().data()), name);
+                            assertTrue(error.getMessage().startsWith("Die Änderungen an „Kinder › Freunde“ lassen sich nicht zusammen speichern."), error.getMessage());
+                            assertEquals(before, json(task.getProcessData()), name);
+                            continue;
+                        }
+                        staffEvent(EVENT_ACCEPT, staffView().data());
+
+                        var expected = new ArrayList<>(people);
+                        expected.set(0, Map.of("name", "Robin", "ref", 1));
+                        var row = (Map<?, ?>) ((List<?>) task.getProcessData().get("children")).getFirst();
+                        assertEquals(expected, withoutEmptyRecords(row.get("people")), name);
+                        assertEquals(List.of(jobs, next), List.of(row.get("jobs"), row.get("next")), name);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void putInFriend(AuthoredElementValues data, String key, Object value) {
+        var values = rows(data).getFirst().getValues();
+        var friends = ReplicatingContainerLayoutElement._formatValue(values.getLiteral("friends"));
+        friends.getFirst().getValues().putLiteral(key, value);
+        values.putLiteral("friends", friends);
+    }
+
     /** The arrays before and after the switch have different lengths, and all of their records contain a reference. */
     @Test
     void arraysOfAnyLengthStayCompleteWhenAGroupInARowSwitchesBetweenThem() throws Exception {
