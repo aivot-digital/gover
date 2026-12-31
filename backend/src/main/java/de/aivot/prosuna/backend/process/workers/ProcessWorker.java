@@ -536,7 +536,7 @@ public class ProcessWorker {
         ProcessNodeExecutionInitContext<NodeConfig> context = null;
         ProcessNodeExecutionResult result = null;
         ProcessNodeExecutionException failure = null;
-        try (var ignoredChanges = ScriptChangeGuard.readOnly();
+        try (var ignoredChanges = ScriptChangeGuard.readOnly(change -> whileExecuting(instanceId, taskId, task -> change.run()));
              var ignoredRequests = ExternalRequestGuard.startWith(request -> startWhileExecuting(instanceId, taskId, request))) {
             try {
                 if (staffCall == null) {

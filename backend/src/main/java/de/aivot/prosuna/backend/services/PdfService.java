@@ -180,6 +180,9 @@ public class PdfService {
                                 formLayoutElement,
                                 submission,
                                 new ElementDerivationOptions()
+                                        // The submission contains the derived values. Their scripts may change data and
+                                        // could return something else than the customer has seen.
+                                        .setSkipValuesForElementIds(java.util.List.of(ElementDerivationOptions.ALL_ELEMENTS))
                                         .setSkipErrorsForElementIds(java.util.List.of(ElementDerivationOptions.ALL_ELEMENTS))
                         ),
                         new IdentityDataMap(), // TODO: Load identities for this

@@ -45,6 +45,7 @@ import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
 import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.services.StoredWorkSignals;
@@ -1598,6 +1599,43 @@ class ProcessExecutionPostgresTest {
         assertEquals(4, rejected.get());
         assertEquals(2, sql.queryForObject("select count(*) from data_object_items where data::text not like '%alt%'", Integer.class));
         finishCalls();
+    }
+
+    /** Scripts of a submitted form may change data, but the task can end while such a script waits for a response. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void permittedScriptChangesAreNotStoredOnceTheTaskHasEnded(boolean terminated) throws Exception {
+        sql.update("insert into data_object_schemas (key, name, description, id_gen, schema) values (?, 'Anträge', '', '__UUID__', '{\"type\": 3, \"id\": \"root\", \"children\": []}')", "antraege-" + terminated);
+        var derivation = mock(ElementDerivationService.class);
+        when(derivation.derive(any(ElementDerivationRequest.class))).thenAnswer(call -> DerivedRuntimeElementData.empty());
+        var script = new DataObjectJavascriptV1(new DataObjectSchemaService(schemas),
+                new DataObjectItemService(items, schemas, derivation, new AuthoredInputValueService(JsonMapperTestUtils.createMapper())));
+        when(templateHttp.get(any(), any())).thenAnswer(call -> {
+            if (terminated) intervene(slow.lastInstanceId, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new HttpResponseImpl<>(200, "ok");
+        });
+        var created = new CopyOnWriteArrayList<Boolean>();
+        slow.storing = context -> {
+            try (var ignored = ScriptChangeGuard.allowChanges(); var engine = new JavascriptEngine(script, new HttpJavascriptV1(templateHttp))) {
+                engine.evaluateCode(new JavascriptCode().setCode(
+                        "_http_v1.get('https://example.org/1', {}); _data_objects_v1.create('antraege-" + terminated + "', {})"));
+                created.add(true);
+            } catch (JavascriptException exception) {
+                // The derivation of a form only records the error of a script.
+                created.add(false);
+            } catch (Exception exception) {
+                throw new AssertionError(exception);
+            }
+            assertThrows(ScriptChangeRejectedException.class, ScriptChangeGuard::requireChangesAllowed);
+        };
+        var id = startSlowCall();
+
+        finishCalls();
+
+        assertEquals(List.of(!terminated), created);
+        assertEquals(List.of(terminated ? ProcessTaskStatus.Aborted : ProcessTaskStatus.Completed), taskStatuses(id));
+        // The other tests share the database and count all rows.
+        assertEquals(terminated ? 0 : 1, sql.update("delete from data_object_items where schema_key = ?", "antraege-" + terminated));
     }
 
     /** There are three attempts, so after three lost acknowledgements only the fallback is left. */

@@ -744,7 +744,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
 
         context.reportStep(ProcessTaskExecutionStep.CreatingDocument);
         byte[] pdfBytes;
-        // The copy derives the form again.
+        // The copy derives the visibility and the overrides of the form again.
         try (var ignored = ScriptChangeGuard.allowChanges()) {
             pdfBytes = pdfService.generateCustomerSummary(
                     configuration.formLayout,
