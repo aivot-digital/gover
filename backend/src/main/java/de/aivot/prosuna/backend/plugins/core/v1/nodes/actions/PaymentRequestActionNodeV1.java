@@ -490,27 +490,26 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
                 context.getCurrentProcessExecutionData()
         );
 
-        var assigneeUserId = assignmentContextAssigneeResolverService
-                .resolveAssignee(
-                        context.getThisNode().getProcessId(),
-                        context.getThisNode().getProcessVersion(),
-                        context.getThisProcessInstance().getId(),
-                        context.getThisNode().getId(),
-                        context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessInstanceTaskId(),
-                        context.getThisProcessInstance().getAssignedUserId(),
-                        manualContent.assignmentContext,
-                        List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
-                )
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Im verantwortlichen Personenkreis wurde keine berechtigte Person gefunden, die die Zahlungsaufforderung bearbeiten kann."
-                ));
-
         var runtimeData = new LinkedHashMap<>(context.getThisTask().getRuntimeData());
         runtimeData.put(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload);
 
         return ProcessNodeExecutionResultTaskAssigned
-                .of(assigneeUserId)
+                // The instance can have been reassigned since the element started.
+                .of(currentInstance -> assignmentContextAssigneeResolverService
+                        .resolveAssignee(
+                                context.getThisNode().getProcessId(),
+                                context.getThisNode().getProcessVersion(),
+                                currentInstance.getId(),
+                                context.getThisNode().getId(),
+                                context.getThisTask().getId(),
+                                context.getThisTask().getPreviousProcessInstanceTaskId(),
+                                currentInstance.getAssignedUserId(),
+                                manualContent.assignmentContext,
+                                List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
+                        )
+                        .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
+                                "Im verantwortlichen Personenkreis wurde keine berechtigte Person gefunden, die die Zahlungsaufforderung bearbeiten kann."
+                        )))
                 .setNewDeadlineKey(MESSAGE_DISPATCH_DEADLINE.key())
                 .setRuntimeData(runtimeData);
     }

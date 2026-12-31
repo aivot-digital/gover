@@ -58,6 +58,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidDataType;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionMissingValue;
@@ -384,7 +385,7 @@ class PaymentRequestActionNodeV1Test {
                 eq(NODE_ID),
                 eq(TASK_ID),
                 isNull(),
-                isNull(),
+                eq("owner-by-then"),
                 same(configuration.messageConfig.manualContent.assignmentContext),
                 eq(List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK))
         )).thenReturn(Optional.of("staff-1"));
@@ -395,7 +396,12 @@ class PaymentRequestActionNodeV1Test {
         );
         assertEquals("messageDispatch", result.getNewDeadlineKey());
 
+        // Staff can reassign the instance until the assignment is stored.
+        verifyNoInteractions(assignmentContextAssigneeResolverService);
+        result.selectAssignee(processInstance(identity).setAssignedUserId("owner-by-then"));
         assertEquals("staff-1", result.getAssignedUserId());
+        assertEquals("Im verantwortlichen Personenkreis wurde keine berechtigte Person gefunden, die die Zahlungsaufforderung bearbeiten kann.",
+                assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> result.selectAssignee(processInstance(identity))).getMessage());
         assertEquals(paymentPayload, result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD));
         assertNull(result.getProcessData());
         assertNull(result.getCommunicationRequest());
