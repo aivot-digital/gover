@@ -82,7 +82,7 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
             if (!item.requiresUpload() || StringUtils.toNullableTrimmedString(item.getName()) == null) {
                 continue;
             }
-            var originalFileName = Objects.requireNonNullElse(StringUtils.toNullableTrimmedString(item.getOriginalFileName()), item.getName());
+            var originalFileName = Objects.requireNonNull(item.resolveSelectedFileName());
             var storedFileName = resolveStoredFileName(originalFileName, index + 1, usedFileNames);
             usedFileNames.add(storedFileName);
             formattedItems.set(index, new FileUploadInputElementItem()

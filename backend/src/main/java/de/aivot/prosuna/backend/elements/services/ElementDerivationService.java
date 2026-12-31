@@ -225,10 +225,11 @@ public class ElementDerivationService {
         }
 
         elementDataTransformService.findRowConflicts(
-                request.element(),
+                List.of(request.element()),
                 derivedData,
                 request.processExecutionData().getProcessData(),
-                options.getPrefilledValues()
+                options.getPrefilledValues(),
+                List.of()
         ).forEach(conflict -> {
             if (conflict.state().getError() == null && !options.containsSkipErrors(conflict.list().getId())) {
                 conflict.state().setError(conflict.decidingList() == null

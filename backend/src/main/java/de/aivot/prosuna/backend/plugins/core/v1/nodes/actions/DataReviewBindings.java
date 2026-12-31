@@ -32,17 +32,21 @@ import java.util.stream.Stream;
  * @param inputFields  the field that contained each input, see {@link DataReviewForm#inputFields}. A rating covers the
  *                     inputs that its field contained.
  * @param computedRows the IDs of the rows that lists took from their default, by the key of the list
+ * @param shownRows    the rows that the form received last for the lists whose rows can change without an edit of the list,
+ *                     by the key of the list. What differs from them was entered by somebody.
  */
-record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<String, String> inputFields, @Nonnull Map<String, Set<String>> computedRows) {
+record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<String, String> inputFields, @Nonnull Map<String, Set<String>> computedRows,
+                          @Nonnull Map<String, Object> shownRows) {
     static final String FIELD_ID = DataReviewForm.id("bindings");
     static final String REVIEWED = "reviewed";
     static final String INTERNAL = "internal";
     private static final String INPUTS = "inputs";
     private static final String INPUT_FIELDS = "inputFields";
     private static final String COMPUTED_ROWS = "computedRows";
+    private static final String SHOWN_ROWS = "shownRows";
     private static final String REPLACED = "replaced";
 
-    static final DataReviewBindings NONE = new DataReviewBindings(Map.of(), Map.of(), Map.of());
+    static final DataReviewBindings NONE = new DataReviewBindings(Map.of(), Map.of(), Map.of(), Map.of());
 
     /** {@code null} if the form did not receive any bindings yet. */
     @Nullable
@@ -55,7 +59,11 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             map.forEach((key, ids) -> computedRows.put(String.valueOf(key), ids instanceof List<?> list
                     ? list.stream().map(String::valueOf).collect(Collectors.toCollection(TreeSet::new)) : Set.of()));
         }
-        return new DataReviewBindings(DataReviewState.texts(stored.get(INPUTS)), DataReviewState.texts(stored.get(INPUT_FIELDS)), computedRows);
+        var shownRows = new TreeMap<String, Object>();
+        if (stored.get(SHOWN_ROWS) instanceof Map<?, ?> map) {
+            map.forEach((key, rows) -> shownRows.put(String.valueOf(key), rows));
+        }
+        return new DataReviewBindings(DataReviewState.texts(stored.get(INPUTS)), DataReviewState.texts(stored.get(INPUT_FIELDS)), computedRows, shownRows);
     }
 
     /**
@@ -80,6 +88,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         stored.put(INPUT_FIELDS, new TreeMap<>(inputFields));
         stored.put(COMPUTED_ROWS, computedRows.entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue()), (first, second) -> first, TreeMap::new)));
+        stored.put(SHOWN_ROWS, new TreeMap<>(shownRows));
         if (!replacedFields.isEmpty()) {
             stored.put(REPLACED, List.copyOf(replacedFields));
         }
@@ -95,7 +104,12 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
             all.addAll(current);
             return all;
         }));
-        return new DataReviewBindings(inputs, inputFields, rows);
+        return new DataReviewBindings(inputs, inputFields, rows, shownRows);
+    }
+
+    @Nonnull
+    DataReviewBindings withShownRows(@Nonnull Map<String, Object> currentRows) {
+        return new DataReviewBindings(inputs, inputFields, computedRows, currentRows);
     }
 
     /**
@@ -115,7 +129,7 @@ record DataReviewBindings(@Nonnull Map<String, String> inputs, @Nonnull Map<Stri
         // Inputs that wrongly share their ID get all of their bindings, so that they do not replace each other each time.
         var found = new TreeMap<String, Set<String>>();
         sections.forEach((section, definition) -> collect(DataReviewForm.displayedInputs(definition, states), section, "", "", states, found));
-        var current = new DataReviewBindings(new TreeMap<>(inputs), new TreeMap<>(DataReviewForm.inputFields(sections.get(REVIEWED), states)), computedRows);
+        var current = new DataReviewBindings(new TreeMap<>(inputs), new TreeMap<>(DataReviewForm.inputFields(sections.get(REVIEWED), states)), computedRows, shownRows);
         found.forEach((key, bindings) -> current.inputs.put(key, String.join("|", bindings)));
         // Fields that are hidden for now keep their inputs, so that their ratings can come back with them.
         inputFields.forEach((key, field) -> {

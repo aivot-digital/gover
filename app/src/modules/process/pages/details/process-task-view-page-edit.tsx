@@ -90,6 +90,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const latestTaskInputDataRef = useRef<AuthoredElementValues>({});
     const lastPersistedTaskInputDataRef = useRef<AuthoredElementValues>({});
     const rejectedEventPayloadRef = useRef<AuthoredElementValues>({});
+    const rejectedDerivedDataRef = useRef<DerivedRuntimeElementData>(undefined);
     const pendingOfflineRetryRef = useRef(false);
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
@@ -705,8 +706,6 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
                 if (updatedTask.status === ProcessTaskStatus.Running || updatedTask.status === ProcessTaskStatus.InProgress ||
                     updatedTask.status === ProcessTaskStatus.AwaitingStaff) {
-                    // The errors only name the rejected fields, so the form tells which fields each row shows.
-                    const displayedData = derivationContextRef.current?.derivedData;
                     refresh();
                     setTaskView(updatedTaskView);
                     // Events may change the values without validating them, so the errors of unchanged fields still apply.
@@ -716,7 +715,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                             updatedTaskView.layout,
                             rejectedEventPayloadRef.current,
                             updatedTaskView.data,
-                            displayedData,
+                            // The errors only name the rejected fields, so the form tells which fields and values each row had.
+                            rejectedDerivedDataRef.current,
                             true,
                         ),
                     ));
@@ -756,6 +756,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                         eventPayload = latestTaskInputDataRef.current;
                     }
                     rejectedEventPayloadRef.current = eventPayload;
+                    rejectedDerivedDataRef.current = derivationContextRef.current?.derivedData;
                     setDerivedErrors(err.details);
                     return;
                 }

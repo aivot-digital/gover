@@ -80,7 +80,8 @@ export function TableFieldComponentView(props: BaseViewProps<TableFieldElement, 
     const handleCellEdit = (newRow: GridValidRowModel, oldRow: GridValidRowModel, params: {
         rowId: GridRowId;
     }) => {
-        const processedRow: Record<string, string | number | null> = {};
+        // The row can have values that the table does not show.
+        const processedRow: Record<string, string | number | null> = {...(value ?? [])[params.rowId as number]};
         for (const field of fields ?? []) {
             if (field.key == null) {
                 continue;

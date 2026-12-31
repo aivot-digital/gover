@@ -91,19 +91,6 @@ describe('FileUploadView', () => {
         expect(setValue).toHaveBeenCalledWith([earlierDocument, newUpload]);
     });
 
-    it('takes a missing size from the stored attachment and shows none if it is unknown', () => {
-        const attachments = [{key: 'first', sizeInBytes: 2048}] as ProcessInstanceAttachmentEntity[];
-        renderView([
-            {name: 'Anlage-1.pdf', size: null, uri: 'process-instance-attachment:first'},
-            {name: 'Anlage-2.pdf', size: null, uri: 'process-instance-attachment:second'},
-        ], vi.fn(), undefined, undefined, {}, attachments);
-
-        expect(screen.getByText('Anlage-1.pdf')).toBeVisible();
-        expect(screen.getByText('2 KB')).toBeVisible();
-        expect(screen.getByText('Anlage-2.pdf')).toBeVisible();
-        expect(screen.queryByText(/Bytes/)).not.toBeInTheDocument();
-    });
-
     it('lets unlocked fields remove every stored upload if the surrounding view keeps earlier versions', () => {
         const setValue = vi.fn();
         const {unmount} = renderView([earlierDocument], setValue, 'all');
@@ -139,6 +126,19 @@ describe('FileUploadView', () => {
         expect(screen.queryByRole('button', {name: /entfernen/})).not.toBeInTheDocument();
         fireEvent.click(button);
         await waitFor(() => expect(download).toHaveBeenCalledWith('earlier'));
+    });
+
+    it('takes a missing size from the stored attachment and shows none if it is unknown', () => {
+        const attachments = [{key: 'first', sizeInBytes: 2048}] as ProcessInstanceAttachmentEntity[];
+        renderView([
+            {name: 'Anlage-1.pdf', size: null, uri: 'process-instance-attachment:first'},
+            {name: 'Anlage-2.pdf', size: null, uri: 'process-instance-attachment:second'},
+        ], vi.fn(), undefined, undefined, {}, attachments);
+
+        expect(screen.getByText('Anlage-1.pdf')).toBeVisible();
+        expect(screen.getByText('2 KB')).toBeVisible();
+        expect(screen.getByText('Anlage-2.pdf')).toBeVisible();
+        expect(screen.queryByText(/Bytes/)).not.toBeInTheDocument();
     });
 
     it('protects stored uploads outside of task views', () => {
