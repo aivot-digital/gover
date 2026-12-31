@@ -24,6 +24,9 @@ export enum BayernIdAttribute {
     AssertionProvedBy = 'assertion_proved_by',
     ApiVersion = 'api_version',
     ApplicationId = 'application_id',
+    DeMail = 'de_mail',
+    FreeTextAddress = 'free_text_address',
+    Mfa = 'mfa',
 }
 
 export enum BundIdAttribute {
@@ -52,6 +55,9 @@ export enum BundIdAttribute {
     AssertionProvedBy = 'assertion_proved_by',
     ApiVersion = 'api_version',
     ApplicationId = 'application_id',
+    DeMail = 'de_mail',
+    FreeTextAddress = 'free_text_address',
+    Mfa = 'mfa',
 }
 
 export enum MukAttribute {
@@ -84,6 +90,30 @@ export enum MukAttribute {
     ElsterDatenkranzTyp = 'elster_datenkranz_typ',
     TrustLevelIdentification = 'trust_level_identification',
     TrustLevelAuthentication = 'trust_level_authentication',
+    Email = 'email',
+    ElsterIstTestkonto = 'elster_ist_testkonto',
+    OrgTradeName = 'org_trade_name',
+    OrgPostboxNumber = 'org_postbox_number',
+    ElsterPseudonymOzgPlusPostfach = 'elster_pseudonym_ozg_plus_postfach',
+    ElsterPseudonymAutorisierungsmodul = 'elster_pseudonym_autorisierungsmodul',
+    PersonGivenName = 'person_given_name',
+    PersonFamilyName = 'person_family_name',
+    PersonTitle = 'person_title',
+    PersonNamePrefix = 'person_name_prefix',
+    PersonNameSuffix = 'person_name_suffix',
+    PersonDateOfBirth = 'person_date_of_birth',
+    PersonPlaceOfBirth = 'person_place_of_birth',
+    PersonCountryOfBirth = 'person_country_of_birth',
+    PersonBirthName = 'person_birth_name',
+    PersonAddressType = 'person_address_type',
+    PersonStreet = 'person_street',
+    PersonBuilding = 'person_building',
+    PersonPostboxNumber = 'person_postbox_number',
+    PersonZipCode = 'person_zip_code',
+    PersonCity = 'person_city',
+    PersonCityDistrict = 'person_city_district',
+    PersonAddressAddition = 'person_address_addition',
+    PersonCountry = 'person_country',
 }
 
 export enum ShIdAttribute {
@@ -106,7 +136,7 @@ export enum ShIdAttribute {
     Mobilephone = 'mobilephone',
     PreferredLanguage = 'preferred_language',
     OrgCompanyName = 'org_company_name',
-    OrgOrganizationUnit = 'org_organization_unit',
+    OrgCompanyUnit = 'org_company_unit',
     OrgRegisterNumber = 'org_register_number',
     OrgRegisterCourt = 'org_register_court',
     OrgContactMail = 'org_contact_mail',
@@ -123,4 +153,12 @@ export enum ShIdAttribute {
     PreferredUsername = 'preferred_username',
     DataportInboxId = 'dataport_inbox_id',
     DataportServicekontoType = 'dataport_servicekonto_type',
+    Nationality = 'nationality',
+    DocumentType = 'document_type',
+    Fax = 'fax',
+    OrgContactFax = 'org_contact_fax',
+    OrgCompanyNameTrustLevel = 'org_company_name_trust_level',
+    OrgAddressTrustLevel = 'org_address_trust_level',
+    OrgRegisterNumberTrustLevel = 'org_register_number_trust_level',
+    OrgRegisterCourtTrustLevel = 'org_register_court_trust_level',
 }

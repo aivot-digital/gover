@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.triggers.webhook;
 
 import de.aivot.prosuna.backend.ServerConfiguration;
+import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
@@ -75,6 +76,7 @@ public class WebhookTriggerControllerV1 {
     private final JavascriptEngineFactoryService javascriptEngineFactoryService;
     private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
     private final SecretService secretService;
+    private final AVService avService;
 
     @Autowired
     public WebhookTriggerControllerV1(ProcessInstanceService processInstanceService,
@@ -87,7 +89,8 @@ public class WebhookTriggerControllerV1 {
                                       ProcessNodeDefinitionService processNodeDefinitionService,
                                       JavascriptEngineFactoryService javascriptEngineFactoryService,
                                       ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
-                                      SecretService secretService) {
+                                      SecretService secretService,
+                                      AVService avService) {
         this.processInstanceService = processInstanceService;
         this.processTestClaimRepository = processTestClaimRepository;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
@@ -99,6 +102,7 @@ public class WebhookTriggerControllerV1 {
         this.javascriptEngineFactoryService = javascriptEngineFactoryService;
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.secretService = secretService;
+        this.avService = avService;
     }
 
 
@@ -309,13 +313,16 @@ public class WebhookTriggerControllerV1 {
         // Check if authentication is required and valid
         checkAuthentication(config, authToken, authorizationHeader);
 
-        // A file above the storage limit is the caller's to correct, so it must not leave a failed instance behind.
-        processInstanceAttachmentService.requireWithinMaxFileSize(files
+        // A file above the storage limit, of the wrong type or with malware is the caller's to correct, so it must not
+        // leave a failed instance behind.
+        var receivedFiles = files
                 .values()
                 .stream()
                 .filter(Objects::nonNull)
                 .flatMap(List::stream)
-                .toList());
+                .toList();
+        processInstanceAttachmentService.requireWithinMaxFileSize(receivedFiles);
+        avService.testMultipartFiles(receivedFiles.toArray(MultipartFile[]::new));
         var fileNames = resolveFileNames(files);
 
         // The initial payload becomes node data that staff and later nodes can read, so the credentials of the call

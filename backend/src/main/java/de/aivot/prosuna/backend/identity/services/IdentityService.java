@@ -133,12 +133,19 @@ public class IdentityService {
         }
     }
 
-    /** Stores a direct email identity and replaces any previous identity for the same form slot. */
+    /**
+     * Stores a direct email identity and replaces any previous identity for the same form slot.
+     *
+     * @param requiresConfirmation Whether the identity stays pending until {@link #confirmEmailIdentity} is called. Like a
+     *                             pending provider authentication, it has no identity data until then, so
+     *                             {@link #getIdentityDataMap} does not return it.
+     */
     @Nonnull
     public IdentityCacheEntity setEmailIdentity(@Nullable String preexistingIdentitySessionId,
                                                 @Nonnull Integer relatedProcessNodeId,
                                                 @Nonnull String identityId,
-                                                @Nullable String rawEmailAddress) {
+                                                @Nullable String rawEmailAddress,
+                                                boolean requiresConfirmation) {
         var sessionId = StringUtils.isNullOrEmpty(preexistingIdentitySessionId)
                 ? generateSessionId()
                 : preexistingIdentitySessionId;
@@ -155,13 +162,39 @@ public class IdentityService {
                 emailAddress,
                 "",
                 "",
-                Map.of("email", emailAddress),
+                requiresConfirmation ? null : Map.of("email", emailAddress),
                 null,
                 null
         );
 
         deleteOtherIdentitiesForSlot(identity, true);
         return identityCacheRepository.save(identity);
+    }
+
+    /** Finds the direct email identity of a slot, including one that is still waiting for its confirmation. */
+    @Nonnull
+    public Optional<IdentityCacheEntity> findEmailIdentity(@Nullable String identitySessionId,
+                                                           @Nonnull Integer relatedProcessNodeId,
+                                                           @Nonnull String identityId) {
+        if (StringUtils.isNullOrEmpty(identitySessionId)) {
+            return Optional.empty();
+        }
+
+        return identityCacheRepository
+                .findAllBySessionIdAndRelatedProcessNodeId(identitySessionId, relatedProcessNodeId)
+                .stream()
+                .filter(identity -> identity.getType() == IdentityType.Email)
+                .filter(identity -> Objects.equals(identity.getIdentityId(), identityId))
+                .findFirst();
+    }
+
+    /** Completes a pending email identity. The caller must have checked the code sent to its address. */
+    @Nonnull
+    public IdentityCacheEntity confirmEmailIdentity(@Nonnull IdentityCacheEntity identity) {
+        rotateIdentitySessionId(identity);
+        return identityCacheRepository.save(identity
+                .setEmailConfirmed(true)
+                .setIdentityData(Map.of("email", Objects.requireNonNull(identity.getEmailAddress()))));
     }
 
     /** Clears one identity slot and reports whether the session still contains another identity. */

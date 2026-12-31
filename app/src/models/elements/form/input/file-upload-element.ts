@@ -13,7 +13,8 @@ export interface FileUploadElementItem {
     name: string;
     originalFileName?: string | null;
     uri: string;
-    size: number;
+    /** Missing if a mapping or script references a stored attachment without its size. */
+    size: number | null;
 }
 
 export function isFileUploadElementItem(obj: any): obj is FileUploadElementItem {

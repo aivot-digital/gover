@@ -1,0 +1,16 @@
+Hallo,
+
+mit diesem Code bestätigen Sie Ihre E-Mail-Adresse:
+
+[(${code})]
+
+Geben Sie den Code auf der Seite ein, auf der Sie Ihre E-Mail-Adresse angegeben haben. Er ist eine Stunde lang gültig.
+
+Geben Sie den Code nicht an andere Personen weiter. Wenn Sie keinen Code angefordert haben, können Sie diese E-Mail ignorieren.
+
+[# th:if="${mailSignature != null}"]
+
+[(${mailSignature})]
+
+[/]
+Diese Nachricht wurde automatisch versendet. Bitte nicht auf diese E-Mail antworten.

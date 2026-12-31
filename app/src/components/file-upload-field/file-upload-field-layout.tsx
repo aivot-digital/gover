@@ -203,7 +203,7 @@ export interface FileUploadListItemAction {
 export interface FileUploadListItem {
     key: string;
     name: string;
-    size: string;
+    size?: string;
     contentType?: string | null;
     detail?: string;
     actions: FileUploadListItemAction[];

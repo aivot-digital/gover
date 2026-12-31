@@ -14,12 +14,14 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.constants.IdentityQueryParameterConstants;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityCommunicationDerivationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityCommunicationSelectionRequestDTO;
@@ -65,6 +67,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.core.io.InputStreamResource;
@@ -273,19 +276,57 @@ public class CustomerProcessInstanceTaskViewController {
             @RequestParam(required = false) Map<String, List<String>> queryParameters,
             @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
             @Nonnull @Valid @RequestBody EmailIdentityRequestDTO request,
+            @Nonnull HttpServletRequest httpRequest,
             @Nonnull HttpServletResponse response
     ) throws ResponseException {
-        return executeMutation(procAccess, taskAccess, () -> setNewIdentityEmailLocked(procAccess, taskAccess, identityId, queryParameters, identitySessionId, request, response));
+        return executeMutation(procAccess, taskAccess, () -> mutateNewIdentityEmailLocked(
+                procAccess, taskAccess, identityId, queryParameters, identitySessionId, response,
+                (slot, nodeId) -> identitySlotService.setEmailIdentity(
+                        slot,
+                        identityId,
+                        identitySessionId,
+                        nodeId,
+                        request.emailAddress(),
+                        httpRequest.getRemoteAddr()
+                )
+        ));
     }
 
-    private <NodeConfig> IdentitySlotResponseDTO setNewIdentityEmailLocked(
+    @PostMapping("identities/{identityId}/email/verify/")
+    @Operation(
+            summary = "Confirm the email address of a new customer task identity",
+            description = "Confirm a directly entered email address with the one-time code sent to it. " +
+                    "A code expires after one hour or five failed attempts."
+    )
+    public <NodeConfig> IdentitySlotResponseDTO confirmNewIdentityEmail(
+            @Nonnull @PathVariable String procAccess,
+            @Nonnull @PathVariable String taskAccess,
+            @Nonnull @PathVariable String identityId,
+            @RequestParam(required = false) Map<String, List<String>> queryParameters,
+            @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
+            @Nonnull @Valid @RequestBody EmailIdentityConfirmationRequestDTO request,
+            @Nonnull HttpServletResponse response
+    ) throws ResponseException {
+        return executeMutation(procAccess, taskAccess, () -> mutateNewIdentityEmailLocked(
+                procAccess, taskAccess, identityId, queryParameters, identitySessionId, response,
+                (slot, nodeId) -> identitySlotService.confirmEmailIdentity(
+                        slot,
+                        identityId,
+                        identitySessionId,
+                        nodeId,
+                        request.code()
+                )
+        ));
+    }
+
+    private <NodeConfig> IdentitySlotResponseDTO mutateNewIdentityEmailLocked(
             @Nonnull String procAccess,
             @Nonnull String taskAccess,
             @Nonnull String identityId,
             Map<String, List<String>> queryParameters,
             @Nullable String identitySessionId,
-            @Nonnull EmailIdentityRequestDTO request,
-            @Nonnull HttpServletResponse response
+            @Nonnull HttpServletResponse response,
+            @Nonnull EmailIdentityMutation mutation
     ) throws ResponseException {
         var taskViewData = fetchTaskViewData(procAccess, taskAccess);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
@@ -295,13 +336,7 @@ public class CustomerProcessInstanceTaskViewController {
                 customerView,
                 identityId
         );
-        var result = identitySlotService.setEmailIdentity(
-                slot,
-                identityId,
-                identitySessionId,
-                taskViewData.node().getId(),
-                request.emailAddress()
-        );
+        var result = mutation.apply(slot, taskViewData.node().getId());
         response.addCookie(IdentityCookieUtils.createIdentityCookie(result.identitySessionId()));
         return result.slot();
     }
@@ -1277,6 +1312,13 @@ public class CustomerProcessInstanceTaskViewController {
     private UUID resolvePaymentConfirmationLogoAssetKey(@Nonnull VDepartmentShadowedEntity department) {
         var theme = themeService.resolveDepartmentTheme(department.getId());
         return theme.getLogoKey();
+    }
+
+    @FunctionalInterface
+    private interface EmailIdentityMutation {
+        @Nonnull
+        IdentitySlotService.IdentitySlotMutationResult apply(@Nonnull IdentityConfigElementSlot slot,
+                                                             @Nonnull Integer nodeId) throws ResponseException;
     }
 
     private record TaskViewData<NodeConfig>(
