@@ -650,7 +650,7 @@ class ProcessWorkRequestWorkerTest {
     }
 
     private ProcessTaskHandoffInvitation invitation() {
-        return new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+        return new ProcessTaskHandoffInvitation("recipient", null, "access", "Aufgabe öffnen", "communicationResult",
                 "Betreff", "Text", "Text", List.of(), now, List.of(), null, 3, null, null);
     }
 

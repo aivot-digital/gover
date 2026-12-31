@@ -139,7 +139,7 @@ class ProcessWorkRequestRepositoryTest {
     void persistsTheInvitationWithItsAssignmentAndMessage() {
         var action = new CommunicationMessageCallToAction("Information", "https://example.test/info");
         var attachment = new ProcessTaskHandoffInvitation.Attachment("file.txt", "text/plain", new byte[]{1, 2});
-        var invitation = new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+        var invitation = new ProcessTaskHandoffInvitation("recipient", null, "access", "Aufgabe öffnen", "communicationResult",
                 "Betreff", "Text", "**Text**", List.of(action), NOW, List.of(attachment), null, 3, null, "case");
         var request = requests.saveAndFlush(ProcessWorkRequestEntity.handoffInvitation(1L, 102L, invitation, NOW));
         assertEquals(1, request.countHandoffDeliveryFailure());
@@ -157,6 +157,17 @@ class ProcessWorkRequestRepositoryTest {
         assertEquals(NOW, snapshot.timestamp());
         assertEquals(List.of(action), snapshot.callToActions());
         assertArrayEquals(attachment.bytes(), snapshot.attachments().getFirst().bytes());
+    }
+
+    @Test
+    void readsInvitationsQueuedBeforeEmailRecipientsExisted() {
+        var mapper = JsonMapperTestUtils.createMapper();
+        var invitation = new ProcessTaskHandoffInvitation("recipient", null, "access", "Aufgabe öffnen", "communicationResult",
+                "Betreff", "Text", "Text", List.of(), NOW, List.of(), null, 3, null, "case");
+        var stored = (tools.jackson.databind.node.ObjectNode) mapper.readTree(mapper.writeValueAsString(invitation));
+        stored.remove("recipientEmailAddress");
+
+        assertEquals(invitation, mapper.treeToValue(stored, ProcessTaskHandoffInvitation.class));
     }
 
     private void sql(String statement) {

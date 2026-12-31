@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.identity.dtos.IdentityCommunicationSelectionRequ
 import de.aivot.prosuna.backend.identity.dtos.IdentityProviderOptionResponseDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
 import de.aivot.prosuna.backend.identity.models.IdentityAuthenticationRedirect;
+import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -652,13 +653,14 @@ public class CustomerProcessInstanceTaskViewController {
                 customerView,
                 identitySessionId
         );
-        // A task that invites a new identity has no assigned identity until it is completed. The history of this
+        var newIdentity = customerTaskIdentityService.getNewIdentity(identityState);
+        // A task that invites a new identity has no assigned identity before the first action. The history of this
         // submission names the identity the customer has just authenticated instead.
         var context = createCustomerContext(
                 taskViewData,
                 identitySessionId,
                 queryParameters,
-                resolveLoggedIdentityId(taskViewData.task(), identityState)
+                newIdentity
         );
         var logger = context.getLogger();
         var layout = customerView.layout();
@@ -752,10 +754,11 @@ public class CustomerProcessInstanceTaskViewController {
 
         var executionResult = res.get();
         var completingResult = customerTaskIdentityService.isCompletingResult(executionResult);
-        var additionalIdentities = customerTaskIdentityService.getAdditionalIdentitiesForCompletion(
-                identityState,
-                executionResult
-        );
+        // Saving a draft does not yet commit the participant to the identity they have given.
+        var savesNewIdentity = newIdentity != null && (cleanEvent != null || completingResult);
+        var additionalIdentities = savesNewIdentity
+                ? Map.of(newIdentity.identityId(), newIdentity)
+                : Map.<String, IdentityData>of();
         try {
             if (additionalIdentities.isEmpty()) {
                 processNodeExecutionResultHandler.handleResult(
@@ -1014,7 +1017,7 @@ public class CustomerProcessInstanceTaskViewController {
                 taskViewData,
                 identitySessionId,
                 queryParameters,
-                taskViewData.task().getAssignedCustomerIdentityId()
+                null
         );
     }
 
@@ -1023,15 +1026,16 @@ public class CustomerProcessInstanceTaskViewController {
             @Nonnull TaskViewData<NodeConfig> taskViewData,
             @Nullable String identitySessionId,
             @Nullable Map<String, List<String>> queryParameters,
-            @Nullable String loggedIdentityId
+            @Nullable IdentityData newIdentity
     ) {
+        var assignedIdentityId = taskViewData.task().getAssignedCustomerIdentityId();
         // The history names an identity of the process, never the session ID of the customer's browser, which is a secret.
         var logger = processNodeExecutionLoggerFactory
                 .create(
                         taskViewData.instance().getId(),
                         taskViewData.task().getId(),
                         null,
-                        loggedIdentityId
+                        assignedIdentityId != null || newIdentity == null ? assignedIdentityId : newIdentity.identityId()
                 );
 
         return new ProcessNodeExecutionContextUICustomer<>(
@@ -1042,17 +1046,9 @@ public class CustomerProcessInstanceTaskViewController {
                 new ProcessTestClaimEntity(), // TODO: Get Test Claim
                 identitySessionId,
                 taskViewData.nodeConfig(),
-                queryParameters
+                queryParameters,
+                newIdentity
         );
-    }
-
-    @Nullable
-    private static String resolveLoggedIdentityId(@Nonnull ProcessInstanceTaskEntity task,
-                                                  @Nonnull CustomerTaskIdentityService.CustomerTaskIdentityState identityState) {
-        if (task.getAssignedCustomerIdentityId() != null) {
-            return task.getAssignedCustomerIdentityId();
-        }
-        return identityState.newIdentity() == null ? null : identityState.newIdentity().identityId();
     }
 
     @Nonnull

@@ -10,8 +10,10 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAtt
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
@@ -31,6 +33,7 @@ import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinitionMetadata;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
@@ -262,12 +265,116 @@ class SimpleSignatureRequestActionNodeV1Test {
                 () -> node.onEventFromCustomerTaskView(customerContext(), new AuthoredElementValues(), new DerivedRuntimeElementData(), "other"));
         task.setAssignedCustomerIdentityId("second");
         assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> sign("Ida Beispiel"));
+        assertThrows(ResponseException.class, () -> node.getCustomerTaskView(customerContext()));
 
         configuration.recipients = List.of(recipient("missing"));
         assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> node.init(initContext()));
         configuration.recipients = List.of();
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(initContext()));
         assertEquals(node.getPorts(configuration), node.getPorts(new SimpleSignatureRequestActionNodeV1Config()));
+    }
+
+    @Test
+    void newSignersGiveTheirIdentityBeforeSigningAndAreInvitedByEmail() throws Exception {
+        configuration.recipients = List.of(newRecipient("signer_1", "eins@example.test"), newRecipient("signer_2", "zwei@example.test"));
+        var first = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, node.init(initContext()));
+        assertNull(first.getIdentityId());
+        assertEquals("eins@example.test", first.getCommunicationRequest().recipientEmailAddress());
+        applyAssignment(first);
+
+        var firstView = node.getCustomerTaskView(customerContext());
+        assertNull(firstView.requiredExistingIdentityId());
+        assertEquals("signer_1", firstView.requiredNewIdentitySlot().getId());
+        // Without an authenticated identity there is nobody the signature could belong to.
+        assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> sign("Ada Beispiel"));
+
+        var second = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, signAs("signer_1", "Ada Beispiel"));
+        assertTrue(second.isHandoff());
+        assertNull(second.getIdentityId());
+        assertEquals("zwei@example.test", second.getCommunicationRequest().recipientEmailAddress());
+        applyAssignment(second);
+        assertEquals("signer_2", node.getCustomerTaskView(customerContext()).requiredNewIdentitySlot().getId());
+
+        var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, signAs("signer_2", "Ida Beispiel"));
+        var signatureData = SimpleSignatureSupport.entries(completed.getNodeData(), "signatures");
+        assertEquals(List.of("signer_1", "signer_2"), signatureData.stream().map(entry -> entry.get("identityId")).toList());
+        assertEquals(List.of("Email", "Email"), signatureData.stream().map(entry -> entry.get("identityType")).toList());
+    }
+
+    @Test
+    void repeatedExecutionReusesTheIdentityOfAnEarlierNewSigner() throws Exception {
+        configuration.recipients = List.of(newRecipient("first", "eins@example.test"), recipient("second"));
+
+        var first = assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, node.init(initContext()));
+
+        assertEquals("first", first.getIdentityId());
+        assertEquals("first", first.getCommunicationRequest().recipientIdentityId());
+        applyAssignment(first);
+        var view = node.getCustomerTaskView(customerContext());
+        assertEquals("first", view.requiredExistingIdentityId());
+        assertNull(view.requiredNewIdentitySlot());
+        assertEquals("second", assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class, sign("Ada Beispiel")).getIdentityId());
+    }
+
+    @Test
+    void newSignerCannotOpenTheTaskBeforeStaffHaveSentTheInvitation() throws Exception {
+        configuration.recipients = List.of(newRecipient("signer_1", "eins@example.test"));
+        configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        configuration.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        task.setNodeData(PREPARED).setRuntimeData(Map.of());
+        var staff = new ProcessNodeExecutionContextUIStaff<>(logger, processNode, instance, task, null,
+                new UserEntity().setId("staff"), configuration, executionData);
+
+        assertThrows(ResponseException.class, () -> node.getCustomerTaskView(customerContext()));
+        assertThrows(ProcessNodeExecutionExceptionInvalidAssignment.class, () -> signAs("signer_1", "Ada Beispiel"));
+        var recipientList = node.getStaffTaskView(staff).layout()
+                .findChild("signature-recipients", RichTextContentElement.class).orElseThrow().getContent();
+        assertTrue(recipientList.contains("1. Titel signer\\_1 (Einladung an eins@example\\.test)"), recipientList);
+
+        var message = new AuthoredElementValues().putLiteral("invitation-subject", "Betreff").putLiteral("invitation-body", "Text");
+        applyAssignment(assertInstanceOf(ProcessNodeExecutionResultTaskAssignedCustomer.class,
+                node.onEventFromStaffTaskView(staff, message, "send").orElseThrow()));
+
+        assertEquals("signer_1", node.getCustomerTaskView(customerContext()).requiredNewIdentitySlot().getId());
+        // The new signer has no assigned identity, but staff must not be able to send the request a second time.
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(staff, message, "send"));
+    }
+
+    @Test
+    void newSignersNeedAConfirmedAddressAValidInvitationAndTheirOwnKey() {
+        var unconfirmed = newRecipient("signer_1", "eins@example.test");
+        unconfirmed.newRecipient.identities.getFirst().setRequiresMailConfirmation(false);
+        assertInvalid("Eintrag 2: Aktivieren Sie „E-Mail-Adresse bestätigen lassen“.", recipient("first"), unconfirmed);
+
+        var allowedDomain = newRecipient("signer_1", "eins@example.test");
+        allowedDomain.newRecipient.identities.getFirst().setRequiresMailConfirmation(false).setAllowedMailAddresses(List.of("*@example.test"));
+        configuration.recipients = List.of(allowedDomain);
+        assertNull(node.validateConfiguration(validationContext()));
+
+        assertInvalid("Eintrag 1: Geben Sie eine gültige E-Mail-Adresse", newRecipient("signer_1", "ungültig"));
+        assertInvalid("Eintrag 1: Vergeben Sie einen Schlüssel", newRecipient("signer 1", "eins@example.test"));
+        assertInvalid("Verwenden Sie jede unterzeichnende Identität", recipient("first"), newRecipient("first", "eins@example.test"));
+    }
+
+    @Test
+    void announcesOnlyTheIdentitiesOfNewSigners() {
+        configuration.recipients = List.of(recipient("first"), newRecipient("signer_1", "eins@example.test"));
+
+        var identities = node.getMetadata(processNode, configuration, ProcessNodeDefinitionMetadata.empty()).forwardedIdentities();
+
+        assertEquals(List.of("signer_1"), identities.stream().map(identity -> identity.identityId()).toList());
+    }
+
+    private void assertInvalid(String message, SimpleSignatureRequestActionNodeV1Config.Recipient... recipients) {
+        configuration.recipients = List.of(recipients);
+        var errors = node.validateConfiguration(validationContext()).get("recipients");
+        assertTrue(errors.getFirst().startsWith(message), errors.getFirst());
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(initContext()));
+    }
+
+    private ProcessNodeConfigurationValidationContext<SimpleSignatureRequestActionNodeV1Config> validationContext() {
+        return new ProcessNodeConfigurationValidationContext<>(processNode, configuration, new DerivedRuntimeElementData(),
+                ProcessNodeConfigurationValidationPhase.Authoring);
     }
 
     @ParameterizedTest
@@ -316,6 +423,16 @@ class SimpleSignatureRequestActionNodeV1Test {
         return recipient;
     }
 
+    private static SimpleSignatureRequestActionNodeV1Config.Recipient newRecipient(String key, String emailAddress) {
+        var recipient = new SimpleSignatureRequestActionNodeV1Config.Recipient();
+        recipient.recipientMode = RecipientIdentityConfig.MODE_NEW;
+        recipient.newRecipient = new RecipientIdentityConfig.NewRecipient();
+        recipient.newRecipient.emailAddress = emailAddress;
+        recipient.newRecipient.identities = List.of(new IdentityConfigElementSlot(key, "Titel " + key, null, true, false, List.of())
+                .setRequiresMailConfirmation(true));
+        return recipient;
+    }
+
     private ProcessNodeExecutionInitContext<SimpleSignatureRequestActionNodeV1Config> initContext() {
         return new ProcessNodeExecutionInitContext<>(logger, processNode, instance, task, null, executionData, configuration);
     }
@@ -325,9 +442,23 @@ class SimpleSignatureRequestActionNodeV1Test {
     }
 
     private Object sign(String name) throws Exception {
+        return sign(name, customerContext());
+    }
+
+    /** Signs with an identity that was just given and stores it afterwards, as the platform does. */
+    private Object signAs(String key, String name) throws Exception {
+        var identity = new IdentityData(null, key, IdentityType.Email, null, null, null, key + "@example.test", Map.of(), null, Map.of())
+                .withTitle("Titel " + key);
+        var result = sign(name, new ProcessNodeExecutionContextUICustomer<>(logger, processNode, instance, task, null, null,
+                configuration, null, identity));
+        instance.getIdentities().put(key, identity);
+        return result;
+    }
+
+    private Object sign(String name, ProcessNodeExecutionContextUICustomer<SimpleSignatureRequestActionNodeV1Config> context) throws Exception {
         var values = new EffectiveElementValues();
         values.put("signer-name", name);
-        return node.onEventFromCustomerTaskView(customerContext(), new AuthoredElementValues(),
+        return node.onEventFromCustomerTaskView(context, new AuthoredElementValues(),
                 new DerivedRuntimeElementData().setEffectiveValues(values), "sign").orElseThrow();
     }
 

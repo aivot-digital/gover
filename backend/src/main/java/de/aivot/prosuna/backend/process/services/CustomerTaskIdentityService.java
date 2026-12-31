@@ -165,18 +165,12 @@ public class CustomerTaskIdentityService {
         return slot;
     }
 
-    @Nonnull
-    public Map<String, IdentityData> getAdditionalIdentitiesForCompletion(
-            @Nonnull CustomerTaskIdentityState state,
-            @Nonnull ProcessNodeExecutionResult executionResult
-    ) {
-        if (!isCompletingResult(executionResult) || state.newIdentity() == null) {
-            return Map.of();
-        }
-        var identity = state.newIdentity().withTitle(
+    /** The identity the participant has given for this task and that the process instance does not hold yet. */
+    @Nullable
+    public IdentityData getNewIdentity(@Nonnull CustomerTaskIdentityState state) {
+        return state.newIdentity() == null ? null : state.newIdentity().withTitle(
                 state.newIdentitySlot() == null ? null : state.newIdentitySlot().title()
         );
-        return Map.of(identity.identityId(), identity);
     }
 
     public boolean isCompletingResult(@Nonnull ProcessNodeExecutionResult executionResult) {

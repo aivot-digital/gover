@@ -71,6 +71,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerReceipt;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssignedCustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUICustomer;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
@@ -127,6 +128,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -375,8 +377,6 @@ class CustomerProcessInstanceTaskViewControllerTest {
         var provider = new InlineCustomerTaskProcessNodeDefinition(null, result);
         var handler = mock(ProcessNodeExecutionResultHandler.class);
         var fixture = createFixture(provider, new AuthoredElementValues(), handler);
-        when(fixture.customerTaskIdentityService().getAdditionalIdentitiesForCompletion(any(), same(result)))
-                .thenReturn(Map.of());
 
         fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null,
                 "inline-submit", Map.of(), null, new MockHttpServletResponse());
@@ -384,6 +384,24 @@ class CustomerProcessInstanceTaskViewControllerTest {
         org.junit.jupiter.api.Assertions.assertNotNull(provider.configurationUsedForEvent);
         verify(handler).handleResult(any(), isNull(), same(provider), same(provider.configurationUsedForEvent),
                 same(fixture.node()), any(), same(fixture.task()), isNull(), same(result));
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"NULL, false", "inline-submit, true"}, nullValues = "NULL")
+    void storesANewIdentityWithTheFirstActionButNotWithADraft(String event, boolean stored) throws Exception {
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null, new ProcessNodeExecutionResultTaskUpdated());
+        var handler = mock(ProcessNodeExecutionResultHandler.class);
+        var fixture = createFixture(provider, new AuthoredElementValues(), handler);
+        var identity = new IdentityData(null, "representative", IdentityType.Email, null, null, null,
+                "person@example.test", Map.of(), null, Map.of());
+        when(fixture.customerTaskIdentityService().getNewIdentity(any())).thenReturn(identity);
+
+        fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null,
+                event, Map.of(), null, new MockHttpServletResponse());
+
+        verify(handler, times(stored ? 1 : 0)).handleResultWithAdditionalIdentities(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(Map.of("representative", identity)));
+        verify(handler, times(stored ? 0 : 1)).handleResult(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -428,14 +446,13 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
     @Test
     void handoffRespondsWithCompletionForThePreviousRecipient() throws Exception {
-        var assignment = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo("next", new CommunicationMessage.Builder()
-                .subject("Aufgabe bearbeiten").body("Bitte prüfen").markdownBody("Bitte prüfen").build(), "Aufgabe öffnen",
+        var assignment = ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
+                new ProcessNodeExecutionResultCommunicationRequest("next", new CommunicationMessage.Builder()
+                        .subject("Aufgabe bearbeiten").body("Bitte prüfen").markdownBody("Bitte prüfen").build()), "Aufgabe öffnen",
                 new ProcessNodeCustomerReceipt("Prüfung erfasst", "Ihre Prüfung wurde gespeichert."));
         var provider = new InlineCustomerTaskProcessNodeDefinition(null, assignment);
         var handler = mock(ProcessNodeExecutionResultHandler.class);
         var fixture = createFixture(provider, new AuthoredElementValues(), handler);
-        when(fixture.customerTaskIdentityService().getAdditionalIdentitiesForCompletion(any(), same(assignment)))
-                .thenReturn(Map.of());
 
         var response = fixture.controller().update(fixture.procAccess(), fixture.taskAccess(), "{}", null, null,
                 "inline-submit", Map.of(), "previous-session", new MockHttpServletResponse());
@@ -455,7 +472,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
 
     @ParameterizedTest
     @CsvSource(value = {
-            // A task that invites a new identity has no assigned identity until it is completed.
+            // A task that invites a new identity has no assigned identity before the first action.
             "NULL, representative",
             "applicant, applicant"
     }, nullValues = "NULL")
@@ -485,12 +502,10 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 identity,
                 true
         );
-        var additionalIdentities = Map.of(identity.identityId(), identity);
         when(fixture.customerTaskIdentityService().requireAuthenticatedIdentity(any(), any(), any(), eq("identity-session")))
                 .thenReturn(identityState);
         when(fixture.customerTaskIdentityService().isCompletingResult(completionResult)).thenReturn(true);
-        when(fixture.customerTaskIdentityService().getAdditionalIdentitiesForCompletion(identityState, completionResult))
-                .thenReturn(additionalIdentities);
+        when(fixture.customerTaskIdentityService().getNewIdentity(identityState)).thenReturn(identity);
         when(fixture.customerTaskIdentityService().clearTaskIdentitySession("identity-session", fixture.node()))
                 .thenReturn(false);
         fixture.task().setAssignedCustomerIdentityId(assignedIdentityId);
@@ -519,7 +534,7 @@ class CustomerProcessInstanceTaskViewControllerTest {
                 same(fixture.task()),
                 eq(null),
                 same(completionResult),
-                same(additionalIdentities)
+                eq(Map.of(identity.identityId(), identity))
         );
         // The history names the identity assigned to the task, otherwise the newly authenticated identity, but never the
         // secret session ID of the browser.
@@ -1925,7 +1940,6 @@ class CustomerProcessInstanceTaskViewControllerTest {
         var readyState = CustomerTaskIdentityService.CustomerTaskIdentityState.readyWithoutRequirements();
         return mock(CustomerTaskIdentityService.class, invocation -> switch (invocation.getMethod().getName()) {
             case "resolveIdentityState", "requireAuthenticatedIdentity" -> readyState;
-            case "getAdditionalIdentitiesForCompletion" -> Map.of();
             default -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);
         });
     }

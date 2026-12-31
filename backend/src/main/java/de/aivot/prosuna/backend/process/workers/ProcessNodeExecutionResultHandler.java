@@ -209,11 +209,7 @@ public class ProcessNodeExecutionResultHandler {
             );
         }
 
-        validateAdditionalIdentities(
-                processInstance,
-                executionResult,
-                additionalIdentities
-        );
+        validateAdditionalIdentities(processInstance, additionalIdentities);
 
         var selectedDeadline = resolveSelectedDeadline(currentNode, provider, configurationOfExecutingNode, executionResult);
         var context = new HandlerContext<>(
@@ -226,9 +222,9 @@ public class ProcessNodeExecutionResultHandler {
                 processInstanceTask,
                 previousTask,
                 executionResult,
-                additionalIdentities,
                 selectedDeadline
         );
+        applyAdditionalIdentities(processInstance, processInstanceTask, additionalIdentities);
 
         // Customer assignments validate the new assignee before dispatching any communication.
         if (!(executionResult instanceof ProcessNodeExecutionResultTaskAssignedCustomer)) {
@@ -403,19 +399,8 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     private void validateAdditionalIdentities(@Nonnull ProcessInstanceEntity processInstance,
-                                              @Nonnull ProcessNodeExecutionResult executionResult,
                                               @Nonnull Map<String, IdentityData> additionalIdentities)
             throws ProcessNodeExecutionExceptionBrokenImplementation {
-        if (additionalIdentities.isEmpty()) {
-            return;
-        }
-        if (!(executionResult instanceof ProcessNodeExecutionResultTaskCompleted)
-                && !(executionResult instanceof ProcessNodeExecutionResultInstanceCompleted)) {
-            throw new ProcessNodeExecutionExceptionBrokenImplementation(
-                    "Neue Identitäten dürfen nur beim Abschluss einer Aufgabe oder eines Vorgangs übernommen werden."
-            );
-        }
-
         var processIdentities = processInstance.getIdentities();
 
         for (var entry : additionalIdentities.entrySet()) {
@@ -434,7 +419,12 @@ public class ProcessNodeExecutionResultHandler {
         }
     }
 
+    /**
+     * Stores the identities a participant has given with this action. The task then belongs to that identity, so a task
+     * that stays open requires it from now on, exactly like a task for an identity that existed before.
+     */
     private void applyAdditionalIdentities(@Nonnull ProcessInstanceEntity processInstance,
+                                           @Nonnull ProcessInstanceTaskEntity task,
                                            @Nonnull Map<String, IdentityData> additionalIdentities) {
         if (additionalIdentities.isEmpty()) {
             return;
@@ -446,6 +436,10 @@ public class ProcessNodeExecutionResultHandler {
             processInstance.setIdentities(processIdentities);
         }
         processIdentities.putAll(additionalIdentities);
+        processInstanceRepository.save(processInstance);
+        if (task.getAssignedCustomerIdentityId() == null && additionalIdentities.size() == 1) {
+            task.setAssignedCustomerIdentityId(additionalIdentities.keySet().iterator().next());
+        }
     }
 
     private void handleCommunicationRequest(@Nonnull HandlerContext<?, ?> context) throws ProcessNodeExecutionException {
@@ -460,9 +454,6 @@ public class ProcessNodeExecutionResultHandler {
             recipientIdentity = processIdentities == null
                     ? null
                     : processIdentities.get(communicationRequest.recipientIdentityId());
-            if (recipientIdentity == null) {
-                recipientIdentity = context.additionalIdentities.get(communicationRequest.recipientIdentityId());
-            }
             if (recipientIdentity == null) {
                 markCommunicationFailed(context);
                 throw new ProcessNodeExecutionExceptionMissingValue(
@@ -566,7 +557,7 @@ public class ProcessNodeExecutionResultHandler {
                                                        @Nonnull ProcessTaskHandoffInvitation invitation) {
         var identities = instance.getIdentities();
         var recipient = identities == null ? null : identities.get(invitation.recipientIdentityId());
-        if (recipient == null) return HandoffInvitationFailure.RecipientMissing;
+        if (recipient == null && invitation.recipientEmailAddress() == null) return HandoffInvitationFailure.RecipientMissing;
 
         // An explicitly selected signature department also serves as the sending department.
         var signatureDepartmentId = invitation.signatureDepartmentId();
@@ -599,13 +590,15 @@ public class ProcessNodeExecutionResultHandler {
                     .signatureDepartment(signatureDepartment)
                     .referenceId(invitation.referenceId())
                     .build();
-            var result = communicationService.sendMessage(recipient, message);
+            var result = recipient != null
+                    ? communicationService.sendMessage(recipient, message)
+                    : communicationService.sendMessageToEmail(invitation.recipientEmailAddress(), message);
             var nodeData = new LinkedHashMap<>(task.getNodeData());
             nodeData.put(invitation.nodeDataOutputKey(), result);
             task.setNodeData(nodeData);
             task.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(task.getRuntimeData(), communicationReceipt(recipient)));
             processInstanceTaskRepository.save(task);
-            logCommunicationSent(executionLogger, instance, recipient, null, message, result);
+            logCommunicationSent(executionLogger, instance, recipient, invitation.recipientEmailAddress(), message, result);
             return null;
         } catch (CommunicationException exception) {
             if (DatabaseFailureUtils.isTransient(exception)) {
@@ -1199,7 +1192,7 @@ public class ProcessNodeExecutionResultHandler {
         var awaitingCustomer = task.getStatus() == ProcessTaskStatus.AwaitingCustomer;
 
         if (context.result.isHandoff()) {
-            if (!awaitingCustomer || identityId == null || Objects.equals(identityId, previousIdentityId)) {
+            if (!awaitingCustomer || identityId != null && identityId.equals(previousIdentityId)) {
                 throw new ProcessNodeExecutionExceptionInvalidAssignment(
                         "Für die Weitergabe muss eine offene Aufgabe für Beteiligte einer anderen Identität zugewiesen werden."
                 );
@@ -1216,13 +1209,12 @@ public class ProcessNodeExecutionResultHandler {
             );
         }
 
-        if (identityId == null) {
-            if (communicationRequest == null || communicationRequest.recipientEmailAddress() == null) {
-                throw new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Eine Aufgabe für Beteiligte ohne Identität benötigt eine Einladung per E-Mail."
-                );
-            }
-
+        if (identityId == null && (communicationRequest == null || communicationRequest.recipientEmailAddress() == null)) {
+            throw new ProcessNodeExecutionExceptionInvalidAssignment(
+                    "Eine Aufgabe für Beteiligte ohne Identität benötigt eine Einladung per E-Mail."
+            );
+        }
+        if (identityId == null && !context.result.isHandoff()) {
             handleCommunicationRequest(context);
             context.processInstanceTask.setAssignedCustomerIdentityId(null);
             context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingCustomer);
@@ -1245,8 +1237,8 @@ public class ProcessNodeExecutionResultHandler {
         }
 
         var processIdentities = context.processInstance.getIdentities();
-        var assignedCustomer = processIdentities == null ? null : processIdentities.get(identityId);
-        if (assignedCustomer == null) {
+        var assignedCustomer = processIdentities == null || identityId == null ? null : processIdentities.get(identityId);
+        if (assignedCustomer == null && identityId != null) {
             throw new ProcessNodeExecutionExceptionInvalidAssignment(
                     "Der Prozesselementanbieter %s hat für die Aufgabenzuweisung eine ungültige Identitäts-ID zurückgegeben.",
                     StringUtils.quote(context.provider.getKey())
@@ -1268,8 +1260,8 @@ public class ProcessNodeExecutionResultHandler {
             var request = Objects.requireNonNull(communicationRequest);
             var message = prepareCommunicationMessage(context, request.message(), request.message().callToActions());
             try {
-                invitation = ProcessTaskHandoffInvitation.of(identityId, newAccessKey,
-                        Objects.requireNonNull(context.result.getTaskLinkLabel()), request.nodeDataOutputKey(), message);
+                invitation = ProcessTaskHandoffInvitation.of(request, newAccessKey,
+                        Objects.requireNonNull(context.result.getTaskLinkLabel()), message);
             } catch (IOException exception) {
                 throw new ProcessNodeExecutionExceptionIO(exception, "Die Dateien der Einladung konnten nicht gelesen werden.");
             }
@@ -1277,7 +1269,7 @@ public class ProcessNodeExecutionResultHandler {
         } else {
             handleCommunicationRequest(context);
         }
-        context.processInstanceTask.setAssignedCustomerIdentityId(assignedCustomer.identityId());
+        context.processInstanceTask.setAssignedCustomerIdentityId(identityId);
         context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingCustomer);
 
         assignAndSaveDataLayersAndStatusOverride(context, false);
@@ -1286,11 +1278,14 @@ public class ProcessNodeExecutionResultHandler {
             workRequestService.enqueueHandoffInvitation(context.processInstance.getId(), task.getId(), invitation);
             var details = new LinkedHashMap<String, Object>();
             details.put("previousIdentityId", previousIdentityId);
-            details.put("assignedIdentityId", assignedCustomer.identityId());
+            details.put("assignedIdentityId", identityId);
             context.logger.logf(ProcessNodeExecutionLogLevel.Info, false, true, true, null,
-                    assignedCustomer.identityId(), assignedCustomer.title(), "Aufgabe weitergegeben", details,
-                    "Die Aufgabe wurde an die Identität %s weitergegeben.",
-                    StringUtils.quote(ProcessHistoryLabels.nameOrId(assignedCustomer.identityId(), assignedCustomer.title())));
+                    identityId, assignedCustomer == null ? null : assignedCustomer.title(), "Aufgabe weitergegeben", details,
+                    assignedCustomer == null
+                            ? "Die Aufgabe wurde an die E-Mail-Adresse %s weitergegeben."
+                            : "Die Aufgabe wurde an die Identität %s weitergegeben.",
+                    StringUtils.quote(assignedCustomer == null ? invitation.recipientEmailAddress()
+                            : ProcessHistoryLabels.nameOrId(identityId, assignedCustomer.title())));
         } else if (context.triggeringUser != null) {
             var message = context.result.getTaskLinkLabel() != null
                     ? "%s hat den Versand der Einladung ausgelöst. Prosuna hat die Aufgabe der Identität %s zugewiesen."
@@ -1385,7 +1380,6 @@ public class ProcessNodeExecutionResultHandler {
         applyDataLayersAndStatusOverride(context, true);
         deleteRemovedUploads(context);
 
-        applyAdditionalIdentities(context.processInstance, context.additionalIdentities);
         var fileNumber = context.result.getAssignedFileNumber();
         var addFileNumber = fileNumber != null && !context.processInstance.getAssignedFileNumbers().contains(fileNumber);
         if (addFileNumber) {
@@ -1394,7 +1388,6 @@ public class ProcessNodeExecutionResultHandler {
             context.processInstance.setAssignedFileNumbers(fileNumbers);
         }
         var updateInstance = addFileNumber
-                || !context.additionalIdentities.isEmpty()
                 || context.processInstance.getStatus() != ProcessInstanceStatus.Running;
         context.processInstance.setStatus(ProcessInstanceStatus.Running);
         generateAndSaveExecutionSummary(context, context.result.getViaPort());
@@ -1526,7 +1519,6 @@ public class ProcessNodeExecutionResultHandler {
         applyDataLayersAndStatusOverride(context, true);
         deleteRemovedUploads(context);
 
-        applyAdditionalIdentities(context.processInstance, context.additionalIdentities);
         context.processInstance.setStatus(ProcessInstanceStatus.Completed);
         context.processInstance.setFinished(completionTime);
         context.processInstance.setKeepUntil(keepUntil);
@@ -1713,7 +1705,6 @@ public class ProcessNodeExecutionResultHandler {
             @Nonnull ProcessInstanceTaskEntity processInstanceTask,
             @Nullable ProcessInstanceTaskEntity previousTask,
             @Nonnull T result,
-            @Nonnull Map<String, IdentityData> additionalIdentities,
             @Nullable ProcessNodeDeadlineDefinition selectedDeadline
     ) {
         public <S extends ProcessNodeExecutionResult> HandlerContext<NodeConfig, S> withResult(@Nonnull S newResult) {
@@ -1727,7 +1718,6 @@ public class ProcessNodeExecutionResultHandler {
                     processInstanceTask,
                     previousTask,
                     newResult,
-                    additionalIdentities,
                     selectedDeadline
             );
         }

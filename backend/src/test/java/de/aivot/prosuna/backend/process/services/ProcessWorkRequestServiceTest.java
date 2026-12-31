@@ -80,7 +80,7 @@ class ProcessWorkRequestServiceTest {
 
     @Test
     void handoffInvitationIsOnlyPublishedAfterTheOuterCommit() {
-        var invitation = new ProcessTaskHandoffInvitation("recipient", "access", "Aufgabe öffnen", "communicationResult",
+        var invitation = new ProcessTaskHandoffInvitation("recipient", null, "access", "Aufgabe öffnen", "communicationResult",
                 "Betreff", "Text", "Text", List.of(), now, List.of(), null, 3, null, null);
         transaction.executeWithoutResult(outer -> {
             transaction.executeWithoutResult(inner -> service.enqueueHandoffInvitation(1L, 3L, invitation));
