@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.controllers;
 
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -467,7 +468,10 @@ public class StaffProcessInstanceTaskViewController {
                 processExecutionData, task
         );
         if (cfgRes.derivedRuntimeElementData().hasAnyError()) {
-            throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden.");
+            // Other errors can contain process data or internals.
+            var reason = cfgRes.derivedRuntimeElementData().hasError(ScriptChangeRejectedException.MESSAGE)
+                    ? " " + ScriptChangeRejectedException.MESSAGE : "";
+            throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden." + reason);
         }
 
         return new TaskViewData<>(
