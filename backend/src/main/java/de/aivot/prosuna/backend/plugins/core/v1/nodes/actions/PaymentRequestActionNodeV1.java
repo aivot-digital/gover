@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownTemplateValues;
@@ -1084,7 +1085,8 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
         var processExecutionData = new ProcessExecutionData()
                 .addProcessData(context.getThisTask().getProcessData());
 
-        try {
+        // Every view of the payment page creates the message again, so its scripts must not change data.
+        try (var ignored = ScriptChangeGuard.readOnly()) {
             // The message is shown as Markdown on the payment status page.
             return templateRenderService.interpolate(processExecutionData, template, TemplateOutputFormat.Markdown);
         } catch (RuntimeException e) {

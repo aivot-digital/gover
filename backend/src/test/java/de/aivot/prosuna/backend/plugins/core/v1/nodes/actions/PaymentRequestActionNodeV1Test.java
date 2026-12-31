@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
@@ -44,6 +46,7 @@ import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPayCallbackResponse;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -87,6 +90,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -1069,6 +1073,28 @@ class PaymentRequestActionNodeV1Test {
         assertTrue(event.getTechnical());
         assertEquals(exception.getMessage(), event.getMessage());
         assertEquals(expectedDiagnostic, event.getDetails().get("causeMessage"));
+    }
+
+    /** Participants create the message again whenever they open the page. */
+    @Test
+    void completedCustomerTaskView_RejectsAStatusMessageThatChangesData() throws Exception {
+        var items = mock(DataObjectItemService.class);
+        ReflectionTestUtils.setField(node, "templateRenderService", new TemplateRenderService(new JavascriptEngineFactoryService(
+                List.of(new DataObjectJavascriptV1(mock(DataObjectSchemaService.class), items)))));
+        var providerKey = UUID.randomUUID();
+        var payment = new PaymentConfigElementValue(providerKey, null, null, false, null, List.of(),
+                "{{ _data_objects_v1.update('standorte', 'a', {}) }}", null);
+        var task = task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1", PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()),
+                Map.of(), Map.of());
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(providerKey, XBezahldienstStatus.PAYED)));
+        when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider(providerKey)));
+        when(paymentProviderDefinitionsService.getProviderDefinition(any(), any())).thenReturn(Optional.of(mock(PaymentProviderDefinition.class)));
+
+        var error = assertThrows(ResponseException.class, () -> node.getCompletedCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                logger(), processNode(), processInstance(recipientIdentity()), task, null, null, nodeConfiguration(payment, "automatic"), null)));
+
+        assertEquals("Die Nachricht zur Zahlung konnte nicht vorbereitet werden.", error.getTitle());
+        verifyNoInteractions(items);
     }
 
     @Test

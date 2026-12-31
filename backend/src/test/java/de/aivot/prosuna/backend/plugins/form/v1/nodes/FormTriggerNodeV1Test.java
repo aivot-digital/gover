@@ -4,6 +4,8 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -39,6 +41,7 @@ import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -1046,12 +1049,17 @@ class FormTriggerNodeV1Test {
         assertTrue(view.events().isEmpty());
     }
 
-    @Test
-    void paymentMessageFailureDoesNotExposeTheTemplateOrParserDetails() throws Exception {
+    /** Participants create the message again whenever they open the page, so it must not change data. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{{ privateTemplateFunction() }}", "{{ _data_objects_v1.update('standorte', 'a', {}) }}"})
+    void paymentMessageFailureDoesNotExposeTheTemplateOrParserDetails(String message) throws Exception {
+        var items = mock(DataObjectItemService.class);
+        templateRenderService = new TemplateRenderService(new JavascriptEngineFactoryService(List.of(new DataObjectJavascriptV1(mock(DataObjectSchemaService.class), items))));
+        node = createNode(mock(PublicUrlService.class));
         var providerKey = UUID.randomUUID();
         var configuration = configuration("antrag-online", validFormLayout());
         configuration.payment = new PaymentConfigElementValue(providerKey, null, null, false, null, List.of(),
-                "{{ privateTemplateFunction() }}", null);
+                message, null);
         var task = task().setRuntimeData(Map.of(
                 FormTriggerNodeV1.DATA_KEY_PAYMENT_TRANSACTION_KEY, "tx-1",
                 FormTriggerNodeV1.DATA_KEY_PAYMENT_PAYLOAD, new PaymentPayload()));
@@ -1071,6 +1079,7 @@ class FormTriggerNodeV1Test {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, error.getStatus());
         assertNull(error.getDetails());
         assertNotNull(error.getCause());
+        verifyNoInteractions(items);
     }
 
     private void prepareSummaryStorage() throws Exception {
