@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -258,6 +259,25 @@ class S3ClientTest {
             assertEquals(1, received.size());
         } finally {
             storage.stop(0);
+        }
+    }
+
+    @Test
+    void reportsWhyTheTaskCouldNotBeChecked() throws Exception {
+        var failure = new IllegalArgumentException("The database is not available");
+        var checks = new AtomicInteger();
+        try (var storage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> {
+                 if (checks.incrementAndGet() > 1) throw failure;
+                 request.run();
+                 return true;
+             })) {
+            var client = new S3Client(clientFor("http://127.0.0.1:" + storage.getLocalPort()));
+
+            var exception = assertThrows(S3Client.ConnectionFailedException.class,
+                    () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build()));
+
+            assertSame(failure, exception.getCause().getCause());
         }
     }
 
