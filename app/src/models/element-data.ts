@@ -106,6 +106,11 @@ export type ComputedElementErrors = Partial<Record<string, ComputedElementError>
 export interface DerivedRuntimeElementData {
     effectiveValues: EffectiveElementValues;
     elementStates: ComputedElementStates;
+    /**
+     * Inputs that the server replaced before it derived the data, with `null` for the ones that it removed. The form
+     * takes them over.
+     */
+    replacedInputs?: Record<string, AuthoredInputValue<unknown> | null>;
 }
 
 export function createDerivedRuntimeElementData(data?: Partial<DerivedRuntimeElementData>): DerivedRuntimeElementData {

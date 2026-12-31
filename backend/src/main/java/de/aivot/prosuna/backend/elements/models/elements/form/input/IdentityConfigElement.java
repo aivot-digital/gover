@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
+import de.aivot.prosuna.backend.communication.utils.EmailAddressPatternUtils;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.communication.services.IdentityCommunicationAvailabilityService;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
@@ -103,6 +104,7 @@ public class IdentityConfigElement extends BaseInputElement<List<IdentityConfigE
                 continue;
             }
 
+            validateAllowedMailAddresses(slot, validationErrors);
             validateSelectedOptions(
                     slot,
                     identityProviderCache,
@@ -168,6 +170,18 @@ public class IdentityConfigElement extends BaseInputElement<List<IdentityConfigE
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), maxSlots, optionalSlotsAllowed);
+    }
+
+    private void validateAllowedMailAddresses(IdentityConfigElementSlot slot, List<String> validationErrors) {
+        if (!Boolean.TRUE.equals(slot.getAllowsMail()) || slot.getAllowedMailAddresses() == null) {
+            return;
+        }
+
+        slot.getAllowedMailAddresses()
+                .stream()
+                .filter(pattern -> !EmailAddressPatternUtils.isValid(pattern))
+                .map("Der Eintrag „%s“ unter „Erlaubte E-Mail-Adressen“ ist ungültig. Geben Sie eine vollständige E-Mail-Adresse oder für alle Adressen einer Domain *@beispiel.de an."::formatted)
+                .forEach(validationErrors::add);
     }
 
     private void validateSelectedOptions(

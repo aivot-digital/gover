@@ -38,6 +38,10 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
     @Nullable
     private String request;
 
+    /** The participant's comment on this field at the last handover, shown to staff. */
+    @Nullable
+    private String participantComment;
+
     @Nullable
     private List<ReviewFrameHistoryEntry> history;
 
@@ -80,6 +84,7 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
                 && Objects.equals(showStatusLabel, that.showStatusLabel)
                 && Objects.equals(instruction, that.instruction)
                 && Objects.equals(request, that.request)
+                && Objects.equals(participantComment, that.participantComment)
                 && Objects.equals(history, that.history)
                 && Objects.equals(details, that.details)
                 && Objects.equals(detailsTitle, that.detailsTitle)
@@ -88,7 +93,7 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), options, pending, showStatusLabel, instruction, request, history, details, detailsTitle, children);
+        return Objects.hash(super.hashCode(), options, pending, showStatusLabel, instruction, request, participantComment, history, details, detailsTitle, children);
     }
 
     // endregion
@@ -147,6 +152,17 @@ public class ReviewFrameLayoutElement extends BaseInputElement<String> implement
     @Nonnull
     public ReviewFrameLayoutElement setRequest(@Nullable String request) {
         this.request = request;
+        return this;
+    }
+
+    @Nullable
+    public String getParticipantComment() {
+        return participantComment;
+    }
+
+    @Nonnull
+    public ReviewFrameLayoutElement setParticipantComment(@Nullable String participantComment) {
+        this.participantComment = participantComment;
         return this;
     }
 

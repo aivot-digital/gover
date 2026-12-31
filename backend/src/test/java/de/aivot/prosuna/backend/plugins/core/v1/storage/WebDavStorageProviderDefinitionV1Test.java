@@ -12,8 +12,15 @@ import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.nio.channels.UnresolvedAddressException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedList;
@@ -22,7 +29,9 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -357,6 +366,107 @@ class WebDavStorageProviderDefinitionV1Test {
         config.username = "user";
         config.passwordSecret = "00000000-0000-0000-0000-000000000000";
         return config;
+    }
+
+    private static final String CONNECTION_FAILED = "Die Verbindung zum WebDAV-Speicher konnte nicht hergestellt werden.";
+
+    @Test
+    void connectionTestExplainsThatNothingAnswersUnderTheBaseUrl() throws Exception {
+        var config = createConfig();
+        config.baseUrl = "http://127.0.0.1:" + unusedPort() + "/dav/";
+        var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
+
+        var exception = assertThrows(StorageException.class, () -> provider.testConnection(config, false));
+
+        assertEquals(CONNECTION_FAILED + " Der Speicher ist unter der angegebenen Basis-URL nicht erreichbar. Prüfen Sie Adresse und Port."
+                + " WebDAV-Pfad: „/“.", exception.getMessage());
+    }
+
+    @Test
+    void connectionTestExplainsThatTheStorageDidNotAnswerInTime() throws Exception {
+        // The socket is never accepted, so the connection opens but the storage never answers.
+        try (var silentStorage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            var config = createConfig();
+            config.baseUrl = "http://127.0.0.1:" + silentStorage.getLocalPort() + "/dav/";
+            var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
+
+            var exception = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(StorageException.class, () -> provider.testConnection(config, false)));
+
+            assertEquals(CONNECTION_FAILED + " Der Speicher hat nicht rechtzeitig geantwortet. WebDAV-Pfad: „/“.", exception.getMessage());
+        }
+    }
+
+    @Test
+    void connectionTestExplainsThatTheEncryptedConnectionFailed() throws Exception {
+        // The storage only speaks HTTP, but the base URL asks for HTTPS.
+        try (var plainStorage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            var answering = new Thread(() -> {
+                try (var connection = plainStorage.accept()) {
+                    connection.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    connection.getOutputStream().flush();
+                } catch (IOException ignored) {
+                    // The test ended before the client connected.
+                }
+            });
+            answering.setDaemon(true);
+            answering.start();
+            var config = createConfig();
+            config.baseUrl = "https://127.0.0.1:" + plainStorage.getLocalPort() + "/dav/";
+            var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
+
+            var exception = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(StorageException.class, () -> provider.testConnection(config, false)));
+
+            assertEquals(CONNECTION_FAILED + " Die verschlüsselte Verbindung (HTTPS) konnte nicht aufgebaut werden. "
+                    + "Prüfen Sie, ob der Speicher unter der Basis-URL HTTPS anbietet und ob der Prosuna-Server sein Zertifikat akzeptiert."
+                    + " WebDAV-Pfad: „/“.", exception.getMessage());
+        }
+    }
+
+    @Test
+    void readingADocumentExplainsWhyTheStorageCouldNotBeReached() throws Exception {
+        var config = createConfig();
+        config.baseUrl = "http://127.0.0.1:" + unusedPort() + "/dav/";
+        var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
+
+        // Reading the content uses a request of its own, which answers with a stream.
+        var exception = assertThrows(StorageException.class, () -> provider.retrieveDocumentContent(config, "/ordner/datei.txt"));
+
+        assertEquals(CONNECTION_FAILED + " Der Speicher ist unter der angegebenen Basis-URL nicht erreichbar. Prüfen Sie Adresse und Port."
+                + " WebDAV-Pfad: „/ordner/datei.txt“.", exception.getMessage());
+    }
+
+    @Test
+    void anUnknownServerNameIsExplainedWithTheBaseUrl() {
+        var failure = new ConnectException();
+        failure.initCause(new UnresolvedAddressException());
+
+        // The HTTP client of Java reports an unknown server name as a refused connection with this cause.
+        var exception = WebDavStorageProviderDefinitionV1.WebDavClient.connectionFailed(failure);
+
+        assertEquals(CONNECTION_FAILED + " Der Servername in der Basis-URL wurde nicht gefunden. Prüfen Sie die Schreibweise.", exception.getMessage());
+        assertSame(failure, exception.getCause());
+    }
+
+    @Test
+    void aConnectionThatBrokeOffIsReportedWithoutAGuessedReason() {
+        var failure = new IOException("Connection reset");
+
+        var exception = WebDavStorageProviderDefinitionV1.WebDavClient.connectionFailed(failure);
+
+        assertEquals(CONNECTION_FAILED, exception.getMessage());
+    }
+
+    private static WebDavStorageProviderDefinitionV1.WebDavClient realClient() {
+        return new WebDavStorageProviderDefinitionV1.WebDavClient("user", "password", httpProperties());
+    }
+
+    /** A port of this computer on which nothing listens. */
+    private static int unusedPort() throws IOException {
+        try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            return socket.getLocalPort();
+        }
     }
 
     private static WebDavStorageProviderDefinitionV1 createProvider(WebDavStorageProviderDefinitionV1.WebDavClient client,

@@ -12,9 +12,18 @@ interface ConfirmDialogOptions {
     confirmButtonColor?: 'primary' | 'secondary' | 'success' | 'warning' | 'error';
     cancelButtonText?: string;
     hideCancelButton?: boolean;
+    /** Offers a second way to confirm. The promise then also resolves to true, after this has been called. */
+    onConfirmAlternative?: () => void;
+    alternativeButtonText?: string;
     children?: React.ReactNode;
     theme?: Theme;
     width?: 'sm' | 'md' | 'lg' | 'xl';
+    /**
+     * Withdraws the question once it fires: the question is closed and answered like a cancelled one. For a question
+     * about something that can cease to apply while it is open. Without a signal the question stays until it is
+     * answered.
+     */
+    abort?: AbortSignal;
 }
 
 interface ConfirmContextProps {
@@ -47,10 +56,20 @@ export const ConfirmProvider = ({children}: { children: ReactNode }): ReactNode 
 
     const showConfirm = (options: ConfirmDialogOptions): Promise<boolean> => {
         return new Promise<boolean>((resolve) => {
-            setDialogOptions({
-                ...options,
-            });
+            const {abort, ...shownOptions} = options;
+            if (abort?.aborted === true) {
+                // What the question is about no longer applies, so it is not asked.
+                resolve(false);
+                return;
+            }
+
+            setDialogOptions(shownOptions);
             setResolveFn(() => resolve);
+            abort?.addEventListener('abort', () => {
+                resolve(false);
+                // By now the question can be answered and another one be shown, which is not closed with it.
+                setDialogOptions((current) => (current === shownOptions ? null : current));
+            }, {once: true});
         });
     };
 
@@ -76,6 +95,10 @@ export const ConfirmProvider = ({children}: { children: ReactNode }): ReactNode 
                     <ConfirmDialog
                         {...dialogOptions}
                         onConfirm={handleConfirm}
+                        onConfirmAlternative={dialogOptions.onConfirmAlternative == null ? undefined : () => {
+                            dialogOptions.onConfirmAlternative?.();
+                            handleConfirm();
+                        }}
                         onCancel={handleCancel}
                     >
                         {dialogOptions.children}

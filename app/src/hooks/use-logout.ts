@@ -1,8 +1,24 @@
 import {AuthService} from '../services/auth-service';
 import {beginExplicitEditorDraftLogout, stopEditorDraftForLogout} from '../services/editor-draft-login';
+import {useConfirm} from '../providers/confirm-provider';
+import {hasUnsavedChanges} from './unsaved-changes-registry';
 
 export function useLogout() {
+    const confirm = useConfirm();
+
     return async () => {
+        if (hasUnsavedChanges()) {
+            const confirmed = await confirm({
+                title: 'Ungespeicherte Änderungen',
+                children: 'Sie haben ungespeicherte Änderungen. Möchten Sie sich wirklich abmelden? Dabei gehen alle ungespeicherten Änderungen verloren.',
+                confirmButtonText: 'Änderungen verwerfen und abmelden',
+                confirmButtonColor: 'error',
+            });
+            if (!confirmed) {
+                return;
+            }
+        }
+
         void stopEditorDraftForLogout().catch(console.error);
         try {
             if (AuthService.getCsrfToken() == null) {

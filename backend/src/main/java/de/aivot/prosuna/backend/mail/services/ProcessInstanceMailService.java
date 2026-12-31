@@ -57,8 +57,10 @@ public class ProcessInstanceMailService {
                 : " wurde in Prosuna ein Vorgang zugewiesen. ") + ProcessTaskMailService.deputyNotice(assignedUser);
         // A failed mail to the assignee still reaches the caller, but must not keep the deputies from their copies.
         try {
-            sendNotification(triggeringUser, assignedUser, processInstance,
-                    MailTemplate.ProcessInstanceAssigned, title, intro, true);
+            if (!isTriggeringUser(triggeringUser, assignedUser)) {
+                sendNotification(triggeringUser, assignedUser, processInstance,
+                        MailTemplate.ProcessInstanceAssigned, title, intro, true);
+            }
         } finally {
             sendToDeputies(triggeringUser, assignedUser, processInstance,
                     MailTemplate.ProcessInstanceAssigned, "In Vertretung: " + title, deputyIntro, true);
@@ -79,12 +81,22 @@ public class ProcessInstanceMailService {
                 : "Die Zuweisung dieses Vorgangs an " + name + " wurde aufgehoben. ")
                 + ProcessTaskMailService.deputyNotice(previouslyAssignedUser);
         try {
-            sendNotification(triggeringUser, previouslyAssignedUser, processInstance,
-                    MailTemplate.ProcessInstanceUnassigned, "Zuweisung zum Vorgang aufgehoben", intro, false);
+            if (!isTriggeringUser(triggeringUser, previouslyAssignedUser)) {
+                sendNotification(triggeringUser, previouslyAssignedUser, processInstance,
+                        MailTemplate.ProcessInstanceUnassigned, "Zuweisung zum Vorgang aufgehoben", intro, false);
+            }
         } finally {
             sendToDeputies(triggeringUser, previouslyAssignedUser, processInstance,
                     MailTemplate.ProcessInstanceUnassigned, "In Vertretung: Zuweisung zum Vorgang aufgehoben", deputyIntro, false);
         }
+    }
+
+    /**
+     * People are not notified about changes they made themselves. This applies to each recipient on its own: when the
+     * assignee changes their own assignment, their deputies are still notified.
+     */
+    private static boolean isTriggeringUser(@Nullable UserEntity triggeringUser, @Nonnull UserEntity recipient) {
+        return triggeringUser != null && recipient.getId().equals(triggeringUser.getId());
     }
 
     /**
@@ -101,7 +113,7 @@ public class ProcessInstanceMailService {
         var deputies = deputyService.findActiveDeputies(Set.of(representedUser.getId()))
                 .getOrDefault(representedUser.getId(), List.of());
         for (var deputy : deputies) {
-            if (triggeringUser != null && deputy.getId().equals(triggeringUser.getId())) {
+            if (isTriggeringUser(triggeringUser, deputy)) {
                 continue;
             }
             try {

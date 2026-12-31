@@ -112,7 +112,7 @@ export function ReviewNavigation({children, instructions}: PropsWithChildren<{in
                 </Box>
                 {instructions.notice && (
                     <Box sx={{borderTop: 1, borderColor: 'divider', mt: 1.5, pt: 1.5}}>
-                        <ReviewNotice text={instructions.notice}/>
+                        <ReviewNotice text={instructions.notice} lines={5}/>
                     </Box>
                 )}
             </Box>

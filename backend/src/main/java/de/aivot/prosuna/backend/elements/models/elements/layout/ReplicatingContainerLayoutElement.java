@@ -290,6 +290,31 @@ public class ReplicatingContainerLayoutElement extends BaseInputElement<List<Rep
         return children;
     }
 
+    /**
+     * The elements in the row with this ID. All rows of a definition have the same ones, but the runtime inputs of a list
+     * can differ from row to row, see {@code ElementStreamUtils#collectRuntimeInputs}. For an unknown row, these are the
+     * elements of all rows.
+     */
+    @Nonnull
+    public List<BaseFormElement> getRowChildren(@Nullable String rowId) {
+        return getChildren();
+    }
+
+    /**
+     * The elements whose values the rows can write, without those that the runtime inputs of a list only contain for
+     * finding values.
+     */
+    @Nonnull
+    public List<BaseFormElement> writableChildren() {
+        return getChildren();
+    }
+
+    /** The elements that all rows have in common before a dynamic structure inside a row changes them. */
+    @Nonnull
+    public List<BaseFormElement> definedChildren() {
+        return getChildren();
+    }
+
     @Nonnull
     @Override
     public ReplicatingContainerLayoutElement setChildren(@Nullable List<BaseFormElement> children) {

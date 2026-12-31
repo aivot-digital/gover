@@ -29,6 +29,7 @@ import {isReviewFrameLayout} from '../models/elements/form/layout/review-frame-l
 import {IdentityCustomerInputKey} from '../modules/identity/constants/identity-customer-input-key';
 import {ElementType} from '../data/element-type/element-type';
 import {deepEquals} from './equality-utils';
+import {flattenElements} from './flatten-elements';
 import {getLiteralAuthoredValue} from '../models/element-data';
 
 export function resolveElementState(element: AnyElement, derivedData: DerivedRuntimeElementData): ComputedElementState | undefined {
@@ -147,6 +148,14 @@ export function resolveReplicatingContainerItemDerivedData(
     });
 }
 
+/** Takes over the inputs that the server replaced, see {@link DerivedRuntimeElementData.replacedInputs}. */
+export function applyReplacedInputs(
+    values: AuthoredElementValues,
+    replacedInputs: DerivedRuntimeElementData['replacedInputs'],
+): AuthoredElementValues {
+    return Object.fromEntries(Object.entries({...values, ...replacedInputs}).filter(([, value]) => value != null)) as AuthoredElementValues;
+}
+
 /**
  * Preserve validation errors from a previous derived-data snapshot when a new derivation did not
  * evaluate them. All non-error data and the replicated-row structure of the new snapshot remain
@@ -252,36 +261,45 @@ export interface ElementErrorSuppressionTarget {
 }
 
 /**
- * @param includeNewRows whether the values of rows that the previous values lack count as changed, e.g. because the
+ * @param displayedData the derived data of the form before the change, because a dynamic structure can contain other
+ *     children than the definition, also in each row, and because the previous values lack the rows that only the server
+ *     computed so far
+ * @param includeNewRows whether all values of rows that the form did not have before count as changed, e.g. because the
  *     server restored and changed a removed row
  */
 export function collectChangedElementErrorSuppressionTargets(
     rootElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    displayedData: DerivedRuntimeElementData = createDerivedRuntimeElementData(),
     includeNewRows: boolean = false,
 ): ElementErrorSuppressionTarget[] {
     return collectChangedElementErrorSuppressionTargetsRecursively(
         rootElement,
         previousAuthoredElementValues,
         nextAuthoredElementValues,
+        displayedData,
         [],
         includeNewRows,
     );
 }
 
 function collectChangedElementErrorSuppressionTargetsRecursively(
-    currentElement: AnyElement,
+    definedElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    displayedData: DerivedRuntimeElementData,
     parentRows: ElementErrorSuppressionRow[],
     includeNewRows: boolean,
 ): ElementErrorSuppressionTarget[] {
+    const currentElement = resolveOverride(definedElement, displayedData);
     const previousValue = previousAuthoredElementValues[currentElement.id];
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
 
-    if (!deepEquals(previousValue, nextValue)) {
+    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out.
+    const isStillEmpty = [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
+    if (!isStillEmpty && !deepEquals(previousValue, nextValue)) {
         targets.push({
             elementId: currentElement.id,
             parentRows,
@@ -293,17 +311,20 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
         const nextLiteralValue = getLiteralAuthoredValue<unknown[]>(nextValue);
         const previousRows = Array.isArray(previousLiteralValue) ? previousLiteralValue : [];
         const nextRows = Array.isArray(nextLiteralValue) ? nextLiteralValue : [];
+        const displayedValue = displayedData.effectiveValues[currentElement.id];
+        const displayedRows = Array.isArray(displayedValue) ? displayedValue : [];
 
         for (let nextRowIndex = 0; nextRowIndex < nextRows.length; nextRowIndex++) {
             const nextRow = nextRows[nextRowIndex];
+            const displayedRow = resolvePreviousReplicatingContainerRow(displayedRows, nextRow, nextRowIndex);
             const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex) ??
-                (includeNewRows ? {} : undefined);
+                displayedRow ?? (includeNewRows ? {} : undefined);
             if (previousRow === undefined) {
                 continue;
             }
 
-            const previousRowValues = resolveReplicatingContainerElementValues(previousRow);
-            const nextRowValues = resolveReplicatingContainerElementValues(nextRow);
+            const previousRowValues = resolveComparableRowValues(currentElement, previousRow);
+            const nextRowValues = resolveComparableRowValues(currentElement, nextRow);
             if (previousRowValues == null || nextRowValues == null) {
                 continue;
             }
@@ -318,11 +339,18 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 },
             ];
 
+            const displayedRowData = createDerivedRuntimeElementData({
+                effectiveValues: resolveReplicatingContainerElementValues(displayedRow) ?? {},
+                elementStates: resolveComputedElementSubStateStates(
+                    resolveComputedElementSubState(displayedData.elementStates[currentElement.id]?.subStates, rowId, nextRowIndex),
+                ),
+            });
             for (const child of currentElement.children ?? []) {
                 targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                     child,
                     previousRowValues,
                     nextRowValues,
+                    displayedRowData,
                     nextParentRows,
                     includeNewRows,
                 ));
@@ -339,6 +367,7 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 child,
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
+                displayedData,
                 parentRows,
                 includeNewRows,
             ));
@@ -356,6 +385,15 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     return targets;
+}
+
+/** Rows that only the server computed so far contain plain values, also in the lists of a row, unlike entered ones. */
+function resolveComparableRowValues(container: ReplicatingContainerLayout, row: unknown): AuthoredElementValues | null {
+    const values = resolveAuthoredReplicatingContainerElementValues(row);
+    return values == null ? null : (container.children ?? []).reduce(
+        (rowValues, child) => normalizeReplicatingContainerValues(child, rowValues),
+        values,
+    );
 }
 
 function resolvePreviousReplicatingContainerRow(previousRows: any[], nextRow: any, nextRowIndex: number): any | undefined {
@@ -499,6 +537,11 @@ export function walkAuthoredElementValues(
     }
 }
 
+/** The rows of a table can have the same columns as a file item, so the URI must be one that upload fields store. */
+function isUploadedFileItem(item: unknown): boolean {
+    return isFileUploadElementItem(item) && /^(blob|process-instance-attachment):/.test(String(item.uri));
+}
+
 /**
  * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
  * the layout does not contain the upload fields that a dynamic structure adds.
@@ -518,7 +561,7 @@ export function mapFileUploadItems(
         }
 
         const path = parentPath + id;
-        const mappedValue = value.some(isFileUploadElementItem)
+        const mappedValue = value.some(isUploadedFileItem)
             ? callback(value, path)
             : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
                 ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
@@ -803,7 +846,11 @@ export function filterEffectiveElementValues(
 
 export function cleanAuthoredElementValues(rootElement: AnyElement, authoredElementValues: AuthoredElementValues): AuthoredElementValues {
     // The layout does not contain the upload fields that a dynamic structure adds, so the values show where files are.
-    const cleanedElementValues = mapFileUploadItems(authoredElementValues, () => undefined);
+    const elementTypes = new Map(flattenElements(rootElement).map((element) => [element.id, element.type]));
+    const cleanedElementValues = mapFileUploadItems(authoredElementValues, (items, path) => {
+        const type = elementTypes.get(path.slice(path.lastIndexOf('/') + 1));
+        return type == null || type === ElementType.FileUpload ? undefined : items;
+    });
 
     delete cleanedElementValues[IdentityCustomerInputKey];
 

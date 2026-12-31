@@ -4,6 +4,8 @@ import de.aivot.prosuna.backend.audit.enums.AuditAction;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.mail.services.ProcessInstanceMailService;
+import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessAssignmentOptionDTO;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -12,8 +14,10 @@ import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ManualAssignmentRecipientUnavailableException;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -22,6 +26,7 @@ import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryInterventions;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.thymeleaf.templateresolver.AbstractConfigurableTemplateResolver;
@@ -31,15 +36,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.*;
 
 @Service
 public class ProcessAssignmentService {
-    private static final Set<ProcessTaskStatus> ACTIVE_TASK_STATUSES = Set.of(ProcessTaskStatus.Running, ProcessTaskStatus.InProgress,
-            ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused, ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
+    private static final List<String> INSTANCE_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ);
     private static final List<String> TASK_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final PermissionService permissions;
     private final UserRepository users;
@@ -49,10 +53,20 @@ public class ProcessAssignmentService {
     private final ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory;
     private final UserService userService;
     private final AbstractConfigurableTemplateResolver abstractConfigurableTemplateResolver;
+    private final ProcessNodeRepository nodes;
+    private final ProcessNodeDefinitionService nodeDefinitions;
+    private final ProcessTaskMailService taskMails;
+    private final ProcessInstanceMailService instanceMails;
 
+    // The mail services and the process element definitions depend on this service through the process elements
+    // that assign instances, so they are resolved on first use.
     public ProcessAssignmentService(PermissionService permissions, UserRepository users,
                                     ProcessInstanceRepository instances, ProcessInstanceTaskRepository tasks,
-                                    AuditService audit, ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory, UserService userService, AbstractConfigurableTemplateResolver abstractConfigurableTemplateResolver) {
+                                    AuditService audit, ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory, UserService userService, AbstractConfigurableTemplateResolver abstractConfigurableTemplateResolver,
+                                    ProcessNodeRepository nodes,
+                                    @Lazy ProcessNodeDefinitionService nodeDefinitions,
+                                    @Lazy ProcessTaskMailService taskMails,
+                                    @Lazy ProcessInstanceMailService instanceMails) {
         this.permissions = permissions;
         this.users = users;
         this.instances = instances;
@@ -61,13 +75,17 @@ public class ProcessAssignmentService {
         this.processNodeExecutionLoggerFactory = processNodeExecutionLoggerFactory;
         this.userService = userService;
         this.abstractConfigurableTemplateResolver = abstractConfigurableTemplateResolver;
+        this.nodes = nodes;
+        this.nodeDefinitions = nodeDefinitions;
+        this.taskMails = taskMails;
+        this.instanceMails = instanceMails;
     }
 
     @Nonnull
     @Transactional(readOnly = true)
     public List<ProcessAssignmentOptionDTO> instanceOptions(@Nonnull String actorId, @Nonnull Long instanceId) throws ResponseException {
         requireAssignableInstance(actorId, instanceId);
-        return options(instanceId, false);
+        return options(instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
     }
 
     @Nonnull
@@ -99,7 +117,7 @@ public class ProcessAssignmentService {
     public List<ProcessAssignmentOptionDTO> runtimeInstanceOptions(@Nonnull Long instanceId,
                                                                    @Nonnull List<String> additionalPermissions) throws ResponseException {
         if (!instances.existsById(instanceId)) throw ResponseException.notFound();
-        return options(instanceId, false).stream()
+        return options(instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS).stream()
                 .filter(option -> additionalPermissions.stream().allMatch(permission ->
                         permissions.hasProcessInstancePermission(option.id(), instanceId, permission)))
                 .toList();
@@ -110,14 +128,14 @@ public class ProcessAssignmentService {
      */
     @Transactional(readOnly = true)
     public void requireRuntimeInstanceAssignee(@Nonnull Long instanceId, @Nonnull String userId) throws ResponseException {
-        validateAssignee(userId, instanceId, false);
+        validateAssignee(userId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
     }
 
     @Nonnull
     @Transactional(readOnly = true)
     public List<ProcessAssignmentOptionDTO> taskOptions(@Nonnull String actorId, @Nonnull Long taskId) throws ResponseException {
         var task = requireAssignableTask(actorId, taskId);
-        return options(task.getProcessInstanceId(), true);
+        return options(task.getProcessInstanceId(), taskAssigneePermissions(task));
     }
 
     @Nonnull
@@ -127,7 +145,7 @@ public class ProcessAssignmentService {
         instances.lockAccessById(instanceId).orElseThrow(ResponseException::notFound);
         var instance = requireAssignableInstance(actor.getId(), instanceId);
 
-        validateAssignee(assignedUserId, instanceId, false);
+        validateAssignee(assignedUserId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS);
 
         var previousUserId = instance.getAssignedUserId();
         var previousUser = previousUserId != null
@@ -213,6 +231,8 @@ public class ProcessAssignmentService {
                         message
                 );
 
+        notifyAboutInstanceAssignment(actor, result, previousUser, assignedUser);
+
         return result;
     }
 
@@ -228,7 +248,7 @@ public class ProcessAssignmentService {
         if (assignedUserId == null) {
             throw ResponseException.badRequest("Die Zuweisung einer Aufgabe kann nicht aufgehoben werden. Bitte wählen Sie eine andere Person aus.");
         }
-        validateAssignee(assignedUserId, task.getProcessInstanceId(), true);
+        validateAssignee(assignedUserId, task.getProcessInstanceId(), taskAssigneePermissions(task));
         var previousUserId = task.getAssignedUserId();
         var previousStatus = task.getStatus();
         applyTaskAssignment(task, assignedUserId);
@@ -310,8 +330,104 @@ public class ProcessAssignmentService {
                         message
                 );
 
+        notifyAboutTaskAssignment(actor, result, previousUser, assignedUser);
 
         return result;
+    }
+
+    /**
+     * A manual change of the assignment notifies the same accounts as an assignment by a process element. The mail
+     * services leave out the person who made the change and still inform that person's deputies.
+     */
+    private void notifyAboutInstanceAssignment(@Nonnull UserEntity actor,
+                                               @Nonnull ProcessInstanceEntity instance,
+                                               @Nullable UserEntity previousUser,
+                                               @Nullable UserEntity assignedUser) {
+        if (isSameUser(previousUser, assignedUser)) {
+            return;
+        }
+
+        var logger = processNodeExecutionLoggerFactory.create(instance.getId(), null, actor.getId(), null);
+
+        if (assignedUser != null) {
+            try {
+                instanceMails.sendAssigned(actor, assignedUser, instance, previousUser != null);
+            } catch (Exception e) {
+                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über den zugewiesenen Vorgang an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(assignedUser))
+                ));
+            }
+        }
+
+        if (previousUser != null) {
+            try {
+                instanceMails.sendUnassigned(actor, previousUser, instance, assignedUser != null);
+            } catch (Exception e) {
+                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über das Ende der Vorgangszuweisung an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(previousUser))
+                ));
+            }
+        }
+    }
+
+    private void notifyAboutTaskAssignment(@Nonnull UserEntity actor,
+                                           @Nonnull ProcessInstanceTaskEntity task,
+                                           @Nullable UserEntity previousUser,
+                                           @Nullable UserEntity assignedUser) {
+        if (assignedUser == null || isSameUser(previousUser, assignedUser)) {
+            return;
+        }
+
+        var logger = processNodeExecutionLoggerFactory.create(task.getProcessInstanceId(), task.getId(), actor.getId(), null);
+
+        // The mails name the task after its process element.
+        var instance = instances.findById(task.getProcessInstanceId()).orElse(null);
+        var node = nodes.findById(task.getProcessNodeId()).orElse(null);
+        var nodeDefinition = node != null ? nodeDefinitions.getProcessNodeDefinition(node).orElse(null) : null;
+        if (instance == null || node == null || nodeDefinition == null) {
+            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                    "Die E-Mail-Benachrichtigung über eine zugewiesene Aufgabe konnte nicht versendet werden, weil das Prozesselement der Aufgabe nicht geladen werden konnte."
+            ));
+            return;
+        }
+
+        try {
+            taskMails.sendAssigned(actor, assignedUser, instance, task, node, nodeDefinition, previousUser != null);
+        } catch (Exception e) {
+            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                    e,
+                    "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
+            ).setHistoryMessage(
+                    "Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an %s konnte nicht versendet werden."
+                            .formatted(ProcessHistoryLabels.quotedUser(assignedUser))
+            ));
+        }
+
+        if (previousUser != null) {
+            try {
+                taskMails.sendUnassigned(actor, previousUser, instance, task, node, nodeDefinition);
+            } catch (Exception e) {
+                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung über das Ende der Aufgabenzuweisung an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(previousUser))
+                ));
+            }
+        }
+    }
+
+    private static boolean isSameUser(@Nullable UserEntity first, @Nullable UserEntity second) {
+        return Objects.equals(first != null ? first.getId() : null, second != null ? second.getId() : null);
     }
 
     /**
@@ -320,7 +436,7 @@ public class ProcessAssignmentService {
     @Transactional(rollbackFor = ResponseException.class)
     public void saveRuntimeAssignment(@Nonnull ProcessInstanceTaskEntity task, @Nonnull String assignedUserId) throws ResponseException {
         instances.lockAccessById(task.getProcessInstanceId()).orElseThrow(ResponseException::notFound);
-        validateAssignee(assignedUserId, task.getProcessInstanceId(), true);
+        validateAssignee(assignedUserId, task.getProcessInstanceId(), taskAssigneePermissions(task));
         if (task.getStatus() == ProcessTaskStatus.AwaitingCustomer) {
             // The participant has answered and the node hands the task back to staff.
             task.setStatus(ProcessTaskStatus.AwaitingStaff);
@@ -354,14 +470,13 @@ public class ProcessAssignmentService {
      */
     public boolean canReceiveInstanceAssignment(@Nonnull String userId, @Nonnull Long instanceId,
                                                 @Nonnull List<String> requiredPermissions) {
-        return canReceiveRuntimeAssignment(userId, instanceId, List.of(PROCESS_INSTANCE_READ), requiredPermissions);
+        return canReceiveRuntimeAssignment(userId, instanceId, INSTANCE_ASSIGNMENT_PERMISSIONS, requiredPermissions);
     }
 
     private boolean canReceiveRuntimeAssignment(@Nonnull String userId, @Nonnull Long instanceId,
                                                 @Nonnull List<String> basePermissions,
                                                 @Nonnull List<String> requiredPermissions) {
-        var permissionsToCheck = Stream.concat(basePermissions.stream(), requiredPermissions.stream())
-                .distinct().toList();
+        var permissionsToCheck = combine(basePermissions, requiredPermissions);
         return users.findById(userId)
                 .map(user -> canReceiveAssignment(user, instanceId, permissionsToCheck))
                 .orElse(false);
@@ -387,31 +502,46 @@ public class ProcessAssignmentService {
         if (instances.existsByIdAndStatus(task.getProcessInstanceId(), ProcessInstanceStatus.Locked)) {
             throw ResponseException.conflict("Während der Sperre des Vorgangs können Aufgaben nicht neu zugewiesen werden.");
         }
-        if (!ACTIVE_TASK_STATUSES.contains(task.getStatus())) {
+        // Open tasks also block deleting their assignee's account, so every one of them must be reassignable.
+        if (!ProcessListService.OPEN_TASK_STATUSES.contains(task.getStatus())) {
             throw ResponseException.badRequest("Nur aktive Aufgaben können neu zugewiesen werden.");
         }
         return task;
     }
 
+    /**
+     * The process element decides what its assignee must be allowed to do. Without a known element nobody can open the
+     * task, so the permissions every task requires are sufficient.
+     */
     @Nonnull
-    private List<ProcessAssignmentOptionDTO> options(@Nonnull Long instanceId, boolean forTask) {
+    private List<String> taskAssigneePermissions(@Nonnull ProcessInstanceTaskEntity task) {
+        return nodes.findById(task.getProcessNodeId())
+                .flatMap(node -> nodeDefinitions.getProcessNodeDefinition(node))
+                .map(definition -> combine(TASK_ASSIGNMENT_PERMISSIONS, definition.getTaskAssigneePermissions()))
+                .orElse(TASK_ASSIGNMENT_PERMISSIONS);
+    }
+
+    @Nonnull
+    private static List<String> combine(@Nonnull List<String> basePermissions, @Nonnull List<String> additionalPermissions) {
+        return Stream.concat(basePermissions.stream(), additionalPermissions.stream()).distinct().toList();
+    }
+
+    @Nonnull
+    private List<ProcessAssignmentOptionDTO> options(@Nonnull Long instanceId, @Nonnull List<String> requiredPermissions) {
         return users.findAllByEnabledTrueAndDeletedInIdpFalseOrderByFullNameAsc().stream()
-                .filter(user -> canReceiveAssignment(user, instanceId, forTask))
+                .filter(user -> canReceiveAssignment(user, instanceId, requiredPermissions))
                 .map(user -> new ProcessAssignmentOptionDTO(user.getId(), user.getFullName(), user.getEmail()))
                 .toList();
     }
 
-    private void validateAssignee(@Nullable String userId, @Nonnull Long instanceId, boolean forTask) throws ResponseException {
+    private void validateAssignee(@Nullable String userId, @Nonnull Long instanceId,
+                                  @Nonnull List<String> requiredPermissions) throws ResponseException {
         // Instance assignments can be cleared even when the previous assignee has lost access.
         if (userId == null) return;
         var user = users.findById(userId).orElseThrow(() -> ResponseException.badRequest("Die ausgewählte Person wurde nicht gefunden."));
-        if (!canReceiveAssignment(user, instanceId, forTask)) {
+        if (!canReceiveAssignment(user, instanceId, requiredPermissions)) {
             throw ResponseException.badRequest("Die ausgewählte Person ist nicht aktiv oder hat nicht die erforderlichen eigenen Berechtigungen für diesen Vorgang. Berechtigungen aus einer Stellvertretung reichen für eine Zuweisung nicht aus.");
         }
-    }
-
-    private boolean canReceiveAssignment(@Nonnull UserEntity user, @Nonnull Long instanceId, boolean forTask) {
-        return canReceiveAssignment(user, instanceId, forTask ? TASK_ASSIGNMENT_PERMISSIONS : List.of(PROCESS_INSTANCE_READ));
     }
 
     private boolean canReceiveAssignment(@Nonnull UserEntity user, @Nonnull Long instanceId, @Nonnull List<String> requiredPermissions) {

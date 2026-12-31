@@ -6,8 +6,10 @@ import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -62,6 +64,9 @@ public class AVService {
             for (var file : files) {
                 if (!file.isEmpty()) {
                     var validationError = getContentTypeAndExtensionValidationError(file);
+                    if (validationError == null) {
+                        validationError = getContentValidationError(file);
+                    }
                     if (validationError != null) {
                         throw new ResponseException(HttpStatus.NOT_ACCEPTABLE, validationError);
                     }
@@ -84,24 +89,69 @@ public class AVService {
 
         var splitFilename = filename.split("\\.");
         if (splitFilename.length < 2) {
-            return String.format("Die Anlage \"%s\" hat keine Dateiendung.", filename);
+            return String.format("Die Anlage \"%s\" hat keine Dateiendung. Ergänzen Sie die Endung, die zum Format der Datei passt.", filename);
         }
 
-        var extension = splitFilename[splitFilename.length - 1];
+        var extension = extractExtension(filename);
         if (prosunaConfig.getFileExtensions().stream().noneMatch(ext -> ext.equalsIgnoreCase(extension))) {
-            return String.format("Die Dateiendung der Anlage \"%s\" ist nicht erlaubt.", filename);
+            return String.format("Die Dateiendung der Anlage \"%s\" ist nicht erlaubt. Erlaubte Dateiendungen: %s.",
+                    filename, String.join(", ", prosunaConfig.getFileExtensions()));
         }
 
         var contentType = file.getContentType();
         if (contentType == null) {
-            return String.format("Der Inhaltstyp der Anlage \"%s\" fehlt.", filename);
+            return String.format("Der Inhaltstyp der Anlage \"%s\" fehlt. Er muss mit der Datei übermittelt werden.", filename);
         }
 
         if (!isAllowedContentType(contentType)) {
-            return String.format("Der Inhaltstyp der Anlage \"%s\" ist nicht erlaubt.", filename);
+            if (!isGenericContentType(contentType)) {
+                return String.format("Der Inhaltstyp \"%s\" der Anlage \"%s\" ist nicht erlaubt. Speichern Sie die Datei in einem erlaubten Format und laden Sie sie erneut hoch.",
+                        contentType, filename);
+            }
+
+            // Browsers send this type for formats they do not know. The content check decides for formats that it can
+            // prove, but only if the installation allows the format itself.
+            var isAllowedFormat = FileFormatUtils.hasSignature(extension)
+                    && FileFormatUtils.getContentTypes(extension).stream().anyMatch(this::isAllowedContentType);
+            if (!isAllowedFormat) {
+                return String.format("Der Inhaltstyp der Anlage \"%s\" wurde nicht erkannt. Laden Sie die Datei mit einem anderen Browser hoch oder speichern Sie sie in einem anderen erlaubten Format.", filename);
+            }
+        } else if (!FileFormatUtils.matchesContentType(extension, contentType)) {
+            return String.format("Die Dateiendung der Anlage \"%s\" passt nicht zum Inhaltstyp \"%s\". Prüfen Sie, ob die Datei die richtige Endung hat, und laden Sie sie erneut hoch.",
+                    filename, contentType);
         }
 
         return null;
+    }
+
+    private String getContentValidationError(@Nonnull MultipartFile file) throws AVCheckFailedException {
+        var filename = resolveFilename(file.getOriginalFilename());
+        try {
+            var match = FileFormatUtils.checkContent(extractExtension(filename), file);
+            if (match == FileFormatUtils.ContentMatch.MISMATCH) {
+                return String.format("Der Inhalt der Anlage \"%s\" passt nicht zur Dateiendung. Öffnen Sie die Datei, speichern Sie sie im passenden Format und laden Sie sie erneut hoch.", filename);
+            }
+
+            // A generic type that is not on the list was only accepted because the content can prove the format. The
+            // encryption of a password-protected Office file hides it.
+            var contentType = file.getContentType();
+            if (match == FileFormatUtils.ContentMatch.UNCONFIRMED && isGenericContentType(contentType) && !isAllowedContentType(contentType)) {
+                return String.format("Das Format der Anlage \"%s\" konnte wegen des Passwortschutzes nicht erkannt werden. Entfernen Sie den Passwortschutz oder laden Sie die Datei mit einem anderen Browser hoch.", filename);
+            }
+            return null;
+        } catch (IOException ex) {
+            throw createUnreadableFileException(filename, ex);
+        }
+    }
+
+    private static String extractExtension(@Nonnull String filename) {
+        var splitFilename = filename.split("\\.");
+        return splitFilename[splitFilename.length - 1];
+    }
+
+    // Only the type without parameters is accepted without an entry on the list, so this comparison is literal.
+    private static boolean isGenericContentType(@Nullable String contentType) {
+        return MediaType.APPLICATION_OCTET_STREAM_VALUE.equalsIgnoreCase(contentType);
     }
 
     private boolean isAllowedContentType(@Nonnull String contentType) {
@@ -124,12 +174,15 @@ public class AVService {
         try (InputStream fileInputStream = file.getInputStream()) {
             testFile(fileInputStream, file.getOriginalFilename());
         } catch (IOException ex) {
-            var filename = resolveFilename(file.getOriginalFilename());
-            throw new AVCheckFailedException(
-                    String.format("Die Datei \"%s\" konnte nicht gelesen werden: %s", filename, ex.getMessage()),
-                    ex
-            );
+            throw createUnreadableFileException(resolveFilename(file.getOriginalFilename()), ex);
         }
+    }
+
+    private static AVCheckFailedException createUnreadableFileException(@Nonnull String filename, @Nonnull IOException cause) {
+        return new AVCheckFailedException(
+                String.format("Die Datei \"%s\" konnte nicht gelesen werden: %s", filename, cause.getMessage()),
+                cause
+        );
     }
 
     public void testFile(InputStream fileInputStream) throws AVCheckFailedException, AVVirusFoundException {

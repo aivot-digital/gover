@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.models;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
@@ -96,6 +98,16 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default Optional<AssignmentContextInputElementValue> getTaskAssignmentContext(@Nonnull NodeConfig configuration) {
         return Optional.empty();
+    }
+
+    /**
+     * Get the permissions a person needs of their own to receive this node's staff task, both when the node assigns it
+     * and when staff reassign it. Reading the instance and editing its tasks is always required, even if not listed.
+     */
+    @Nonnull
+    @JsonIgnore
+    default List<String> getTaskAssigneePermissions() {
+        return AssignmentPurpose.StaffTask.requiredPermissions();
     }
 
     /**
@@ -474,11 +486,13 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * invalid input. Override this only if some events must accept invalid inputs.
      *
      * @param context The context for the update.
+     * @param inputs  The inputs as {@link #prepareCustomerTaskViewDerivation} left them.
      * @param derived The derived runtime element data for the submitted task view data.
      * @param event   The event that triggered the update, or {@code null} if the inputs are only saved.
      * @throws ResponseException If the update must not be handled with these inputs.
      */
     default void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                @Nonnull AuthoredElementValues inputs,
                                                 @Nonnull DerivedRuntimeElementData derived,
                                                 @Nullable String event) throws ResponseException {
         if (derived.hasAnyError()) {

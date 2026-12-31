@@ -29,6 +29,16 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Redis for tests of Lua scripts and parallel requests. Same image as development/compose.yml.
+      redis:
+        image: docker.io/library/redis:8.12.0-alpine3.23
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -39,11 +49,13 @@ jobs:
           java-version: 25
           distribution: temurin
           architecture: x64
+          cache: maven
+          cache-dependency-path: backend/pom.xml
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 26.7.0
+          node-version: 26.15.1
           cache: npm
           cache-dependency-path: backend/mails/package-lock.json
 
@@ -61,4 +73,5 @@ jobs:
           PROSUNA_TEST_DB_URL: jdbc:postgresql://localhost:5432/prosuna
           PROSUNA_TEST_DB_USERNAME: prosuna
           PROSUNA_TEST_DB_PASSWORD: prosuna
-        run: mvn --batch-mode --update-snapshots test
+          PROSUNA_TEST_REDIS_URL: redis://localhost:6379/15
+        run: mvn --batch-mode test

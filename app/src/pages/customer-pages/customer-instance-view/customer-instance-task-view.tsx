@@ -15,7 +15,7 @@ import {
     type DerivedRuntimeElementData,
     isDerivedRuntimeElementData,
 } from '../../../models/element-data';
-import {ElementDerivationContext} from '../../../modules/elements/components/element-derivation-context';
+import {ElementDerivationContext, type ElementDerivationContextHandle} from '../../../modules/elements/components/element-derivation-context';
 import {
     type FormIdentitySelectionControlsHandle,
     type FormIdentitySelectionControlsStatus,
@@ -76,6 +76,7 @@ export function CustomerInstanceTaskView() {
     const [derivedErrors, setDerivedErrors] = useState<DerivedRuntimeElementData | null>(null);
     const [submission, setSubmission] = useState<ShellLoadingMessage>();
     const submittingRef = useRef(false);
+    const derivationContextRef = useRef<ElementDerivationContextHandle>(null);
     const latestAuthoredValuesRef = useRef<AuthoredElementValues>({});
     const taskViewLoadGenerationRef = useRef(0);
     const previousTaskStateRef = useRef({instanceAccessKey, taskAccessKey, taskIsActive});
@@ -214,6 +215,7 @@ export function CustomerInstanceTaskView() {
         return {
             ...api,
             setEmailIdentity: (...args) => api.setEmailIdentity(...args).catch(onError),
+            confirmEmailIdentity: (...args) => api.confirmEmailIdentity(...args).catch(onError),
             clearIdentity: (...args) => api.clearIdentity(...args).catch(onError),
             selectCommunication: (...args) => api.selectCommunication(...args).catch(onError),
             deriveCommunication: (...args) => api.deriveCommunication(...args).catch(onError),
@@ -312,6 +314,11 @@ export function CustomerInstanceTaskView() {
             }
             if (isApiError(error) && isDerivedRuntimeElementData(error.details)) {
                 dispatch(showErrorSnackbar(error.message));
+                if (error.details.replacedInputs != null) {
+                    // Nobody may decide about the replaced inputs before the form shows them.
+                    await derivationContextRef.current?.takeOverReplacedInputs(error.details.replacedInputs);
+                    if (loadGeneration !== taskViewLoadGenerationRef.current) return;
+                }
                 setDerivedErrors(error.details);
             } else {
                 dispatch(showApiErrorSnackbar(error, 'Die Aufgabe konnte nicht verarbeitet werden.'));
@@ -360,7 +367,7 @@ export function CustomerInstanceTaskView() {
     ), [taskView]);
 
     const downloadAttachment = useCallback((attachmentKey: string, download?: boolean): Promise<Blob> => (
-        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey, download)
+        taskApi.downloadAttachment(instanceAccessKey, taskAccessKey, attachmentKey, latestAuthoredValuesRef.current, download)
     ), [instanceAccessKey, taskAccessKey, taskApi]);
 
     if (deadlineExceeded) {
@@ -410,6 +417,7 @@ export function CustomerInstanceTaskView() {
                 <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>
                     <FileUploadAttachmentDownloadProvider value={downloadAttachment}>
                         <ElementDerivationContext
+                            ref={derivationContextRef}
                             element={taskView.layout}
                             authoredElementValues={authoredValues}
                             onAuthoredElementValuesChange={handleAuthoredValuesChange}

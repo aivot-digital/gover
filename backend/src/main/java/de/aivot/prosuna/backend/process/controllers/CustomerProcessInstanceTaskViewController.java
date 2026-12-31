@@ -14,12 +14,14 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.ProcessAttachmentDisplayContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.constants.IdentityQueryParameterConstants;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityCommunicationDerivationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentityCommunicationSelectionRequestDTO;
@@ -57,6 +59,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessInstanceAttachmentContentResponseUtils;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
@@ -64,6 +67,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.core.io.InputStreamResource;
@@ -272,19 +276,57 @@ public class CustomerProcessInstanceTaskViewController {
             @RequestParam(required = false) Map<String, List<String>> queryParameters,
             @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
             @Nonnull @Valid @RequestBody EmailIdentityRequestDTO request,
+            @Nonnull HttpServletRequest httpRequest,
             @Nonnull HttpServletResponse response
     ) throws ResponseException {
-        return executeMutation(procAccess, taskAccess, () -> setNewIdentityEmailLocked(procAccess, taskAccess, identityId, queryParameters, identitySessionId, request, response));
+        return executeMutation(procAccess, taskAccess, () -> mutateNewIdentityEmailLocked(
+                procAccess, taskAccess, identityId, queryParameters, identitySessionId, response,
+                (slot, nodeId) -> identitySlotService.setEmailIdentity(
+                        slot,
+                        identityId,
+                        identitySessionId,
+                        nodeId,
+                        request.emailAddress(),
+                        httpRequest.getRemoteAddr()
+                )
+        ));
     }
 
-    private <NodeConfig> IdentitySlotResponseDTO setNewIdentityEmailLocked(
+    @PostMapping("identities/{identityId}/email/verify/")
+    @Operation(
+            summary = "Confirm the email address of a new customer task identity",
+            description = "Confirm a directly entered email address with the one-time code sent to it. " +
+                    "A code expires after one hour or five failed attempts."
+    )
+    public <NodeConfig> IdentitySlotResponseDTO confirmNewIdentityEmail(
+            @Nonnull @PathVariable String procAccess,
+            @Nonnull @PathVariable String taskAccess,
+            @Nonnull @PathVariable String identityId,
+            @RequestParam(required = false) Map<String, List<String>> queryParameters,
+            @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
+            @Nonnull @Valid @RequestBody EmailIdentityConfirmationRequestDTO request,
+            @Nonnull HttpServletResponse response
+    ) throws ResponseException {
+        return executeMutation(procAccess, taskAccess, () -> mutateNewIdentityEmailLocked(
+                procAccess, taskAccess, identityId, queryParameters, identitySessionId, response,
+                (slot, nodeId) -> identitySlotService.confirmEmailIdentity(
+                        slot,
+                        identityId,
+                        identitySessionId,
+                        nodeId,
+                        request.code()
+                )
+        ));
+    }
+
+    private <NodeConfig> IdentitySlotResponseDTO mutateNewIdentityEmailLocked(
             @Nonnull String procAccess,
             @Nonnull String taskAccess,
             @Nonnull String identityId,
             Map<String, List<String>> queryParameters,
             @Nullable String identitySessionId,
-            @Nonnull EmailIdentityRequestDTO request,
-            @Nonnull HttpServletResponse response
+            @Nonnull HttpServletResponse response,
+            @Nonnull EmailIdentityMutation mutation
     ) throws ResponseException {
         var taskViewData = fetchTaskViewData(procAccess, taskAccess);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
@@ -294,13 +336,7 @@ public class CustomerProcessInstanceTaskViewController {
                 customerView,
                 identityId
         );
-        var result = identitySlotService.setEmailIdentity(
-                slot,
-                identityId,
-                identitySessionId,
-                taskViewData.node().getId(),
-                request.emailAddress()
-        );
+        var result = mutation.apply(slot, taskViewData.node().getId());
         response.addCookie(IdentityCookieUtils.createIdentityCookie(result.identitySessionId()));
         return result.slot();
     }
@@ -516,6 +552,39 @@ public class CustomerProcessInstanceTaskViewController {
             @RequestParam(required = false) Map<String, List<String>> queryParameters,
             @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
     ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, null, download, queryParameters, identitySessionId);
+    }
+
+    @PostMapping("attachments/{key}/file/")
+    @Operation(
+            summary = "Download a stored attachment that unsaved inputs display",
+            description = "Streams a stored attachment like the GET endpoint, but finds it with the current inputs of the form, " +
+                    "because an edit can display the file of another upload field. The server derives the form from these inputs. " +
+                    "References in the inputs grant nothing by themselves. Requires the identities that the task view requires."
+    )
+    public ResponseEntity<InputStreamResource> downloadAttachmentOfInputs(
+            @Nonnull @PathVariable String procAccess,
+            @Nonnull @PathVariable String taskAccess,
+            @Nonnull @PathVariable UUID key,
+            @Nonnull @RequestBody AuthoredElementValues inputs,
+            @RequestParam(defaultValue = "true") boolean download,
+            @RequestParam(required = false) Map<String, List<String>> queryParameters,
+            @Nullable @CookieValue(name = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId
+    ) throws ResponseException {
+        return downloadDisplayedAttachment(procAccess, taskAccess, key, inputs, download, queryParameters, identitySessionId);
+    }
+
+    /** @param inputs the unsaved inputs, or {@code null} for the data of the view */
+    @Nonnull
+    private ResponseEntity<InputStreamResource> downloadDisplayedAttachment(
+            @Nonnull String procAccess,
+            @Nonnull String taskAccess,
+            @Nonnull UUID key,
+            @Nullable AuthoredElementValues inputs,
+            boolean download,
+            @Nullable Map<String, List<String>> queryParameters,
+            @Nullable String identitySessionId
+    ) throws ResponseException {
         var taskViewData = fetchTaskViewData(procAccess, taskAccess);
         var context = createCustomerContext(taskViewData, identitySessionId, queryParameters);
         var customerView = resolveCustomerTaskView(taskViewData, context);
@@ -531,7 +600,17 @@ public class CustomerProcessInstanceTaskViewController {
                 element instanceof ProcessAttachmentDisplayContentElement display && display.getTaskAttachments() != null
                         && display.getTaskAttachments().stream().anyMatch(attachment -> attachment.key().equals(key))
         ).isPresent();
-        if (!displayedByProvider) {
+        if (!displayedByProvider && inputs != null) {
+            var options = new ElementDerivationOptions();
+            var derived = deriveCustomerInputs(taskViewData, context, customerView, inputs, options);
+            var layout = ElementStreamUtils.collectRuntimeInputs(customerView.layout(), derived.getElementStates());
+            var displayedKeys = FileUploadMultipartInputService.findAttachmentKeys(
+                    JsonMapperFactory.getInstance().convertValue(derived.getEffectiveValues(), Object.class));
+            if (!displayedKeys.contains(key)
+                    || !findAuthorizedAttachmentKeys(taskViewData, layout, Objects.requireNonNull(options.getTrustedAuthoredValues())).contains(key)) {
+                throw ResponseException.notFound();
+            }
+        } else if (!displayedByProvider) {
             var layout = findRuntimeLayout(taskViewData, context, customerView);
             // A reference that the customer saved in an upload field grants nothing by itself.
             if (!fileUploadMultipartInputService.findReferencedAttachmentKeys(layout, customerView.data()).contains(key)
@@ -652,9 +731,14 @@ public class CustomerProcessInstanceTaskViewController {
 
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         var submittedOptions = new ElementDerivationOptions();
+        var sentInputs = inputs.clone();
         var submittedElementData = deriveCustomerInputs(taskViewData, context, customerView, inputs, submittedOptions);
         requireAuthorizedAttachments(taskViewData, layout, inputs, submittedElementData, submittedOptions);
-        taskViewData.provider.validateCustomerTaskViewInputs(context, submittedElementData, cleanEvent);
+        try {
+            taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, submittedElementData, cleanEvent);
+        } catch (ResponseException e) {
+            throw e.withReplacedInputs(sentInputs, inputs);
+        }
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -676,7 +760,7 @@ public class CustomerProcessInstanceTaskViewController {
         if (cleanEvent != null) {
             FileUploadMultipartInputService.requireStoredFiles(derivedElementData);
         }
-        taskViewData.provider.validateCustomerTaskViewInputs(context, derivedElementData, cleanEvent);
+        taskViewData.provider.validateCustomerTaskViewInputs(context, inputs, derivedElementData, cleanEvent);
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -704,6 +788,8 @@ public class CustomerProcessInstanceTaskViewController {
         } catch (ProcessNodeExecutionExceptionTaskConflict e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.conflict(e.getMessage());
+        } catch (ResponseException e) {
+            throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
             throw ResponseException.internalServerError(e);
@@ -720,6 +806,10 @@ public class CustomerProcessInstanceTaskViewController {
         }
 
         var executionResult = res.get();
+        if (cleanEvent != null && executionResult instanceof ProcessNodeExecutionResultTaskCompleted completed && !taskViewData.provider.retiresReplacedFiles()) {
+            fileUploadMultipartInputService.settleUploads(layout, inputs, derivedElementData, completed,
+                    taskViewData.instance.getId(), taskViewData.task.getId());
+        }
         var completingResult = customerTaskIdentityService.isCompletingResult(executionResult);
         var additionalIdentities = customerTaskIdentityService.getAdditionalIdentitiesForCompletion(
                 identityState,
@@ -912,8 +1002,10 @@ public class CustomerProcessInstanceTaskViewController {
                 identitySessionId
         );
 
+        var sentInputs = authoredElementValues.clone();
         return deriveCustomerInputs(taskViewData, context, customerTaskView, authoredElementValues,
-                new ElementDerivationOptions().setSkipErrorsForElementIds(skipErrorsFor));
+                new ElementDerivationOptions().setSkipErrorsForElementIds(skipErrorsFor))
+                .setReplacedInputs(sentInputs, authoredElementValues);
     }
 
     @Nonnull
@@ -1220,6 +1312,13 @@ public class CustomerProcessInstanceTaskViewController {
     private UUID resolvePaymentConfirmationLogoAssetKey(@Nonnull VDepartmentShadowedEntity department) {
         var theme = themeService.resolveDepartmentTheme(department.getId());
         return theme.getLogoKey();
+    }
+
+    @FunctionalInterface
+    private interface EmailIdentityMutation {
+        @Nonnull
+        IdentitySlotService.IdentitySlotMutationResult apply(@Nonnull IdentityConfigElementSlot slot,
+                                                             @Nonnull Integer nodeId) throws ResponseException;
     }
 
     private record TaskViewData<NodeConfig>(

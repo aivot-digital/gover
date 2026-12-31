@@ -13,7 +13,6 @@ public class ProcessInstanceAccessControlFilter implements Filter<ProcessInstanc
     private Integer sourceDepartmentId;
     private Long targetProcessInstanceId;
     private List<Long> targetProcessInstanceIds;
-    private Integer targetProcessInstanceTaskId;
 
     public static ProcessInstanceAccessControlFilter create() {
         return new ProcessInstanceAccessControlFilter();
@@ -27,8 +26,7 @@ public class ProcessInstanceAccessControlFilter implements Filter<ProcessInstanc
                 .withEquals("sourceTeamId", sourceTeamId)
                 .withEquals("sourceDepartmentId", sourceDepartmentId)
                 .withEquals("targetProcessInstanceId", targetProcessInstanceId)
-                .withInList("targetProcessInstanceId", targetProcessInstanceIds)
-                .withEquals("targetProcessInstanceTaskId", targetProcessInstanceTaskId);
+                .withInList("targetProcessInstanceId", targetProcessInstanceIds);
 
         return builder.build();
     }
@@ -66,15 +64,6 @@ public class ProcessInstanceAccessControlFilter implements Filter<ProcessInstanc
 
     public ProcessInstanceAccessControlFilter setTargetProcessInstanceIds(List<Long> targetProcessInstanceIds) {
         this.targetProcessInstanceIds = targetProcessInstanceIds;
-        return this;
-    }
-
-    public Integer getTargetProcessInstanceTaskId() {
-        return targetProcessInstanceTaskId;
-    }
-
-    public ProcessInstanceAccessControlFilter setTargetProcessInstanceTaskId(Integer targetProcessInstanceTaskId) {
-        this.targetProcessInstanceTaskId = targetProcessInstanceTaskId;
         return this;
     }
 }

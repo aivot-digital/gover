@@ -72,7 +72,8 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
     const [isDetailsOpen, setIsDetailsOpen] = useState(false);
     const menuId = useId();
     const errorId = useId();
-    const requestId = useId();
+    const noticeTitleId = useId();
+    const noticeTextId = useId();
 
     const options = element.options ?? [];
     const pending = element.pending ?? fallbackStatus;
@@ -86,7 +87,8 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
     const needsChoice = element.required === true && options.length > 0 && !element.disabled && !resolveDisabled(element, props.derivedData);
     const {choiceRef, frameRef} = useReviewChoice(needsChoice, status === pending);
     const hasHistory = (element.history?.length ?? 0) > 0;
-    const describedBy = [element.request ? requestId : null, error ? errorId : null].filter(Boolean).join(' ');
+    const notice = element.participantComment ?? element.request;
+    const describedBy = [notice && noticeTitleId, notice && noticeTextId, error && errorId].filter(Boolean).join(' ');
 
     const children = element.children ?? [];
     const renderChild = (child: NonNullable<ReviewFrameLayout['children']>[number]) => (
@@ -132,9 +134,15 @@ export function ReviewFrameView(props: BaseViewProps<ReviewFrameLayout, string>)
                 <RemovableFileUploadAttachmentsProvider value="all">
                     {children.slice(0, 1).map(renderChild)}
                 </RemovableFileUploadAttachmentsProvider>
-                {element.request && (
+                {notice && (
                     <Grid size={12}>
-                        <ReviewNotice id={requestId} text={element.request}/>
+                        <ReviewNotice
+                            title={element.participantComment ? 'Rückmeldung der Beteiligten' : undefined}
+                            titleId={noticeTitleId}
+                            text={notice}
+                            textId={noticeTextId}
+                            lines={3}
+                        />
                     </Grid>
                 )}
 

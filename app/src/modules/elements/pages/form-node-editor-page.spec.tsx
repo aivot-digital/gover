@@ -1319,6 +1319,22 @@ describe('FormNodeEditorPage', () => {
         expectActionTypeNotDispatched('shell/setLoadingMessage');
     });
 
+    it('sends a test attachment with its original name if the field stores it under another one', async () => {
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(createFormLayout([{id: 'attachment', type: ElementType.FileUpload}])));
+        mocks.submitValues = {
+            attachment: literalAuthoredValue([{name: 'Kopie.pdf', originalFileName: 'scan.pdf', size: 100, uri: 'blob:attachment'}]),
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['content']))));
+        await renderLoadedEditor();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Testformular absenden'}));
+
+        await waitFor(() => expect(FormTriggerApiService.prototype.submitForm).toHaveBeenCalledOnce());
+        const formData = vi.mocked(FormTriggerApiService.prototype.submitForm).mock.lastCall?.[2] as FormData;
+        expect(formData.getAll('files').map((file) => (file as File).name)).toEqual(['scan.pdf']);
+        expect(formData.getAll('fileUris')).toEqual(['blob:attachment']);
+    });
+
     it('reports attachment preparation failures without starting submission loading', async () => {
         const fileLayout = createFormLayout([
             {

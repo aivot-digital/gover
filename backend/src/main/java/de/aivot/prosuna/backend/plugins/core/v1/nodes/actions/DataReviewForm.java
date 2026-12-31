@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.PrintableElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
@@ -19,6 +20,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameHistoryEntry;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
@@ -31,6 +33,7 @@ import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Action;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Change;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Entry;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewState.Proposal;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.bool.NoCodeOrOperator;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
@@ -40,12 +43,16 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -94,6 +101,16 @@ final class DataReviewForm {
         return id("change-note-" + field.getId());
     }
 
+    /** Whether the choice lets its author change the field, while all others judge the value that the form showed. */
+    static boolean isEditing(@Nullable Object choice) {
+        return Action.Corrected.key().equals(choice) || Action.Changed.key().equals(choice);
+    }
+
+    /** Whether staff judged the values of a field with this choice. */
+    static boolean isRating(@Nullable Object choice) {
+        return Action.Correct.key().equals(choice) || Action.CorrectionNeeded.key().equals(choice);
+    }
+
     // region Fields
 
     @Nonnull
@@ -104,12 +121,23 @@ final class DataReviewForm {
 
     /**
      * The definition as a copy whose fields are disabled as displayed in these states, because the dynamic structure of
-     * a field can also disable or enable it. The states of a row apply to the fields in that row.
+     * a field can also disable or enable it. A list is the result of its dynamic structure, because the review rates the
+     * fields that it displays. The structure must not run again after these fields got frames, which it does not know.
+     * The states of a row apply to the fields in that row.
      */
     @Nonnull
     @SuppressWarnings("unchecked")
-    static <T extends BaseFormElement> T withDisplayedLocks(@Nonnull T definition, @Nonnull ComputedElementStates states) {
+    static <T extends BaseFormElement> T displayed(@Nonnull T definition, @Nonnull ComputedElementStates states) {
         return (T) mapFields(copy(definition), field -> {
+            var state = states.get(field.getId());
+            if (state == null || state.isDerivationFailed()) {
+                return field;
+            }
+            if (current(field, states) instanceof ReplicatingContainerLayoutElement list) {
+                var displayed = copy(list);
+                displayed.setOverride(null);
+                return displayed;
+            }
             if (field instanceof BaseInputElement<?> input && current(field, states) instanceof BaseInputElement<?> displayed) {
                 input.setDisabled(displayed.getDisabled());
             }
@@ -117,15 +145,47 @@ final class DataReviewForm {
         });
     }
 
+    /**
+     * The states of a task view as if its layout had no frames. The view shows a list as {@link #displayed}, so only the
+     * frame knows the result of its dynamic structure.
+     */
+    @Nonnull
+    static ComputedElementStates withoutFrames(@Nonnull ComputedElementStates states) {
+        var copy = JsonMapperFactory.getInstance().convertValue(states, ComputedElementStates.class);
+        removeFrames(copy);
+        return copy;
+    }
+
+    private static void removeFrames(@Nonnull ComputedElementStates states) {
+        for (var state : List.copyOf(states.values())) {
+            var override = state.getOverride() instanceof ReviewFrameLayoutElement frame ? frame.getChildren().getFirst() : state.getOverride();
+            if (override instanceof ReplicatingContainerLayoutElement list && states.get(list.getId()) instanceof ComputedElementState listState) {
+                listState.setOverride(withoutFrame(list));
+            }
+            if (state.getSubStates() != null) {
+                state.getSubStates().forEach(row -> removeFrames(row.getStates()));
+            }
+        }
+    }
+
+    @Nonnull
+    private static BaseFormElement withoutFrame(@Nonnull BaseFormElement field) {
+        var unframed = field instanceof ReviewFrameLayoutElement frame ? frame.getChildren().getFirst() : field;
+        if (rowContainer(unframed) instanceof ReplicatingContainerLayoutElement list) {
+            mapRowFields(list, DataReviewForm::withoutFrame);
+        }
+        return unframed;
+    }
+
     @Nonnull
     static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition) {
         return fields(definition, new ComputedElementStates());
     }
 
-    /** @param states decide whether a field is disabled, see {@link #withDisplayedLocks} */
+    /** @param states see {@link #displayed} */
     @Nonnull
     static List<BaseFormElement> fields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
-        return listFields(List.of(withDisplayedLocks(definition, states)));
+        return listFields(List.of(displayed(definition, states)));
     }
 
     @Nonnull
@@ -142,13 +202,22 @@ final class DataReviewForm {
      * The field as a container whose rows are rated field by field, or {@code null}. A container inside a row is a field
      * of that row, and its own rows are rated the same way. A container that the UI definition disables stays a whole,
      * because the form disables everything inside it, including the choices. If the container has a dynamic structure,
-     * pass it with its {@link #withDisplayedLocks displayed locks}.
+     * pass it as {@link #displayed}.
      */
     @Nullable
     static ReplicatingContainerLayoutElement rowContainer(@Nonnull BaseElement field) {
         return field instanceof ReplicatingContainerLayoutElement container && !Boolean.TRUE.equals(container.getDisabled())
                 ? container
                 : null;
+    }
+
+    /** The lists whose rows a default can compute, also those in groups, which are rated as a whole. */
+    @Nonnull
+    static List<BaseFormElement> lists(@Nonnull List<BaseFormElement> fields, @Nonnull ComputedElementStates states) {
+        return fields.stream()
+                .flatMap(field -> field instanceof GroupLayoutElement ? displayedInputs(field, states) : Stream.of(field))
+                .filter(field -> rowContainer(field) != null)
+                .toList();
     }
 
     /** The fields in a row of a container, as fresh copies. */
@@ -160,7 +229,7 @@ final class DataReviewForm {
     /** The elements in a row of a container, as fresh copies. The dynamic structure of a field can differ from row to row. */
     @Nonnull
     static List<BaseFormElement> rowElements(@Nonnull ReplicatingContainerLayoutElement container, @Nonnull ComputedElementStates rowStates) {
-        return container.getChildren().stream().map(child -> withDisplayedLocks(child, rowStates)).toList();
+        return container.getChildren().stream().map(child -> displayed(child, rowStates)).toList();
     }
 
     /** The states of the elements in a row, which are empty for an unknown row. */
@@ -244,13 +313,21 @@ final class DataReviewForm {
         return element.getOverride() != null && element.getOverride().getType() != null;
     }
 
+    /** Whether a dynamic structure inside the rows can give them other fields than the definition. */
+    static boolean hasDynamicRows(@Nonnull ReplicatingContainerLayoutElement container) {
+        var found = new AtomicBoolean();
+        container.getChildren().forEach(child -> ElementStreamUtils.applyAction(child, element ->
+                found.compareAndSet(false, element instanceof LayoutElement<?> && hasDynamicStructure(element))));
+        return found.get();
+    }
+
     @Nonnull
     static String label(@Nonnull BaseElement field) {
         return ElementConfigurationErrors.describeElement(field);
     }
 
-    static boolean isVisible(@Nonnull BaseElement field, @Nonnull DerivedRuntimeElementData data) {
-        var state = data.getElementStates().get(field.getId());
+    static boolean isVisible(@Nonnull BaseElement field, @Nonnull ComputedElementStates states) {
+        var state = states.get(field.getId());
         return state != null && Boolean.TRUE.equals(state.getVisible());
     }
 
@@ -282,9 +359,141 @@ final class DataReviewForm {
 
     /** The element as it is displayed, including changes by a dynamic structure. */
     @Nonnull
-    private static BaseElement current(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+    static BaseElement current(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
         var state = states.get(element.getId());
         return state != null && state.getOverride() != null ? state.getOverride() : element;
+    }
+
+    /**
+     * What decides which stored values the inputs take and whether they are locked, for comparing two derivations. Other
+     * properties are left out, because a label with the current time, for example, differs each time.
+     */
+    @Nonnull
+    static List<Object> structure(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var current = current(element, states);
+        var structure = new ArrayList<Object>(Arrays.asList(current.getId(), current.getType()));
+        if (current instanceof BaseInputElement<?> input) {
+            structure.addAll(Arrays.asList(input.getDestinationKey(), Boolean.TRUE.equals(input.getDisabled()), Boolean.TRUE.equals(input.getTechnical())));
+        }
+        if (current instanceof ReplicatingContainerLayoutElement list) {
+            // As long as there are no rows, the data keys of the fields can be all that says which rows to load.
+            list.getChildren().forEach(child -> structure.add(structure(child, new ComputedElementStates())));
+            subStates(list, states).forEach(row -> {
+                // Only the rows of other lists have to match, and computed rows can have other IDs in each derivation.
+                structure.add(rowContainer(list) == null ? null : row.getId());
+                list.getChildren().forEach(child -> structure.add(structure(child, row.getStates())));
+            });
+        } else if (current instanceof LayoutElement<?> layout && !(current instanceof SummaryLayoutElement)) {
+            layout.getChildren().forEach(child -> structure.add(structure(child, states)));
+        }
+        return structure;
+    }
+
+    @Nonnull
+    private static List<ComputedElementSubState> subStates(@Nonnull BaseElement list, @Nonnull ComputedElementStates states) {
+        var state = states.get(list.getId());
+        return state == null || state.getSubStates() == null ? List.of() : state.getSubStates();
+    }
+
+    /**
+     * Finds inputs that share their ID in the definition or in a row although they stand for different values. Dynamic
+     * structures can create them, and all of them would show and save the value of one.
+     *
+     * @return the labels of these inputs
+     */
+    @Nonnull
+    static Set<String> inputsWithSameId(@Nonnull BaseElement definition, @Nonnull ComputedElementStates states) {
+        var labels = new LinkedHashSet<String>();
+        collectInputsWithSameId(displayedInputs(definition, states), states, labels);
+        return labels;
+    }
+
+    private static void collectInputsWithSameId(@Nonnull Stream<BaseInputElement<?>> inputs, @Nonnull ComputedElementStates states,
+                                                @Nonnull Set<String> labels) {
+        var known = new HashMap<String, BaseInputElement<?>>();
+        inputs.forEach(input -> {
+            var other = known.putIfAbsent(input.getId(), input);
+            if (other != null && (other.getType() != input.getType() || !Objects.equals(other.getDestinationKey(), input.getDestinationKey()))) {
+                labels.addAll(List.of(label(other), label(input)));
+            }
+            if (input instanceof ReplicatingContainerLayoutElement list) {
+                var knownInRows = new HashMap<String, BaseInputElement<?>>();
+                for (var row : subStates(list, states)) {
+                    var rowInputs = list.getChildren().stream().flatMap(child -> displayedInputs(child, row.getStates())).toList();
+                    collectInputsWithSameId(rowInputs.stream(), row.getStates(), labels);
+                    // Rows can bind an ID to different data, but the values of a list and of another input have no common format.
+                    rowInputs.forEach(rowInput -> {
+                        var otherInRow = knownInRows.putIfAbsent(rowInput.getId(), rowInput);
+                        if (otherInRow != null && otherInRow instanceof ReplicatingContainerLayoutElement != rowInput instanceof ReplicatingContainerLayoutElement) {
+                            labels.addAll(List.of(label(otherInRow), label(rowInput)));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** All inputs outside rows, including lists, technical ones and those in groups with a dynamic structure. */
+    @Nonnull
+    static Stream<BaseInputElement<?>> displayedInputs(@Nonnull BaseElement element, @Nonnull ComputedElementStates states) {
+        var current = current(element, states);
+        if (current instanceof BaseInputElement<?> input) {
+            return Stream.of(input);
+        }
+        return current instanceof LayoutElement<?> layout && !(current instanceof SummaryLayoutElement)
+                ? layout.getChildren().stream().flatMap(child -> displayedInputs(child, states))
+                : Stream.empty();
+    }
+
+    /**
+     * The key of the field that decides about each visible input, by the key of the input in the review. The inputs in rows
+     * have their own fields, unless their list or the group around it is rated as a whole. A field also belongs to itself.
+     */
+    @Nonnull
+    static Map<String, String> inputFields(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var inputFields = new HashMap<String, String>();
+        collectInputFields(fields(definition, states), "", states, inputFields);
+        return inputFields;
+    }
+
+    private static void collectInputFields(@Nonnull List<BaseFormElement> fields, @Nonnull String keyPrefix, @Nonnull ComputedElementStates states,
+                                           @Nonnull Map<String, String> inputFields) {
+        for (var field : fields) {
+            var key = keyPrefix + field.getId();
+            if (!isVisible(field, states)) {
+                continue;
+            }
+            inputFields.put(key, key);
+            if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list) {
+                forEachRow(list, key, states, (row, rowKey) -> collectInputFields(rowFields(list, row.getStates()), rowKey, row.getStates(), inputFields));
+            } else {
+                collectInputFields(field, key, keyPrefix, states, inputFields);
+            }
+        }
+    }
+
+    private static void collectInputFields(@Nonnull BaseElement element, @Nonnull String fieldKey, @Nonnull String keyPrefix,
+                                           @Nonnull ComputedElementStates states, @Nonnull Map<String, String> inputFields) {
+        displayedInputs(element, states)
+                // Nobody sees the values of technical inputs.
+                .filter(input -> !Boolean.TRUE.equals(input.getTechnical()) && isVisible(input, states))
+                .forEach(input -> {
+                    var key = keyPrefix + input.getId();
+                    inputFields.put(key, fieldKey);
+                    if (input instanceof ReplicatingContainerLayoutElement list) {
+                        forEachRow(list, key, states, (row, rowKey) ->
+                                list.getChildren().forEach(child -> collectInputFields(child, fieldKey, rowKey, row.getStates(), inputFields)));
+                    }
+                });
+    }
+
+    /** @param action receives each row of the list with the prefix for the keys of its inputs */
+    static void forEachRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull String listKey, @Nonnull ComputedElementStates states,
+                           @Nonnull BiConsumer<ComputedElementSubState, String> action) {
+        var rows = subStates(list, states);
+        for (var index = 0; index < rows.size(); index++) {
+            action.accept(rows.get(index), rowKey(listKey, rows.get(index).getId(), index));
+        }
     }
 
     // endregion
@@ -311,8 +520,10 @@ final class DataReviewForm {
                 .setPending(pending)
                 // The choice has its own row below the field, so the status reads as text without a tooltip.
                 .setShowStatusLabel(true)
-                .setHistory(key == null ? null : history(field, key, state, forStaff))
                 .setDetailsTitle("Prüfverlauf – " + label(field));
+        if (key != null) {
+            addHistory(frame, field, key, state, forStaff);
+        }
         frame.setId(choiceId(field));
         frame.setLabel(label + ": " + label(field));
         frame.setRequired(required);
@@ -351,15 +562,24 @@ final class DataReviewForm {
         );
     }
 
-    /** Null if nobody has changed or commented on the field yet. */
-    @Nullable
-    private static List<ReviewFrameHistoryEntry> history(@Nonnull BaseFormElement field, @Nonnull String key,
-                                                         @Nonnull DataReviewState state, boolean forStaff) {
-        var entries = state.history().stream().filter(entry -> entry.elementId().equals(key)).toList();
-        if (entries.stream().allMatch(entry -> entry.action() == Action.Correct && entry.changes().isEmpty())) {
-            return null;
+    private static void addHistory(@Nonnull ReviewFrameLayoutElement frame, @Nonnull BaseFormElement field,
+                                   @Nonnull String key, @Nonnull DataReviewState state, boolean forStaff) {
+        // A locked list is rated as a whole, so the corrections in its rows from before belong to its history.
+        var entries = state.history().stream()
+                .filter(entry -> entry.elementId().equals(key)
+                        || rowContainer(field) == null && entry.elementId().startsWith(key + "/") && entry.action() != Action.Correct)
+                .toList().reversed();
+        if (entries.isEmpty()) {
+            return;
         }
-        return entries.reversed().stream().map(entry -> {
+        if (forStaff && state.isAboutSameData(key)) {
+            // A reply starts the next round. Never promote an older comment or one from a nested row to this field.
+            entries.stream()
+                    .filter(entry -> !entry.staff() && entry.round() == state.round() - 1 && entry.elementId().equals(key))
+                    .findFirst()
+                    .ifPresent(entry -> frame.setParticipantComment(entry.note()));
+        }
+        frame.setHistory(entries.stream().map(entry -> {
             // Participants must not learn which staff member acted.
             var name = StringUtils.isNullOrEmpty(entry.personName()) ? entry.personId() : entry.personName();
             var actor = forStaff ? (entry.staff() ? name : "Beteiligte " + StringUtils.quote(name))
@@ -369,13 +589,14 @@ final class DataReviewForm {
                 if (rowContainer(field) instanceof ReplicatingContainerLayoutElement list && change.elementId().equals(key)) {
                     describeRows(list, change, changes);
                 } else {
-                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(key) ? null : change.label(),
+                    changes.add(new ReviewFrameHistoryEntry.Change(change.elementId().equals(entry.elementId()) ? null : change.label(),
                             change.oldText(), change.newText()));
                 }
             }
-            var action = Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label();
+            var action = (Boolean.TRUE.equals(entry.automatic()) ? "Automatisch geändert" : entry.action().label())
+                    + (entry.elementId().equals(key) ? "" : ": " + entry.label());
             return new ReviewFrameHistoryEntry(entry.round(), actor, timestamp(entry.at()), action, entry.note(), changes);
-        }).toList();
+        }).toList());
     }
 
     /** Names a row like the form does. */
@@ -546,6 +767,72 @@ final class DataReviewForm {
                 display(container, oldValue), display(container, newValue)));
     }
 
+    /**
+     * Adds the single corrections in a change, so that the participant can answer or change each of them: every value and the
+     * parts of it, every added or removed row and the order of the rows.
+     *
+     * @param key                the key of the changed input
+     * @param includesRowValues  whether the values in the rows belong to the change. Otherwise they have their own fields.
+     * @param field              a proposal for the field in which staff corrected the data
+     * @param proposals          the open proposals, see {@link DataReviewState#proposals}
+     */
+    static void collectCorrections(@Nonnull String key, @Nullable Object oldValue, @Nullable Object newValue, boolean includesRowValues,
+                                   @Nonnull Proposal field, @Nonnull Map<String, Proposal> proposals) {
+        if (Objects.equals(ComparableElementValue.of(oldValue), ComparableElementValue.of(newValue)) && rowIds(oldValue).equals(rowIds(newValue))) {
+            return;
+        }
+        if (!hasRows(oldValue) && !hasRows(newValue)) {
+            // The parts from earlier rounds that staff left as they are stay open.
+            var earlier = proposals.containsKey(key) ? DataReviewPart.stillInPlace(proposals.get(key).parts(), oldValue, newValue) : List.<DataReviewPart>of();
+            proposals.put(key, field.withParts(Stream.concat(earlier.stream(), DataReviewPart.between(oldValue, newValue).stream()).toList()));
+            return;
+        }
+        var oldIds = rowIds(oldValue);
+        var newIds = rowIds(newValue);
+        oldIds.stream().filter(id -> !newIds.contains(id)).forEach(id -> proposals.put(key + "/" + rowKeyPart(id), field.withRemovedRow(rowValues(oldValue, id))));
+        newIds.stream().filter(id -> !oldIds.contains(id)).forEach(id -> proposals.put(key + "/" + rowKeyPart(id), field));
+        if (hasOtherOrder(oldIds, newIds)) {
+            proposals.put(key, field);
+        }
+        if (includesRowValues) {
+            newIds.stream().filter(oldIds::contains).forEach(id -> {
+                var oldValues = rowValues(oldValue, id);
+                var newValues = rowValues(newValue, id);
+                Stream.concat(oldValues.keySet().stream(), newValues.keySet().stream()).distinct().forEach(input ->
+                        collectCorrections(key + "/" + rowKeyPart(id) + "/" + input, oldValues.get(input), newValues.get(input), true, field, proposals));
+            });
+        }
+    }
+
+    /** Whether the rows that both lists contain have another order. */
+    static boolean hasOtherOrder(@Nonnull List<String> firstIds, @Nonnull List<String> secondIds) {
+        return !firstIds.stream().filter(secondIds::contains).toList().equals(secondIds.stream().filter(firstIds::contains).toList());
+    }
+
+    /** Other lists, for example the rows of a table or files, have no IDs, see {@link DataReviewPart}. */
+    static boolean hasRows(@Nullable Object value) {
+        return value instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(row -> row instanceof EffectiveReplicatingContainerLayoutElementValue
+                || row instanceof Map<?, ?> map && map.size() == 2 && map.containsKey("id") && map.containsKey("values"));
+    }
+
+    /**
+     * What a key stands for in the values, see {@link DataReviewState#proposals}: the value of an input or the values of a row.
+     *
+     * @return {@code null} without such a value or row
+     */
+    @Nullable
+    static Object valueAt(@Nonnull Map<String, Object> values, @Nonnull String key) {
+        var parts = key.split("/");
+        Object current = values;
+        for (var index = 0; index < parts.length && current != null; index++) {
+            var part = parts[index];
+            current = index % 2 == 0
+                    ? ((Map<?, ?>) current).get(part)
+                    : rows(current).stream().filter(row -> rowKeyPart(row.getId()).equals(part)).findFirst().<Object>map(row -> Objects.requireNonNullElse(row.getValues(), Map.of())).orElse(null);
+        }
+        return current;
+    }
+
     @Nonnull
     static List<String> rowIds(@Nullable Object value) {
         return rows(value).stream()
@@ -570,6 +857,85 @@ final class DataReviewForm {
             return list.stream().map(EffectiveReplicatingContainerLayoutElementValue.class::cast).toList();
         }
         return JsonMapperFactory.Utils.convertToList(value, EffectiveReplicatingContainerLayoutElementValue.class);
+    }
+
+    /** The data keys of the inputs with a value by their key in the review. An input without a data key has an empty one. */
+    @Nonnull
+    static Map<String, String> dataKeys(@Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values) {
+        var dataKeys = new LinkedHashMap<String, String>();
+        collectDataKeys(inputs, values, "", dataKeys);
+        return dataKeys;
+    }
+
+    /** The values without their input modes, also in rows. */
+    @Nonnull
+    static EffectiveElementValues literals(@Nonnull AuthoredElementValues data) {
+        var values = new EffectiveElementValues();
+        data.keySet().forEach(id -> {
+            var value = data.getLiteral(id);
+            values.put(id, value instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(ReplicatingContainerLayoutElementValue.class::isInstance)
+                    ? list.stream()
+                    .map(ReplicatingContainerLayoutElementValue.class::cast)
+                    .map(row -> new EffectiveReplicatingContainerLayoutElementValue()
+                            .setId(row.getId())
+                            .setValues(row.getValues() == null ? null : literals(row.getValues())))
+                    .toList()
+                    : value);
+        });
+        return values;
+    }
+
+    private static void collectDataKeys(@Nonnull List<BaseFormElement> inputs, @Nonnull Map<String, Object> values,
+                                        @Nonnull String keyPrefix, @Nonnull Map<String, String> dataKeys) {
+        for (var input : inputs) {
+            if (!values.containsKey(input.getId())) {
+                continue;
+            }
+            dataKeys.put(keyPrefix + input.getId(), dataKey(input));
+            if (input instanceof ReplicatingContainerLayoutElement list) {
+                var rows = rows(values.get(list.getId()));
+                for (var index = 0; index < rows.size(); index++) {
+                    var row = rows.get(index);
+                    if (row.getValues() != null) {
+                        collectDataKeys(list.getRowChildren(row.getId()), row.getValues(),
+                                rowKey(keyPrefix + list.getId(), row.getId(), index), dataKeys);
+                    }
+                }
+            }
+        }
+    }
+
+    /** A list without its own data key gets its rows from the arrays that the fields in the rows address, so these are its data. */
+    @Nonnull
+    static String dataKey(@Nonnull BaseElement input) {
+        return input instanceof ReplicatingContainerLayoutElement list && StringUtils.isNullOrEmpty(list.getDestinationKey())
+                ? rowArrays(list).distinct().sorted().collect(Collectors.joining(", "))
+                : input instanceof BaseInputElement<?> bound ? Objects.requireNonNullElse(bound.getDestinationKey(), "") : "";
+    }
+
+    /** The data keys of the fields in the rows up to the wildcard for these rows. */
+    @Nonnull
+    private static Stream<String> rowArrays(@Nonnull ReplicatingContainerLayoutElement list) {
+        return list.definedChildren().stream()
+                .flatMap(child -> displayedInputs(child, new ComputedElementStates()))
+                // The keys in a list inside the rows end with the wildcard for the rows of that list.
+                .flatMap(input -> input instanceof ReplicatingContainerLayoutElement rows && StringUtils.isNullOrEmpty(rows.getDestinationKey())
+                        ? rowArrays(rows).map(array -> array.substring(0, array.length() - 1))
+                        : Stream.of(dataKey(input)))
+                .filter(key -> key.contains("*"))
+                .map(key -> key.substring(0, key.lastIndexOf('*') + 1));
+    }
+
+    /** Precedes the element IDs of the fields in a row to form their keys in the review. */
+    @Nonnull
+    static String rowKey(@Nonnull String listKey, @Nullable String rowId, int index) {
+        return listKey + "/" + (rowId == null ? "#" + index : rowKeyPart(rowId)) + "/";
+    }
+
+    /** A default can return its own IDs, and a slash in one of them would look like another row or input. */
+    @Nonnull
+    private static String rowKeyPart(@Nullable String rowId) {
+        return String.valueOf(rowId).replace("/", "%2F");
     }
 
     /** The values without those of the review elements, also in rows. */

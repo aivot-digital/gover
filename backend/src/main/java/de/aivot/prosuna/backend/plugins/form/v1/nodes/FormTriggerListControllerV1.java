@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
+import de.aivot.prosuna.backend.config.services.SystemConfigService;
+import de.aivot.prosuna.backend.core.configs.ListingPageDisabledSystemConfigDefinition;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
@@ -53,6 +55,7 @@ public class FormTriggerListControllerV1 {
     private final FormTriggerNodeV1 formTriggerNodeV1;
     private final PublicUrlService publicUrlService;
     private final FormOverviewCountService overviewCounts;
+    private final SystemConfigService systemConfigService;
 
     @Autowired
     public FormTriggerListControllerV1(UserService userService,
@@ -61,7 +64,8 @@ public class FormTriggerListControllerV1 {
                                        ProcessVersionService processVersionService,
                                        FormTriggerNodeV1 formTriggerNodeV1,
                                        PublicUrlService publicUrlService,
-                                       FormOverviewCountService overviewCounts) {
+                                       FormOverviewCountService overviewCounts,
+                                       SystemConfigService systemConfigService) {
         this.userService = userService;
         this.processService = processService;
         this.processNodeService = processNodeService;
@@ -69,6 +73,7 @@ public class FormTriggerListControllerV1 {
         this.formTriggerNodeV1 = formTriggerNodeV1;
         this.publicUrlService = publicUrlService;
         this.overviewCounts = overviewCounts;
+        this.systemConfigService = systemConfigService;
     }
 
     @GetMapping("/api/forms/v1/")
@@ -122,10 +127,16 @@ public class FormTriggerListControllerV1 {
     }
 
     @GetMapping("/api/public/forms/")
+    @Tag(name = "Form overview")
+    @Operation(summary = "List publicly indexed forms", description = "Lists the published forms shown in the public form index. Responds with 404 if the public form index is disabled in the system settings.")
     public Page<FormListItem> listPublic(
             @Nonnull @ParameterObject @PageableDefault Pageable pageable,
             @Nonnull @ParameterObject @Valid ProcessNodeFilter filter
     ) throws ResponseException {
+        if (Boolean.TRUE.equals(systemConfigService.getValue(ListingPageDisabledSystemConfigDefinition.KEY))) {
+            throw ResponseException.notFound("Das öffentliche Formularverzeichnis ist deaktiviert.");
+        }
+
         filter
                 .setProcessNodeDefinitionKey(formTriggerNodeV1.getKey())
                 .setProcessNodeDefinitionVersion(1)

@@ -171,7 +171,7 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
 
                 Wählen Sie unter „Art der Zuweisung“ zwischen „Automatisch“ und „Manuell“:
 
-                - **Automatisch:** Legen Sie unter „Personenkreis für die Vorgangszuweisung“ Organisationseinheiten, Teams oder einzelne Mitarbeiter:innen fest. Aus diesem Personenkreis ermittelt Prosuna die zuständige Person des Vorgangs. Für diese automatische Auswahl benötigt die Person derzeit eigene Berechtigungen zum Anzeigen des Vorgangs und zum Bearbeiten seiner Aufgaben.
+                - **Automatisch:** Legen Sie unter „Personenkreis für die Vorgangszuweisung“ Organisationseinheiten, Teams oder einzelne Mitarbeiter:innen fest. Aus diesem Personenkreis ermittelt Prosuna die zuständige Person des Vorgangs. Für diese automatische Auswahl benötigt die Person eine eigene Berechtigung zum Anzeigen des Vorgangs.
                 - **Manuell:** Legen Sie unter „Personenkreis für die Zuweisungsaufgabe“ fest, wer die Auswahl übernehmen soll. Prosuna weist einer berechtigten Person aus diesem Personenkreis eine Mitarbeitendenaufgabe zu. Die zuständige Person des Vorgangs wird anschließend in dieser Aufgabe ausgewählt und kann auch außerhalb des Aufgabenpersonenkreises liegen.
 
                 Unter „Bevorzugung bei der Zuweisung“ können Sie die zuständige Person des vorherigen Prozessschritts oder eine bisher unbeteiligte Person bevorzugen. Kann die Bevorzugung nicht angewendet werden, bleibt die ermittelte Personenauswahl bestehen. Bei mehreren möglichen Personen berücksichtigt Prosuna deren aktuelle Aufgabenlast.
@@ -330,6 +330,12 @@ public class InstanceAssignmentActionNodeV1 implements ProcessNodeDefinition<Ins
         return MODE_MANUAL.equals(normalizeMode(configuration.mode))
                 ? Optional.ofNullable(configuration.manualAssignmentContext)
                 : Optional.empty();
+    }
+
+    @Nonnull
+    @Override
+    public List<String> getTaskAssigneePermissions() {
+        return MANUAL_TASK_PERMISSIONS;
     }
 
     @Nonnull

@@ -9,6 +9,9 @@ import type {FormTriggerIdentityDetailsDTO} from '../dtos/form-trigger-identity-
 import type {PublicFormListItemDTO} from '../dtos/public-form-response-dto';
 import type {IdentityCommunicationState, IdentitySlot} from '../../identity/models/identity-slot';
 import type {IdentitySelectionApi} from '../../identity/models/identity-selection-api';
+import {listAllAsSinglePage} from '../../../utils/page-utils';
+
+const LIST_ALL_PAGE_SIZE = 999;
 
 export interface FormTriggerFilter {
     id: number;
@@ -92,6 +95,9 @@ export class FormTriggerApiService extends BaseApiService {
             setEmailIdentity: (identityId, emailAddress) => (
                 this.setEmailIdentity(processSlug, formSlug, identityId, emailAddress, testClaim)
             ),
+            confirmEmailIdentity: (identityId, code) => (
+                this.confirmEmailIdentity(processSlug, formSlug, identityId, code, testClaim)
+            ),
             clearIdentity: (identityId) => (
                 this.clearIdentity(processSlug, formSlug, identityId, testClaim)
             ),
@@ -153,6 +159,20 @@ export class FormTriggerApiService extends BaseApiService {
         return this.put(
             `/api/public/form/${encodeURIComponent(processSlug)}/${encodeURIComponent(formSlug)}/identities/${encodeURIComponent(identityId)}/email/`,
             {emailAddress},
+            {query: {'test-claim': testClaim}, skipAuthCheck: true},
+        );
+    }
+
+    public confirmEmailIdentity(
+        processSlug: string,
+        formSlug: string,
+        identityId: string,
+        code: string,
+        testClaim?: string,
+    ): Promise<IdentitySlot> {
+        return this.post(
+            `/api/public/form/${encodeURIComponent(processSlug)}/${encodeURIComponent(formSlug)}/identities/${encodeURIComponent(identityId)}/email/verify/`,
+            {code},
             {query: {'test-claim': testClaim}, skipAuthCheck: true},
         );
     }
@@ -260,7 +280,8 @@ export class FormTriggerApiService extends BaseApiService {
     }
 
     public async listPublicAll(filters?: Partial<FormTriggerFilter>): Promise<Page<PublicFormListItemDTO>> {
-        return await this.listPublic(0, 999, undefined, undefined, filters);
+        // The fixed order keeps the pages free of overlaps and gaps when the list spans several requests.
+        return await listAllAsSinglePage((page) => this.listPublic(page, LIST_ALL_PAGE_SIZE, 'id', 'ASC', filters));
     }
 
     public async getIdentityProviders(): Promise<FormTriggerIdentityDetailsDTO[]> {

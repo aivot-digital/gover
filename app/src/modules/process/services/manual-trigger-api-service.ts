@@ -1,5 +1,6 @@
 import type {Page} from '../../../models/dtos/page';
 import type {AuthoredElementValues, DerivedRuntimeElementData} from '../../../models/element-data';
+import {appendSelectedFile} from '../../../models/elements/form/input/file-upload-element';
 import type {GroupLayout} from '../../../models/elements/form/layout/group-layout';
 import {BaseApiService} from '../../../services/base-api-service';
 import {collectTaskViewFileUploads} from '../utils/task-view-file-uploads';
@@ -57,11 +58,10 @@ export class ManualTriggerApiService extends BaseApiService {
                 try {
                     const response = await fetch(file.uri);
                     if (!response.ok) throw new Error(response.statusText);
-                    data.append('files', await response.blob(), file.name);
+                    appendSelectedFile(data, file, await response.blob());
                 } catch (cause) {
                     throw new ManualTriggerFileError(`Die Datei „${file.name}“ konnte nicht gelesen werden. Wählen Sie die Datei erneut aus.`, {cause});
                 }
-                data.append('fileUris', file.uri);
             }
         }
         return this.postFormData(`${triggerPath(target)}start/`, data);

@@ -10,8 +10,10 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -19,9 +21,12 @@ import java.io.InputStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -457,6 +462,95 @@ class LocalDiskStorageProviderDefinitionTest {
         // Test filename with unicode characters
         result = LocalDiskStorageProviderDefinitionV1.sanitizeFilename("döcümént.txt");
         assertEquals("doecuem_nt.txt", result);
+    }
+
+    @Test
+    void connectionTestSucceedsOnARootThatCanOnlyBeRead(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("document.txt"), "content");
+        config.root = root.toString();
+
+        withPermissions(root, "r-xr-xr-x", () -> {
+            assertDoesNotThrow(() -> provider.testConnection(config, false));
+            assertEquals(List.of("document.txt"), entriesOf(root));
+        });
+    }
+
+    @Test
+    void writableCheckFailsOnARootThatCanOnlyBeRead(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("document.txt"), "content");
+        config.root = root.toString();
+
+        withPermissions(root, "r-xr-xr-x", () -> {
+            var exception = assertThrows(StorageException.class, () -> provider.testConnection(config, true));
+
+            assertTrue(exception.getMessage().contains("nicht beschreibbar"), exception.getMessage());
+            assertEquals(List.of("document.txt"), entriesOf(root));
+        });
+    }
+
+    @Test
+    void connectionTestFailsOnARootThatCannotBeRead(@TempDir Path root) throws Exception {
+        config.root = root.toString();
+
+        withPermissions(root, "-wx------", () -> {
+            var exception = assertThrows(StorageException.class, () -> provider.testConnection(config, false));
+
+            assertTrue(exception.getMessage().contains("nicht lesbar"), exception.getMessage());
+        });
+    }
+
+    @Test
+    void writableCheckSucceedsOnAWritableRootWithoutCreatingFiles(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("document.txt"), "content");
+        config.root = root.toString();
+
+        assertDoesNotThrow(() -> provider.testConnection(config, true));
+
+        assertEquals(List.of("document.txt"), entriesOf(root));
+        // The health check relies on this to keep checking writable providers without changing them.
+        assertTrue(provider.writableCheckLeavesStorageUnchanged());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void connectionTestFailsWithoutARootDirectory(boolean mustCheckWritable, @TempDir Path parent) throws Exception {
+        config.root = parent.resolve("missing").toString();
+        var missing = assertThrows(StorageException.class, () -> provider.testConnection(config, mustCheckWritable));
+        assertTrue(missing.getMessage().contains("existiert nicht"), missing.getMessage());
+        assertFalse(Files.exists(parent.resolve("missing")), "The test does not create the root directory");
+
+        var file = Files.writeString(parent.resolve("file.txt"), "content");
+        config.root = file.toString();
+        var notADirectory = assertThrows(StorageException.class, () -> provider.testConnection(config, mustCheckWritable));
+        assertTrue(notADirectory.getMessage().contains("kein Verzeichnis"), notADirectory.getMessage());
+    }
+
+    /**
+     * Runs a check on a directory with restricted permissions and restores them afterwards. The check is skipped
+     * where the permissions do not restrict the process, for example for the root user or on Windows.
+     */
+    private static void withPermissions(Path directory, String permissions, ThrowingRunnable check) throws Exception {
+        assumeTrue(Files.getFileStore(directory).supportsFileAttributeView(PosixFileAttributeView.class));
+        var original = Files.getPosixFilePermissions(directory);
+        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString(permissions));
+        try {
+            assumeTrue(Files.isReadable(directory) == permissions.startsWith("r"));
+            assumeTrue(Files.isWritable(directory) == (permissions.charAt(1) == 'w'));
+            check.run();
+        } finally {
+            Files.setPosixFilePermissions(directory, original);
+        }
+    }
+
+    private static List<String> entriesOf(Path directory) throws IOException {
+        try (var entries = Files.list(directory)) {
+            return entries.map(entry -> entry.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
     }
 
     private LocalDiskStorageProviderDefinitionV1 createProvider(List<String> allowedLocalRoots) {

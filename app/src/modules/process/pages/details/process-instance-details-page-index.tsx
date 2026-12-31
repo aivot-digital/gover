@@ -282,7 +282,14 @@ export function ProcessInstanceDetailsPageIndex() {
                                         {
                                             label: 'Aufgabe zugewiesen an',
                                             icon: <AssignmentInd />,
-                                            children: <ProcessAssignee userId={task.assignedUserId} deputies={task.assignedUserDeputies} />,
+                                            children: (
+                                                <ProcessAssignee
+                                                    userId={task.assignedUserId}
+                                                    deputies={task.assignedUserDeputies}
+                                                    identityId={task.assignedCustomerIdentityId}
+                                                    identities={instance.identities}
+                                                />
+                                            ),
                                         },
                                         {
                                             label: 'Fälligkeit (spätestens)',

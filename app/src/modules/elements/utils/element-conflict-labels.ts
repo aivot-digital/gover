@@ -110,6 +110,7 @@ const ElementPropertyLabels = {
     organization: 'Organisation',
     origin: 'Herkunft der Überschrift',
     override: 'Dynamische Struktur',
+    participantComment: 'Rückmeldung der Beteiligten',
     pasteSeparators: 'Trennzeichen beim Einfügen',
     pdfTemplateKey: 'PDF-Vorlage',
     pending: 'Status ohne Auswahl',

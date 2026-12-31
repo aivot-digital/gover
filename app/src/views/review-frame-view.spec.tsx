@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
-import {describe, expect, it, vi} from 'vitest';
+import userEvent from '@testing-library/user-event';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
 import {
     type AuthoredElementValues,
@@ -79,6 +80,10 @@ function TaskView(props: {frame?: Record<string, unknown>; error?: string; audie
 }
 
 describe('ReviewFrameView', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('unlocks the framed field only after the matching choice in its menu', async () => {
         render(<TaskView/>);
         const nameField = () => screen.getByRole('textbox', {name: /Name/});
@@ -199,10 +204,11 @@ describe('ReviewFrameView', () => {
         const choice = screen.getByRole('button', {name: /Bewertung: Name/});
         expect(input.compareDocumentPosition(request) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(request.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(choice).toHaveAccessibleDescription(/Schreibweise prüfen/);
+        expect(choice).toHaveAccessibleDescription('Hinweis der Prüfung Schreibweise prüfen');
+        expect(screen.queryByRole('button', {name: 'Mehr anzeigen'})).toBeNull();
         fireEvent.click(screen.getByRole('button', {name: 'Prüfverlauf – Name'}));
         const dialog = within(await screen.findByRole('dialog', {name: 'Prüfverlauf – Name'}));
-        expect(dialog.getByRole('heading', {name: 'Runde 2 · Prüfung'})).toBeVisible();
+        expect(dialog.getByRole('heading', {name: 'Runde 2 – Prüfung'})).toBeVisible();
         expect(dialog.getByText('19.12.2026 um 16:33:46 Uhr')).toBeVisible();
         expect(dialog.getByText('Vorher').nextElementSibling).toHaveTextContent('Mustr');
         expect(dialog.getByText('Nachher').nextElementSibling).toHaveTextContent('Muster');
@@ -211,6 +217,73 @@ describe('ReviewFrameView', () => {
         expect(dialog.getByText('Name: Erika')).not.toBeVisible();
         fireEvent.click(dialog.getByText('Datensatz Nr. 2 entfernt'));
         expect(dialog.getByText('Name: Erika')).toBeVisible();
+    });
+
+    it('expands overflowing general and field notices independently without changing the choice description', async () => {
+        vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(144);
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(72);
+        const user = userEvent.setup();
+        render(<TaskView audience="customer" frame={{request: 'Schreibweise prüfen'}}/>);
+
+        const field = within(await screen.findByRole('group', {name: 'Bewertung: Name'}));
+        const general = screen.getByText(reviewInstructions.notice);
+        const request = field.getByText('Schreibweise prüfen');
+        expect(general).toHaveStyle({'-webkit-line-clamp': '5'});
+        expect(request).toHaveStyle({'-webkit-line-clamp': '3'});
+        expect(screen.getAllByRole('button', {name: 'Mehr anzeigen'})).toHaveLength(2);
+        const toggle = field.getByRole('button', {name: 'Mehr anzeigen', expanded: false});
+        expect(toggle).toHaveAttribute('aria-controls', request.id);
+        const choice = field.getByRole('button', {name: /Bewertung: Name/});
+        expect(choice).toHaveAccessibleDescription('Hinweis der Prüfung Schreibweise prüfen');
+
+        await user.click(toggle);
+        expect(field.getByRole('button', {name: 'Weniger anzeigen', expanded: true})).toHaveFocus();
+        expect(request).not.toHaveStyle({overflow: 'hidden'});
+        expect(general).toHaveStyle({overflow: 'hidden'});
+        expect(choice).toHaveAccessibleDescription('Hinweis der Prüfung Schreibweise prüfen');
+        await user.keyboard('{Enter}');
+        expect(field.getByRole('button', {name: 'Mehr anzeigen', expanded: false})).toHaveFocus();
+    });
+
+    it('presents the participant comment as plain text between the staff field and its choice', async () => {
+        const participantComment = 'Siehe [Beleg](https://example.org)';
+        render(<TaskView audience="staff" frame={{participantComment}}/>);
+        const field = within(await screen.findByRole('group', {name: 'Bewertung: Name'}));
+        const input = field.getByRole('textbox', {name: /Name/});
+        const title = field.getByText('Rückmeldung der Beteiligten');
+        const comment = field.getByText(participantComment);
+        const choice = field.getByRole('button', {name: /Bewertung: Name/});
+        expect(input.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(comment.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(choice).toHaveAccessibleDescription(`Rückmeldung der Beteiligten ${participantComment}`);
+        expect(field.queryByRole('link')).toBeNull();
+    });
+
+    it('shows a single correct rating even on a read-only field', async () => {
+        render(<TaskView audience="customer" frame={{
+            required: false, options: [], detailsTitle: 'Prüfverlauf – Name',
+            history: [{round: 1, actor: 'Prüfung', timestamp: '19.12.2026 um 16:33:46 Uhr', action: 'Korrekt', changes: []}],
+        }}/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Prüfverlauf – Name'}));
+        const dialog = within(await screen.findByRole('dialog'));
+        expect(dialog.getByRole('heading', {name: 'Runde 1 – Prüfung'})).toBeVisible();
+        expect(dialog.getByText('Korrekt')).toBeVisible();
+        expect(dialog.queryByText(/Keine neue Bewertung/)).toBeNull();
+    });
+
+    it('marks only gaps between documented rounds and keeps one list item per real entry', async () => {
+        const history = [8, 8, 6, 1].map(round => ({
+            round, actor: 'Beteiligte „Antragsteller:in“', timestamp: '19.12.2026 um 16:33:46 Uhr', action: 'Geändert', changes: [],
+        }));
+        render(<TaskView frame={{history, detailsTitle: 'Prüfverlauf – Name'}}/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Prüfverlauf – Name'}));
+        const dialog = within(await screen.findByRole('dialog'));
+        const entries = dialog.getAllByRole('listitem');
+        expect(entries).toHaveLength(4);
+        expect(dialog.getAllByText(/Keine neue Bewertung/)).toHaveLength(2);
+        expect(entries[1]).toHaveTextContent('Runde 7 – Keine neue Bewertung oder Änderung dokumentiert.');
+        expect(entries[2]).toHaveTextContent('Runden 2 bis 5 – Keine neue Bewertung oder Änderung dokumentiert.');
+        expect(dialog.getByRole('heading', {name: 'Runde 6 – Beteiligte „Antragsteller:in“'})).toBeVisible();
     });
 
     it('counts required answers and focuses the next open choice in customer tasks', async () => {

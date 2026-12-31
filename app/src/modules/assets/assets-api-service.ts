@@ -1,10 +1,30 @@
 import {Asset} from './models/asset';
 import {createApiPath} from '../../utils/url-path-utils';
-import {BaseApiService, RequestOptions} from '../../services/base-api-service';
+import {BaseApiService, RequestOptions, withTimeLimit} from '../../services/base-api-service';
 import {Api} from '../../hooks/use-api';
 import {VStorageIndexItemWithAssetEntity} from '../storage/entities/storage-index-item-entity';
 import {Page} from '../../models/dtos/page';
 import {type AssetStorageProvider} from './models/asset-storage-provider';
+import {type StorageSearchRequest, toStorageSearchSort} from '../storage/entities/storage-search-request';
+import {type ApiError} from '../../models/api-error';
+import {quoteString} from '../../utils/string-utils';
+
+/**
+ * A storage can hold a folder without a name, so that a path has an empty segment, as in `/backup//export.csv`.
+ * Neither a request nor a route can address such a path: without the empty segment it names another folder or file
+ * (`/backup/export.csv`), which would then be changed or deleted in its place.
+ */
+export class UnaddressableStoragePathError extends Error implements ApiError {
+    public readonly status = 400;
+    public readonly details = null;
+    // Lets the shared handling of API errors show this message instead of its default text.
+    public readonly displayableToUser = true;
+
+    constructor(storagePathFromRoot: string) {
+        super(`Der Pfad ${quoteString(storagePathFromRoot)} enthält einen Ordner ohne Namen. Prosuna kann auf Ordner und Dateien unter diesem Pfad nicht zugreifen. Korrigieren Sie den Pfad direkt im Speicher.`);
+        this.name = 'UnaddressableStoragePathError';
+    }
+}
 
 export class AssetsApiService extends BaseApiService {
     constructor(api?: Api) {
@@ -29,13 +49,46 @@ export class AssetsApiService extends BaseApiService {
         );
     }
 
-    public async retrieveInStorageProvider(storagePathFromRoot: string, storageProviderId: number): Promise<Asset> {
+    public async retrieveInStorageProvider(storagePathFromRoot: string, storageProviderId: number, options?: RequestOptions): Promise<Asset> {
         return AssetsApiService.mapViewItemToAsset(
-            await this.get<any>(this.buildFileApiPath(storageProviderId, storagePathFromRoot)),
+            await this.get<any>(this.buildFileApiPath(storageProviderId, storagePathFromRoot), {
+                ...options,
+                // Whoever waits for the file and can cancel that still gets an end after the time limit. With a
+                // signal that limit also covers the time the request waits for the session renewal.
+                abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
+            }),
         );
     }
 
-    public async updateInStorageProvider(storagePathFromRoot: string, asset: Asset, storageProviderId: number, file?: File): Promise<Asset> {
+    /**
+     * The file that has the key, stated as {@link retrieveInStorageProvider} states the file of a path. This request
+     * names the file by its key alone, so it reaches the server whatever the file is called. A path is part of the
+     * address of its request, and the server rejects an address that contains a semicolon, a percent sign or a
+     * backslash without looking at the request any further: a file with such a name cannot be asked for by its path.
+     */
+    public async retrieveAssetByKey(key: string, options?: RequestOptions): Promise<Asset> {
+        return AssetsApiService.mapViewItemToAsset(
+            await this.retrieveByKey(key, {
+                ...options,
+                // As for the file of a path, see above: the time limit also holds with a signal of the caller.
+                abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
+            }),
+        );
+    }
+
+    /**
+     * @param options.basedOnUpdated The state of the file a change without new content is meant for. The server
+     * rejects the change with a conflict when the file has changed since.
+     * @param options.abortBeforeSend Keeps the change from being sent once it fires, for example while the request
+     * still waits for the renewal of the session. A change that was sent by then is carried out and answered.
+     */
+    public async updateInStorageProvider(
+        storagePathFromRoot: string,
+        asset: Asset,
+        storageProviderId: number,
+        file?: File,
+        options?: {basedOnUpdated?: string; abortBeforeSend?: AbortSignal},
+    ): Promise<Asset> {
         const formData = new FormData();
         if (file != null) {
             formData.set('file', file);
@@ -57,8 +110,12 @@ export class AssetsApiService extends BaseApiService {
             await this.putFormData<any>(
                 this.buildFileApiPath(storageProviderId, storagePathFromRoot),
                 formData,
-                // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins.
-                {query: {basedOnUpdated: file != null ? asset.updated : undefined}},
+                {
+                    // Only content changes the file's timestamp; a privacy change alone keeps last-write-wins,
+                    // unless the caller states the file it is meant for.
+                    query: {basedOnUpdated: file != null ? asset.updated : options?.basedOnUpdated},
+                    abortBeforeSend: options?.abortBeforeSend,
+                },
             ),
         );
     }
@@ -82,6 +139,7 @@ export class AssetsApiService extends BaseApiService {
         if (normalized === '/' || normalized.endsWith('/')) {
             throw new Error('Invalid file path');
         }
+        AssetsApiService.requireAddressableStoragePath(normalized);
 
         const encodedPath = AssetsApiService.encodeStoragePathForRoute(normalized);
         return await this.getBlob(
@@ -121,8 +179,8 @@ export class AssetsApiService extends BaseApiService {
             await this.post(
                 `/api/assets/${storageProviderId}/move-file/`,
                 {
-                    sourcePath: AssetsApiService.normalizeStoragePath(sourcePathFromRoot),
-                    targetPath: AssetsApiService.normalizeStoragePath(targetPathFromRoot),
+                    sourcePath: AssetsApiService.toAddressableStoragePath(sourcePathFromRoot),
+                    targetPath: AssetsApiService.toAddressableStoragePath(targetPathFromRoot),
                 },
             ),
         );
@@ -133,8 +191,8 @@ export class AssetsApiService extends BaseApiService {
             await this.post(
                 `/api/assets/${storageProviderId}/copy-file/`,
                 {
-                    sourcePath: AssetsApiService.normalizeStoragePath(sourcePathFromRoot),
-                    targetPath: AssetsApiService.normalizeStoragePath(targetPathFromRoot),
+                    sourcePath: AssetsApiService.toAddressableStoragePath(sourcePathFromRoot),
+                    targetPath: AssetsApiService.toAddressableStoragePath(targetPathFromRoot),
                 },
             ),
         );
@@ -168,6 +226,28 @@ export class AssetsApiService extends BaseApiService {
         return normalized;
     }
 
+    /** Whether requests and routes can address the path, see {@link UnaddressableStoragePathError}. */
+    public static isAddressableStoragePath(storagePathFromRoot: string) {
+        return !AssetsApiService.normalizeStoragePath(storagePathFromRoot).includes('//');
+    }
+
+    private static requireAddressableStoragePath(storagePathFromRoot: string) {
+        if (!AssetsApiService.isAddressableStoragePath(storagePathFromRoot)) {
+            throw new UnaddressableStoragePathError(AssetsApiService.normalizeStoragePath(storagePathFromRoot));
+        }
+    }
+
+    // The server merges repeated slashes of a path sent in a request body, so it would move or copy another file.
+    private static toAddressableStoragePath(storagePathFromRoot: string) {
+        const normalized = AssetsApiService.normalizeStoragePath(storagePathFromRoot);
+        AssetsApiService.requireAddressableStoragePath(normalized);
+        return normalized;
+    }
+
+    /**
+     * Encodes an addressable path for a route or request path. Empty segments are dropped, so check
+     * {@link isAddressableStoragePath} first when the path comes from the storage.
+     */
     public static encodeStoragePathForRoute(storagePathFromRoot: string) {
         const normalized = AssetsApiService.normalizeStoragePath(storagePathFromRoot);
         const segments = normalized
@@ -193,6 +273,7 @@ export class AssetsApiService extends BaseApiService {
 
     private buildFolderApiPath(storageProviderId: number, folderPathFromRoot: string) {
         const normalized = AssetsApiService.normalizeFolderPath(folderPathFromRoot);
+        AssetsApiService.requireAddressableStoragePath(normalized);
         if (normalized === '/') {
             return `/api/assets/${storageProviderId}/folders/`;
         }
@@ -206,6 +287,7 @@ export class AssetsApiService extends BaseApiService {
         if (normalized === '/' || normalized.endsWith('/')) {
             throw new Error('Invalid file path');
         }
+        AssetsApiService.requireAddressableStoragePath(normalized);
 
         const encodedPath = AssetsApiService.encodeStoragePathForRoute(normalized);
         return `/api/assets/${storageProviderId}/files/${encodedPath}`;
@@ -216,6 +298,7 @@ export class AssetsApiService extends BaseApiService {
         if (normalized === '/' || normalized.endsWith('/')) {
             throw new Error('Invalid file path');
         }
+        AssetsApiService.requireAddressableStoragePath(normalized);
 
         const encodedPath = AssetsApiService.encodeStoragePathForRoute(normalized);
         return `/api/assets/${storageProviderId}/files-metadata/${encodedPath}`;
@@ -256,13 +339,20 @@ export class AssetsApiService extends BaseApiService {
         };
     }
 
-    public search(storageProviderId: number, search: string, options?: RequestOptions): Promise<Page<VStorageIndexItemWithAssetEntity>> {
+    public search(storageProviderId: number, search: string, request: StorageSearchRequest, options?: RequestOptions): Promise<Page<VStorageIndexItemWithAssetEntity>> {
+        // Further filters are merged by name; a URLSearchParams query has no named properties to merge.
+        const filters = options?.query instanceof URLSearchParams ? undefined : options?.query;
+
         return this.get<Page<VStorageIndexItemWithAssetEntity>>(`/api/assets/${storageProviderId}/search/`, {
             ...options,
+            // The table waits for the answer of a search it can cancel, so that request keeps its time limit.
+            abort: options?.abort != null ? withTimeLimit(options.abort) : undefined,
             query: {
-                ...options?.query,
+                ...filters,
                 search: search,
-                limit: 64,
+                page: request.page,
+                size: request.size,
+                sort: toStorageSearchSort(request),
             },
         });
     }

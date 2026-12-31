@@ -75,6 +75,7 @@ class ProcessNodeDefinitionExecutionTypeTest {
         assertEquals("https://docs.example.com/process-nodes/test", serializedDefinition.get("documentationUrl"));
         assertFalse(serializedDefinition.containsKey("abstract"));
         assertFalse(serializedDefinition.containsKey("ports"));
+        assertFalse(serializedDefinition.containsKey("taskAssigneePermissions"));
     }
 
     private static Stream<ExecutionTypeExpectation> executionTypeExpectations() {

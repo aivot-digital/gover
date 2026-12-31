@@ -4,6 +4,8 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ElementType} from '../../data/element-type/element-type';
 import {createDerivedRuntimeElementData} from '../../models/element-data';
 import type {FileUploadElement, FileUploadElementItem} from '../../models/elements/form/input/file-upload-element';
+import type {ProcessInstanceAttachmentEntity} from '../../modules/process/entities/process-instance-attachment-entity';
+import {ProcessTaskViewAttachmentProvider} from '../../modules/process/pages/details/process-task-view-attachment-context';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {FileUploadAttachmentDownloadProvider} from './file-upload-attachment-download-context';
 import {FileUploadView} from './file-upload.view';
@@ -126,6 +128,19 @@ describe('FileUploadView', () => {
         await waitFor(() => expect(download).toHaveBeenCalledWith('earlier'));
     });
 
+    it('takes a missing size from the stored attachment and shows none if it is unknown', () => {
+        const attachments = [{key: 'first', sizeInBytes: 2048}] as ProcessInstanceAttachmentEntity[];
+        renderView([
+            {name: 'Anlage-1.pdf', size: null, uri: 'process-instance-attachment:first'},
+            {name: 'Anlage-2.pdf', size: null, uri: 'process-instance-attachment:second'},
+        ], vi.fn(), undefined, undefined, {}, attachments);
+
+        expect(screen.getByText('Anlage-1.pdf')).toBeVisible();
+        expect(screen.getByText('2 KB')).toBeVisible();
+        expect(screen.getByText('Anlage-2.pdf')).toBeVisible();
+        expect(screen.queryByText(/Bytes/)).not.toBeInTheDocument();
+    });
+
     it('protects stored uploads outside of task views', () => {
         renderView([ownUpload], vi.fn());
 
@@ -149,6 +164,7 @@ function renderView(
     removableAttachmentKeys?: RemovableFileUploadAttachments,
     downloadAttachment?: (attachmentKey: string) => Promise<Blob>,
     elementProps: Partial<FileUploadElement> = {},
+    attachments?: ProcessInstanceAttachmentEntity[],
 ) {
     const element: FileUploadElement = {
         ...generateElementWithDefaultValues(ElementType.FileUpload) as FileUploadElement,
@@ -178,7 +194,23 @@ function renderView(
         ? uploadView
         : <FileUploadAttachmentDownloadProvider value={downloadAttachment}>{uploadView}</FileUploadAttachmentDownloadProvider>;
 
-    return render(removableAttachmentKeys == null
+    const viewWithRemovableKeys = removableAttachmentKeys == null
         ? view
-        : <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>{view}</RemovableFileUploadAttachmentsProvider>);
+        : <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>{view}</RemovableFileUploadAttachmentsProvider>;
+
+    return render(attachments == null
+        ? viewWithRemovableKeys
+        : (
+            <ProcessTaskViewAttachmentProvider
+                value={{
+                    attachments,
+                    attachmentSets: [],
+                    isLoadingAttachments: false,
+                    viewAttachment: vi.fn(),
+                    downloadAttachment: vi.fn(),
+                }}
+            >
+                {viewWithRemovableKeys}
+            </ProcessTaskViewAttachmentProvider>
+        ));
 }

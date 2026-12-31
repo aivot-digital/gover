@@ -32,6 +32,7 @@ import {
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage} from '../../slices/shell-slice';
 import {isApiError} from '../../models/api-error';
 import {FormLayoutElement} from '../../models/elements/form-layout-element';
+import {appendSelectedFile} from '../../models/elements/form/input/file-upload-element';
 import {BaseApiService} from '../../services/base-api-service';
 import {CustomerInputService} from '../../services/customer-input-service';
 import {SnackbarTheme} from '../../providers/snackbar-provider';
@@ -153,17 +154,21 @@ export function CustomerFormPage() {
         dispatch(showDialog(metaDialogName ?? undefined));
     }, [dispatch, metaDialogName]);
 
-    useEffect(() => {
-        if (processSlug == null || formSlug == null) {
-            return;
-        }
-
+    const retrieveForm = useCallback(() => (
         new BaseApiService()
             .get<RetrieveResponse>(`/api/public/form/${processSlug}/${formSlug}/`, {
                 query: {
                     'test-claim': testClaimKey,
                 },
             })
+    ), [processSlug, formSlug, testClaimKey]);
+
+    useEffect(() => {
+        if (processSlug == null || formSlug == null) {
+            return;
+        }
+
+        retrieveForm()
             .then((res) => {
                 if (res.process.slug !== processSlug) {
                     navigate(`/form/${res.process.slug}/${formSlug}${window.location.search}`, {
@@ -184,7 +189,7 @@ export function CustomerFormPage() {
             .catch((err) => {
                 dispatch(setErrorMessage(createCustomerFormLoadError(err)));
             });
-    }, [processSlug, formSlug, testClaimKey, navigate, dispatch]);
+    }, [processSlug, formSlug, retrieveForm, navigate, dispatch]);
 
     const metaDialog = useAppSelector((state) => state.app.showDialog);
     const provider = useAppSelector(selectSystemConfigValue(SystemConfigKeys.provider.name));
@@ -290,8 +295,7 @@ export function CustomerFormPage() {
                     throw new Error(`Failed to load attachment ${file.name}`);
                 }
                 const blob = await response.blob();
-                formData.append('files', blob, file.name);
-                formData.append('fileUris', file.uri);
+                appendSelectedFile(formData, file, blob);
             }
 
             dispatch(setLoadingMessage({
@@ -462,8 +466,24 @@ export function CustomerFormPage() {
                                     )),
                                 });
                             }}
-                            onDismiss={() => {
+                            onDismiss={async () => {
+                                // The server delivers the steps of the form only after the email address is confirmed.
+                                if (data.identitySlots.some(slot => slot.isRequired && slot.requiresEmailConfirmation)) {
+                                    try {
+                                        const nextData = await retrieveForm();
+                                        setData(nextData);
+                                        // The identity can have expired since it was confirmed.
+                                        if (nextData.identitySlots.every(slot => !slot.isRequired || slot.isReady)) {
+                                            setDismissAuthentication(true);
+                                        }
+                                        return true;
+                                    } catch (error) {
+                                        dispatch(showApiErrorSnackbar(error, CustomerFormLoadErrorMessage));
+                                        return false;
+                                    }
+                                }
                                 setDismissAuthentication(true);
+                                return false;
                             }}
                         />
                     }
@@ -573,7 +593,8 @@ interface AuthPlaceholderProps {
     identitySlots: RetrieveResponse['identitySlots'];
     customerInputDraftDate: InstantIso | null;
     onIdentitySlotChange: (slot: IdentitySlot) => void;
-    onDismiss: () => void;
+    /** Resolves to whether the identity slots were reloaded from the server. */
+    onDismiss: () => Promise<boolean>;
 }
 
 function AuthPlaceholder(props: AuthPlaceholderProps) {
@@ -693,6 +714,7 @@ function AuthPlaceholder(props: AuthPlaceholderProps) {
         // saved-state confirmation and removal action while later commits are still pending.
         const heldChanges: IdentitySlot[] = [];
         heldIdentitySlotChangesRef.current = heldChanges;
+        let slotsReloaded = false;
         try {
             const selectedSlots = identitySlots.filter(isIdentitySelected);
             let allCommitted = true;
@@ -705,11 +727,14 @@ function AuthPlaceholder(props: AuthPlaceholderProps) {
             }
 
             if (allCommitted) {
-                onDismiss();
+                slotsReloaded = await onDismiss();
             }
         } finally {
             heldIdentitySlotChangesRef.current = null;
-            heldChanges.forEach(onIdentitySlotChange);
+            // Reloaded slots are newer than the saved ones, for example if an identity has expired in the meantime.
+            if (!slotsReloaded) {
+                heldChanges.forEach(onIdentitySlotChange);
+            }
             setIsContinuing(false);
         }
     };

@@ -40,6 +40,10 @@ export function AccountDetailsPage() {
                         label: 'Organisationseinheiten und Rollen',
                     },
                     {
+                        path: '/account/team-memberships-and-roles',
+                        label: 'Teams und Rollen',
+                    },
+                    {
                         path: '/account/deputies',
                         label: 'Stellvertretung',
                     },

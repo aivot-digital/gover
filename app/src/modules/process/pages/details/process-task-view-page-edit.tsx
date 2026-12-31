@@ -5,7 +5,7 @@ import {StatusTable} from '../../../../components/status-table/status-table';
 import {type StatusTablePropsItem} from '../../../../components/status-table/status-table-props';
 import {useGenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
 import {GenericDetailsSkeleton} from '../../../../components/generic-details-page/generic-details-skeleton';
-import {ElementDerivationContext} from '../../../elements/components/element-derivation-context';
+import {ElementDerivationContext, type ElementDerivationContextHandle} from '../../../elements/components/element-derivation-context';
 import {
     ProcessInstanceTaskApiService,
     type TaskView,
@@ -89,10 +89,13 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const latestTaskInputDataRef = useRef<AuthoredElementValues>({});
     const lastPersistedTaskInputDataRef = useRef<AuthoredElementValues>({});
     const rejectedEventPayloadRef = useRef<AuthoredElementValues>({});
+    const rejectedDerivedDataRef = useRef<DerivedRuntimeElementData>(undefined);
     const pendingOfflineRetryRef = useRef(false);
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
     const submittingRef = useRef(false);
+    const derivationContextRef = useRef<ElementDerivationContextHandle>(null);
+    const takingOverReplacedInputsRef = useRef(false);
     const skipChangeBlockerRef = useRef(false);
     const deadlineExceededRef = useRef(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
@@ -444,6 +447,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         storedFileItemsRef.current = new Map();
         isResolvingBlockedNavigationRef.current = false;
         submittingRef.current = false;
+        takingOverReplacedInputsRef.current = false;
         setSubmittingEvent(false);
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
@@ -697,6 +701,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                             updatedTaskView.layout,
                             rejectedEventPayloadRef.current,
                             updatedTaskView.data,
+                            // The errors only name the rejected fields, so the form tells which fields and values each row had.
+                            rejectedDerivedDataRef.current,
                             true,
                         ),
                     ));
@@ -720,14 +726,23 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     navigate('/tasks');
                 }, 1);
             })
-            .catch((err) => {
+            .catch(async (err) => {
                 if (session !== taskSessionRef.current || handleBlockedTask(err)) {
                     return;
                 }
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
                 if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
+                    if (err.details.replacedInputs != null) {
+                        // Nobody may decide about the replaced inputs before the form shows them.
+                        takingOverReplacedInputsRef.current = true;
+                        await derivationContextRef.current?.takeOverReplacedInputs(err.details.replacedInputs);
+                        if (session !== taskSessionRef.current) return;
+                        takingOverReplacedInputsRef.current = false;
+                        eventPayload = latestTaskInputDataRef.current;
+                    }
                     rejectedEventPayloadRef.current = eventPayload;
+                    rejectedDerivedDataRef.current = derivationContextRef.current?.derivedData;
                     setDerivedErrors(err.details);
                 } else if (!isApiUnreachableError(err)) {
                     dispatch(showApiErrorSnackbar(err, 'Die Aufgabe konnte nicht verarbeitet werden.'));
@@ -763,7 +778,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             return;
         }
 
-        if (submittingEvent || deadlineExceededRef.current) {
+        if ((submittingEvent && !takingOverReplacedInputsRef.current) || deadlineExceededRef.current) {
             return;
         }
 
@@ -938,6 +953,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     >
                         <RemovableFileUploadAttachmentsProvider value={removableAttachmentKeys}>
                             <ElementDerivationContext
+                                ref={derivationContextRef}
                                 element={taskView.layout}
                                 authoredElementValues={taskInputData}
                                 onAuthoredElementValuesChange={handleAuthoredValuesChange}

@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -358,6 +359,39 @@ class StorageServiceTest {
                 .setConfiguration(TestData.authored());
     }
 
+    @ParameterizedTest
+    @CsvSource({"/", "''", "//", "\\"})
+    void deleteFolderRefusesTheRootBeforeProviderAndIndexAreTouched(String rootPath) throws Exception {
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+
+        var exception = assertThrows(ResponseException.class, () -> storageService.deleteFolder(1, rootPath));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals(
+                "Das Stammverzeichnis des Speicheranbieters „Test Provider“ (ID 1) kann nicht gelöscht werden. Löschen Sie die enthaltenen Ordner und Dateien einzeln.",
+                exception.getTitle()
+        );
+        verify(storageProviderDefinition, never()).deleteFolder(any(), any());
+        verifyNoInteractions(storageIndexItemRepository);
+    }
+
+    @Test
+    void deleteFolderRemovesAFolderBelowTheRootFromProviderAndIndex() throws Exception {
+        var provider = createWritableProvider();
+        var config = new Object();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(config);
+
+        storageService.deleteFolder(1, "/folder/");
+
+        verify(storageProviderDefinition).deleteFolder(config, "/folder/");
+        verify(storageIndexItemRepository).deleteFolderTree(1, "/folder/");
+    }
+
     @Test
     void searchIndexItems_BlankSearch_ReturnsEmptyPageWithoutQueryingRepository() {
         var result = storageService.searchIndexItems(3, "   ", false, PageRequest.of(1, 5));
@@ -414,5 +448,35 @@ class StorageServiceTest {
         assertNull(effectivePageable.getSort().getOrderFor("storageProviderId"));
         assertEquals(Sort.Direction.ASC, effectivePageable.getSort().getOrderFor("filename").getDirection());
         assertEquals(Sort.Direction.DESC, effectivePageable.getSort().getOrderFor("updated").getDirection());
+    }
+
+    @Test
+    void searchIndexItems_WithExplicitSort_AppendsThePathAsTieBreaker() {
+        when(storageIndexItemRepository.findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), org.mockito.ArgumentMatchers.<Pageable>any()))
+                .thenReturn(Page.empty());
+
+        storageService.searchIndexItems(3, "readme", false, PageRequest.of(1, 12, Sort.by(Sort.Order.desc("mimeType"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(storageIndexItemRepository).findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), pageableCaptor.capture());
+
+        // Many files share a type. Without a unique last criterion a file could appear on two pages or on none.
+        assertEquals(
+                Sort.by(Sort.Order.desc("mimeType"), Sort.Order.asc("pathFromRoot")),
+                pageableCaptor.getValue().getSort()
+        );
+    }
+
+    @Test
+    void searchIndexItems_SortedByPath_KeepsTheRequestedDirection() {
+        when(storageIndexItemRepository.findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), org.mockito.ArgumentMatchers.<Pageable>any()))
+                .thenReturn(Page.empty());
+
+        storageService.searchIndexItems(3, "readme", false, PageRequest.of(0, 12, Sort.by(Sort.Order.desc("pathFromRoot"))));
+
+        var pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(storageIndexItemRepository).findAll(org.mockito.ArgumentMatchers.<Specification<StorageIndexItemEntity>>any(), pageableCaptor.capture());
+
+        assertEquals(Sort.by(Sort.Order.desc("pathFromRoot")), pageableCaptor.getValue().getSort());
     }
 }
