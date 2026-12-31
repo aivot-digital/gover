@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
 import com.google.zxing.WriterException;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionException;
@@ -65,11 +66,11 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecuti
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
-import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.services.PdfService;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -77,8 +78,8 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
-import java.net.URISyntaxException;
 import java.util.*;
+import java.util.concurrent.TimeoutException;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
@@ -132,7 +133,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
     private final ProsunaConfig prosunaConfig;
     private final PdfService pdfService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private final ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
+    private final HttpServiceProperties httpServiceProperties;
     private final JsonMapper jsonMapper;
     private final AuthoredInputValueService authoredInputValueService;
     private final PaymentTaskAttemptService paymentTaskAttemptService;
@@ -148,7 +149,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                              ProsunaConfig prosunaConfig,
                              PdfService pdfService,
                              ProcessInstanceAttachmentService processInstanceAttachmentService,
-                             ProcessInstanceAttachmentSetService processInstanceAttachmentSetService,
+                             HttpServiceProperties httpServiceProperties,
                              JsonMapper jsonMapper,
                              AuthoredInputValueService authoredInputValueService,
                              PaymentTaskAttemptService paymentTaskAttemptService) {
@@ -156,7 +157,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         this.processNodeRepository = processNodeRepository;
         this.pdfService = pdfService;
         this.processInstanceAttachmentService = processInstanceAttachmentService;
-        this.processInstanceAttachmentSetService = processInstanceAttachmentSetService;
+        this.httpServiceProperties = httpServiceProperties;
         this.paymentRequestCreationService = paymentRequestCreationService;
         this.templateRenderService = templateRenderService;
         this.paymentTransactionService = paymentTransactionService;
@@ -744,25 +745,35 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                                                @Nonnull Map<String, Object> initialPayload) throws ProcessNodeExecutionException {
         var submission = readSubmission(initialPayload, configuration.formLayout);
 
-        context.reportStep(ProcessTaskExecutionStep.CreatingDocument);
         byte[] pdfBytes;
-        // The copy derives the visibility and the overrides of the form again.
-        try (var ignored = ScriptChangeGuard.allowChanges()) {
-            pdfBytes = pdfService.generateCustomerSummary(
-                    configuration.formLayout,
-                    submission,
-                    FormPdfScope.Customer,
-                    context.getThisProcessInstance(),
-                    context.getConfigurationOfExecutingNode(),
-                    context.getThisNode()
+        try {
+            PdfHtmlSections html;
+            // The copy derives the visibility and the overrides of the form again.
+            try (var ignored = ScriptChangeGuard.allowChanges()) {
+                html = pdfService.renderCustomerSummary(
+                        configuration.formLayout,
+                        submission,
+                        FormPdfScope.Customer,
+                        context.getThisProcessInstance(),
+                        context.getConfigurationOfExecutingNode(),
+                        context.getThisNode()
+                );
+            }
+            pdfBytes = context.runExternalCall(
+                    Map.of(),
+                    ProcessTaskExecutionStep.CreatingDocument,
+                    httpServiceProperties.callLimit(),
+                    () -> pdfService.generatePdfFromHtml(html.content(), html.header(), html.footer())
             );
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die Erstellung der Kopie der Angaben als PDF wurde unterbrochen."
             );
-        } catch (IOException | URISyntaxException | ResponseException e) {
+        } catch (ProcessNodeExecutionException e) {
+            throw e;
+        } catch (Exception e) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die Kopie der Angaben konnte nicht als PDF erstellt werden."
@@ -771,22 +782,19 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
 
         ProcessInstanceAttachmentEntity attachment;
         try {
-            var attachmentSet = processInstanceAttachmentSetService.create(
+            attachment = processInstanceAttachmentService.create(
                     new ProcessInstanceAttachmentSetEntity()
                             .setName(CUSTOMER_SUMMARY_FILE_NAME_EXT)
                             .setDataKey(context.getThisNode().getDataKey())
                             .setProcessInstanceId(context.getThisProcessInstance().getId())
-                            .setProcessInstanceTaskId(context.getThisTask().getId())
-            );
-
-            attachment = processInstanceAttachmentService.create(
+                            .setProcessInstanceTaskId(context.getThisTask().getId()),
                     ProcessInstanceAttachmentEntity.of(
                             CUSTOMER_SUMMARY_FILE_NAME_EXT,
                             1,
                             context.getThisProcessInstance().getId(),
                             context.getThisTask().getId(),
                             pdfBytes
-                    ).setAttachmentSetId(attachmentSet.getId())
+                    )
             );
 
             return List.of(FileUploadMultipartInputService.buildAttachmentItem(attachment, pdfBytes.length));

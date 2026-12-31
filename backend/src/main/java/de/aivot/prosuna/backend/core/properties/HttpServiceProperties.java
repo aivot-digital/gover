@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.core.properties;
 
+import jakarta.annotation.Nonnull;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 import org.springframework.util.unit.DataSize;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,6 +32,18 @@ public class HttpServiceProperties {
 
     public void setReadTimeoutSeconds(long readTimeoutSeconds) {
         this.readTimeoutSeconds = readTimeoutSeconds;
+    }
+
+    /**
+     * How long an element that uses {@code HttpService} may wait for a call. It exceeds both timeouts, because the client
+     * reports its own errors better, and covers what they leave out, e.g. resolving the host name.
+     */
+    @Nonnull
+    public Duration callLimit() {
+        return Duration.ofSeconds(10)
+                .plusSeconds(connectionTimeoutSeconds)
+                // The client waits without a limit for 0, so a day only ends requests that hang.
+                .plus(readTimeoutSeconds == 0 ? Duration.ofDays(1) : Duration.ofSeconds(readTimeoutSeconds));
     }
 
     /**

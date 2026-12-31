@@ -93,6 +93,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PdfServiceTest {
@@ -412,7 +413,7 @@ class PdfServiceTest {
     }
 
     @Test
-    void generateCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
+    void renderCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
         mockPrintableFormDependencies();
         var templateKey = UUID.randomUUID();
         when(pdfTemplateAssetService.loadTemplateContent(templateKey))
@@ -431,17 +432,17 @@ class PdfServiceTest {
         when(vDepartmentShadowedRepository.findById(20))
                 .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
 
-        pdfService.generateCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
+        var html = pdfService.renderCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
 
-        assertTrue(captureSubmittedHtml("index.html").contains("Eigene Vorlage"));
-        var footerHtml = captureSubmittedHtml("footer.html");
+        assertTrue(html.content().contains("Eigene Vorlage"));
+        var footerHtml = html.footer();
         assertTrue(footerHtml.contains(">Vorgangskennung: 2026-A&amp;0042</span>"));
         assertFalse(footerHtml.contains("instance-access-key"));
     }
 
     /** The script of a disabled field ran for the submission. Running it again could change data for an ended task. */
     @Test
-    void generateCustomerSummary_ShowsTheSubmittedValuesWithoutRunningTheirScriptsAgain() throws Exception {
+    void renderCustomerSummary_ShowsTheSubmittedValuesWithoutRunningTheirScriptsAgain() throws Exception {
         mockPrintableFormDependencies();
         when(pdfTemplateAssetService.loadTemplateContent(any())).thenReturn(Optional.empty());
         var service = new ElementDerivationService(new JavascriptEngineFactoryService(List.of()), new NoCodeEvaluationService(List.of()),
@@ -472,16 +473,16 @@ class PdfServiceTest {
         when(vDepartmentShadowedRepository.findById(20))
                 .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
 
-        pdfService.generateCustomerSummary(form, submission, FormPdfScope.Customer, instance, new FormTriggerConfigV1(),
+        var html = pdfService.renderCustomerSummary(form, submission, FormPdfScope.Customer, instance, new FormTriggerConfigV1(),
                 new ProcessNodeEntity().setProcessId(42).setProcessVersion(7).setName("Form"));
 
-        var html = captureSubmittedHtml("index.html");
-        assertTrue(html.contains("Kennung der Übermittlung"), html);
-        assertFalse(html.contains("Neue Kennung"), html);
+        assertTrue(html.content().contains("Kennung der Übermittlung"), html.content());
+        assertFalse(html.content().contains("Neue Kennung"), html.content());
+        verifyNoInteractions(httpService);
     }
 
     @Test
-    void generateCustomerSummary_UsesTheProcessNodesExactVersionForThemeResolution() throws Exception {
+    void renderCustomerSummary_UsesTheProcessNodesExactVersionForThemeResolution() throws Exception {
         var form = new FormLayoutElement().setPublicTitle("Citizen Form");
         var processVersion = new ProcessVersionEntity()
                 .setProcessId(42)
@@ -508,7 +509,7 @@ class PdfServiceTest {
         ));
         when(themeService.resolveFormTheme(processVersion, form, 20)).thenThrow(expected);
 
-        var result = assertThrows(IllegalStateException.class, () -> pdfService.generateCustomerSummary(
+        var result = assertThrows(IllegalStateException.class, () -> pdfService.renderCustomerSummary(
                 form,
                 new AuthoredElementValues(),
                 FormPdfScope.Customer,

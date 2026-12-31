@@ -1,6 +1,9 @@
 package de.aivot.prosuna.backend.plugins.form.v1.nodes;
 
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -51,6 +54,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessVersionStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
@@ -72,9 +76,9 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskReposito
 import de.aivot.prosuna.backend.process.repositories.ProcessNodeRepository;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
-import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.PublicUrlService;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -85,17 +89,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
+import de.aivot.prosuna.backend.utils.MultipartUtils;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -104,11 +115,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -122,11 +135,12 @@ class FormTriggerNodeV1Test {
     private static final Integer NODE_ID = 123;
     private static final Long PROCESS_INSTANCE_ID = 99L;
     private static final Long TASK_ID = 456L;
+    private static final PdfHtmlSections SUMMARY_HTML = new PdfHtmlSections("", "", "");
 
     private ProcessNodeRepository processNodeRepository;
     private PdfService pdfService;
     private ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
+    private HttpServiceProperties httpServiceProperties;
     private PaymentPayloadCreationService paymentPayloadCreationService;
     private PaymentTransactionService paymentTransactionService;
     private PaymentTaskAttemptService paymentTaskAttemptService;
@@ -137,11 +151,12 @@ class FormTriggerNodeV1Test {
     private FormTriggerNodeV1 node;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         processNodeRepository = mock(ProcessNodeRepository.class);
         pdfService = mock(PdfService.class);
+        when(pdfService.renderCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(SUMMARY_HTML);
         processInstanceAttachmentService = mock(ProcessInstanceAttachmentService.class);
-        processInstanceAttachmentSetService = mock(ProcessInstanceAttachmentSetService.class);
+        httpServiceProperties = spy(new HttpServiceProperties());
         paymentTransactionService = mock(PaymentTransactionService.class);
         paymentTaskAttemptService = spy(new PaymentTaskAttemptService(mock(ProcessInstanceTaskRepository.class), paymentTransactionService));
         paymentPayloadCreationService = mock(PaymentPayloadCreationService.class);
@@ -429,13 +444,13 @@ class FormTriggerNodeV1Test {
                 () -> node.init(context(configuration("antrag-online", validFormLayout()), Map.of())));
 
         assertEquals("Die übermittelten Formulardaten für die Kopie der Angaben fehlen.", error.getMessage());
-        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(pdfService, processInstanceAttachmentService);
     }
 
     @Test
     void pdfCreationFailureKeepsItsCauseOutOfTheVisibleMessage() throws Exception {
         var cause = new IOException("Interner PDF-Dienstfehler mit vertraulichen Details");
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenThrow(cause);
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenThrow(cause);
 
         var error = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context(
                 configuration("antrag-online", validFormLayout()),
@@ -443,13 +458,13 @@ class FormTriggerNodeV1Test {
 
         assertEquals("Die Kopie der Angaben konnte nicht als PDF erstellt werden.", error.getMessage());
         assertSame(cause, error.getCause());
-        verifyNoInteractions(processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(processInstanceAttachmentService);
     }
 
     @Test
     void interruptedPdfCreationKeepsItsCauseAndRestoresTheInterruptFlag() throws Exception {
         var cause = new InterruptedException("PDF-Erstellung unterbrochen");
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenThrow(cause);
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenThrow(cause);
 
         try {
             var error = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context(
@@ -464,16 +479,73 @@ class FormTriggerNodeV1Test {
         }
     }
 
+    /** The client also limits its requests, unless the read timeout is 0. The limit must not end them earlier. */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void pdfStorageFailureKeepsTheCauseWithoutExposingServiceDetails(boolean attachmentSetFails) throws Exception {
+    @CsvSource({"2, 60, PT1M12S", "2, 0, P1DT12S"})
+    void waitsNoLongerForThePdfThanThePdfElement(long connectionTimeout, long readTimeout, Duration limit) throws Exception {
+        httpServiceProperties.setConnectionTimeoutSeconds(connectionTimeout);
+        httpServiceProperties.setReadTimeoutSeconds(readTimeout);
+        var context = spy(context(configuration("antrag-online", validFormLayout()), Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of())));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var error = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        verify(context).runExternalCall(eq(Map.of()), eq(ProcessTaskExecutionStep.CreatingDocument), eq(limit), any());
+        assertEquals("Die Erstellung der Kopie der Angaben als PDF wurde unterbrochen.", error.getMessage());
+        verifyNoInteractions(processInstanceAttachmentService);
+    }
+
+    /** Without the limit, the thread would wait here forever and keep its place for other executions. */
+    @Test
+    void stalledConverterWithoutAReadTimeoutReleasesTheThread() throws Exception {
+        when(httpServiceProperties.callLimit()).thenReturn(Duration.ofSeconds(1));
+        try (var converter = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            convertWith(converter);
+
+            var error = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> node.init(context(configuration("antrag-online", validFormLayout()), Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of())))));
+
+            assertEquals("Die Erstellung der Kopie der Angaben als PDF wurde unterbrochen.", error.getMessage());
+            verifyNoInteractions(processInstanceAttachmentService);
+            // The converter received the request, and the interrupted client has closed the connection.
+            converter.setSoTimeout(5000);
+            try (var connection = converter.accept()) {
+                connection.setSoTimeout(5000);
+                assertTrue(new String(connection.getInputStream().readAllBytes(), StandardCharsets.UTF_8).startsWith("POST / "));
+            }
+        }
+    }
+
+    @Test
+    void sendsNothingToTheConverterOnceTheTaskHasEnded() throws Exception {
+        try (var converter = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            convertWith(converter);
+
+            var error = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> node.init(context(configuration("antrag-online", validFormLayout()), Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of()))));
+
+            assertInstanceOf(ExternalRequestGuard.RefusedException.class, error.getCause());
+            converter.setSoTimeout(200);
+            assertThrows(SocketTimeoutException.class, converter::accept);
+        }
+    }
+
+    /** The client has no read timeout, like with PROSUNA_HTTP_READ_TIMEOUT_SECONDS=0. */
+    private void convertWith(ServerSocket converter) throws Exception {
+        httpServiceProperties.setConnectionTimeoutSeconds(5);
+        httpServiceProperties.setReadTimeoutSeconds(0);
+        var http = new HttpService(httpServiceProperties);
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenAnswer(call -> http
+                .postMultipart(URI.create("http://127.0.0.1:" + converter.getLocalPort() + "/"), new MultipartUtils.MultipartBodyPublisher().addPart("a", "b"))
+                .body());
+    }
+
+    @Test
+    void pdfStorageFailureKeepsTheCauseWithoutExposingServiceDetails() throws Exception {
         prepareSummaryStorage();
         var cause = ResponseException.internalServerError("Interner Speicherfehler mit vertraulichen Details");
-        if (attachmentSetFails) {
-            when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class))).thenThrow(cause);
-        } else {
-            when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(cause);
-        }
+        doThrow(cause).when(processInstanceAttachmentService).create(any(), any());
 
         var error = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context(
                 configuration("antrag-online", validFormLayout()),
@@ -549,7 +621,7 @@ class FormTriggerNodeV1Test {
             assertInstanceOf(ProcessNodeExecutionResultNoop.class, result);
             verifyNoInteractions(context.getLogger());
         }
-        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(pdfService, processInstanceAttachmentService);
     }
 
     @ParameterizedTest
@@ -591,21 +663,18 @@ class FormTriggerNodeV1Test {
         var pdfBytes = "pdf-bytes".getBytes(StandardCharsets.UTF_8);
         var formLayout = validFormLayout();
         var configuration = configuration("antrag-online", formLayout);
-        when(pdfService.generateCustomerSummary(
+        when(pdfService.renderCustomerSummary(
                 same(formLayout),
                 any(AuthoredElementValues.class),
                 eq(FormPdfScope.Customer),
                 any(ProcessInstanceEntity.class),
                 same(configuration),
                 any(ProcessNodeEntity.class)
-        )).thenReturn(pdfBytes);
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
+        )).thenReturn(new PdfHtmlSections("Angaben", "Kopfzeile", "Fußzeile"));
+        when(pdfService.generatePdfFromHtml("Angaben", "Kopfzeile", "Fußzeile")).thenReturn(pdfBytes);
+        when(processInstanceAttachmentService.create(any(), any()))
                 .thenAnswer(invocation -> invocation
-                        .getArgument(0, ProcessInstanceAttachmentSetEntity.class)
-                        .setId(321));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation
-                        .getArgument(0, ProcessInstanceAttachmentEntity.class)
+                        .getArgument(1, ProcessInstanceAttachmentEntity.class)
                         .setKey(UUID.randomUUID())
                         .setStorageProviderId(7)
                         .setStoragePathFromRoot("attachments/Formularzusammenfassung.pdf"));
@@ -631,7 +700,7 @@ class FormTriggerNodeV1Test {
         var submissionCaptor = ArgumentCaptor.forClass(AuthoredElementValues.class);
         var processInstanceCaptor = ArgumentCaptor.forClass(ProcessInstanceEntity.class);
         var processNodeCaptor = ArgumentCaptor.forClass(ProcessNodeEntity.class);
-        verify(pdfService).generateCustomerSummary(
+        verify(pdfService).renderCustomerSummary(
                 same(formLayout),
                 submissionCaptor.capture(),
                 eq(FormPdfScope.Customer),
@@ -645,16 +714,14 @@ class FormTriggerNodeV1Test {
         assertEquals("formNode", processNodeCaptor.getValue().getDataKey());
 
         var attachmentSetCaptor = ArgumentCaptor.forClass(ProcessInstanceAttachmentSetEntity.class);
-        verify(processInstanceAttachmentSetService).create(attachmentSetCaptor.capture());
+        var attachmentCaptor = ArgumentCaptor.forClass(ProcessInstanceAttachmentEntity.class);
+        verify(processInstanceAttachmentService).create(attachmentSetCaptor.capture(), attachmentCaptor.capture());
         assertEquals("Kopie der Angaben.pdf", attachmentSetCaptor.getValue().getName());
         assertEquals("formNode", attachmentSetCaptor.getValue().getDataKey());
         assertEquals(PROCESS_INSTANCE_ID, attachmentSetCaptor.getValue().getProcessInstanceId());
         assertEquals(TASK_ID, attachmentSetCaptor.getValue().getProcessInstanceTaskId());
 
-        var attachmentCaptor = ArgumentCaptor.forClass(ProcessInstanceAttachmentEntity.class);
-        verify(processInstanceAttachmentService).create(attachmentCaptor.capture());
         assertEquals("Kopie der Angaben.pdf", attachmentCaptor.getValue().getFileName());
-        assertEquals(321, attachmentCaptor.getValue().getAttachmentSetId());
         Assertions.assertArrayEquals(pdfBytes, attachmentCaptor.getValue().getFileBytes());
 
         @SuppressWarnings("unchecked")
@@ -670,9 +737,9 @@ class FormTriggerNodeV1Test {
     @Test
     void copyRunsTheScriptsOfTheFormWithoutTheRestrictionOfTheElement() throws Exception {
         prepareSummaryStorage();
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+        when(pdfService.renderCustomerSummary(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             ScriptChangeGuard.requireChangesAllowed();
-            return new byte[]{1};
+            return SUMMARY_HTML;
         });
 
         try (var ignored = ScriptChangeGuard.readOnly()) {
@@ -688,11 +755,9 @@ class FormTriggerNodeV1Test {
         var configuration = configuration("antrag-online", validFormLayout());
         var providerKey = UUID.randomUUID();
         configuration.payment = new PaymentConfigElementValue(providerKey, null, null, null, null, null, null, null);
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(321));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class)
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class)
                         .setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf"));
         when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider(providerKey)));
         when(paymentPayloadCreationService.createRequest(any(), any(), any()))
@@ -728,11 +793,9 @@ class FormTriggerNodeV1Test {
         var providerKey = UUID.randomUUID();
         configuration.payment = new PaymentConfigElementValue(providerKey, null, null, false, null, List.of(),
                 "Danke {{ $.person.name }}.", "Hallo {{ $.person.name }}.");
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(321));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class)
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class)
                         .setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf"));
         var paymentProvider = paymentProvider(providerKey);
         when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider));
@@ -800,11 +863,9 @@ class FormTriggerNodeV1Test {
         var configuration = configuration("antrag-online", validFormLayout());
         var providerKey = UUID.randomUUID();
         configuration.payment = new PaymentConfigElementValue(providerKey, null, null, null, null, null, null, null);
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(321));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class)
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class)
                         .setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf"));
         var transaction = paymentTransaction(providerKey, XBezahldienstStatus.PAYED);
         Map<String, Object> earlierRuntimeData = Map.of(
@@ -1013,11 +1074,9 @@ class FormTriggerNodeV1Test {
     }
 
     private void prepareSummaryStorage() throws Exception {
-        when(pdfService.generateCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentSetEntity.class).setId(321));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0, ProcessInstanceAttachmentEntity.class)
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenReturn(new byte[]{1, 2, 3});
+        when(processInstanceAttachmentService.create(any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1, ProcessInstanceAttachmentEntity.class)
                         .setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf"));
     }
 
@@ -1167,7 +1226,7 @@ class FormTriggerNodeV1Test {
                 prosunaConfig(),
                 pdfService,
                 processInstanceAttachmentService,
-                processInstanceAttachmentSetService,
+                httpServiceProperties,
                 JsonMapperTestUtils.createMapper(),
                 new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
                 paymentTaskAttemptService
