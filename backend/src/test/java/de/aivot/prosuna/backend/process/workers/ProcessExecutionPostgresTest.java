@@ -244,6 +244,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -366,7 +367,7 @@ class ProcessExecutionPostgresTest {
 
         var nodes = mock(ProcessNodeRepository.class);
         when(nodes.findById(any())).thenAnswer(call -> Optional.of(new ProcessNodeEntity().setId(call.getArgument(0))
-                .setProcessId(processId).setProcessVersion(1).setName("Element").setDataKey("element").setDeadlines(Map.of("dispatch", new ProcessNodeDeadlineConfiguration(3, true)))
+                .setProcessId(processId).setProcessVersion(1).setName("Element").setDataKey("element").setDeadlines(Map.of("dispatch", new ProcessNodeDeadlineConfiguration(3, true), "payment", new ProcessNodeDeadlineConfiguration(5, false)))
                 .setOutputMappings(outputMappings).setProcessNodeDefinitionKey("test").setProcessNodeDefinitionVersion(1)));
         when(edges.findByFromNodeIdAndViaPort(any(), any())).thenReturn(
                 Optional.of(new ProcessEdgeEntity().setToNodeId(endNodeId).setViaPort("default")));
@@ -376,7 +377,8 @@ class ProcessExecutionPostgresTest {
         when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenReturn(
                 new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), DerivedRuntimeElementData.empty()));
         when(nodeService.resolvePorts(any(), any(), any())).thenReturn(
-                new ProcessNodePortResolution(List.of(new ProcessNodePort("default", "Weiter", "")), List.of(), List.of()));
+                new ProcessNodePortResolution(List.of(new ProcessNodePort("default", "Weiter", "")), List.of(), List.of(
+                        new ProcessNodeDeadlineDefinition("payment", "Zahlung", "", new ProcessNodePort("unpaid", "Nicht bezahlt", "")))));
         when(nodeService.resolvePorts(any())).thenReturn(new ProcessNodePortResolution(
                 List.of(new ProcessNodePort("overdue", "Frist überschritten", "", "dispatch")), List.of(),
                 List.of(new ProcessNodeDeadlineDefinition("dispatch", "Versand", "", new ProcessNodePort("overdue", "Frist überschritten", "")))));
@@ -2079,13 +2081,40 @@ class ProcessExecutionPostgresTest {
         intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
 
         intervene(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked,
-                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), ProcessInstanceInterventionRequest.Strategy.Keep, null, false));
+                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), deadline(id), ProcessInstanceInterventionRequest.Strategy.Keep, null, false));
         assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
         assertEquals(List.of(ProcessTaskStatus.Executing), taskStatuses(id));
 
         slow.answer.countDown();
         sending.get(10, TimeUnit.SECONDS);
         assertEquals(List.of(ProcessTaskStatus.AwaitingPayment), taskStatuses(id));
+    }
+
+    /** The payment request arrives while the unlock dialog is open and starts the next phase of the same task. */
+    @Test
+    void unlockRejectsADecisionOnADeadlineThatTheStaffActionHasReplaced() throws Exception {
+        slow.result = paymentRequested().setNewDeadlineKey("payment");
+        var id = staffTask();
+        sql.update("update process_instance_tasks set deadline = now() + interval '1 day', deadline_key = 'dispatch', deadline_strict = true where process_instance_id = ?", id);
+        var sending = send(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
+        var shown = deadline(id);
+        slow.answer.countDown();
+        sending.get(10, TimeUnit.SECONDS);
+        var current = deadline(id);
+
+        var conflict = failureOf(startIntervention(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked, List.of(),
+                List.of(new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), shown, ProcessInstanceInterventionRequest.Strategy.Set,
+                        Instant.now().plusSeconds(3600), false))));
+
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals(ProcessInstanceStatus.Locked, instanceStatus(id));
+        assertEquals(current, deadline(id));
+        intervene(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked,
+                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), current, ProcessInstanceInterventionRequest.Strategy.Keep, null, false));
+        assertEquals(List.of(ProcessTaskStatus.AwaitingPayment), taskStatuses(id));
+        assertEquals(current, deadline(id));
     }
 
     /** The next step starts at once, so the late result must neither send its message nor change the ended task. */
@@ -2101,7 +2130,7 @@ class ProcessExecutionPostgresTest {
         sql.update("update process_instance_tasks set deadline = now() - interval '1 minute', deadline_key = 'dispatch', deadline_strict = true where process_instance_id = ?", id);
 
         intervene(id, ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked,
-                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), ProcessInstanceInterventionRequest.Strategy.Keep, null, true));
+                new ProcessInstanceInterventionRequest.DeadlineChange(taskId(id), deadline(id), ProcessInstanceInterventionRequest.Strategy.Keep, null, true));
         assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
         assertEquals(List.of(ProcessTaskStatus.DeadlineExceeded), taskStatuses(id));
 
@@ -2354,6 +2383,10 @@ class ProcessExecutionPostgresTest {
 
     private long taskId(long instanceId) {
         return sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, instanceId);
+    }
+
+    private Instant deadline(long instanceId) {
+        return tasks.findById(taskId(instanceId)).orElseThrow().getDeadline();
     }
 
     private String storedPaymentKey(long instanceId) {

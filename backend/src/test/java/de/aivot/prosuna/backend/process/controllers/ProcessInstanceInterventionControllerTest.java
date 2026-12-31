@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -35,10 +36,10 @@ class ProcessInstanceInterventionControllerTest {
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
         var request = new ProcessInstanceInterventionRequest(ProcessInstanceIntervention.InstanceUnlocked, ProcessInstanceStatus.Locked,
                 23L, List.of(81L), List.of(82L), "Geprüft", List.of(new ProcessInstanceInterventionRequest.DeadlineChange(null,
-                ProcessInstanceInterventionRequest.Strategy.Extend, null, false)));
+                Instant.parse("2026-03-28T10:00:00.123456Z"), ProcessInstanceInterventionRequest.Strategy.Extend, null, false)));
         var json = """
                 {"intervention":"InstanceUnlocked","expectedStatus":"Locked","lastLockEventId":23,"paidTaskIds":[81],"pendingPaymentTaskIds":[82],"note":"Geprüft",
-                 "deadlines":[{"taskId":null,"strategy":"Extend","date":null,"confirmExpiry":false}]}
+                 "deadlines":[{"taskId":null,"previous":"2026-03-28T11:00:00.123456+01:00","strategy":"Extend","date":null,"confirmExpiry":false}]}
                 """;
         var post = multipart("/api/process-instances/17/interventions/")
                 .file(new MockMultipartFile("request", "blob", "application/json", json.getBytes(StandardCharsets.UTF_8)));

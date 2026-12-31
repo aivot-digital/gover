@@ -157,6 +157,12 @@ public class ProcessInstanceLifecycleService {
         return ResponseException.conflict("Der Vorgangsstatus hat sich geändert. Aktualisieren Sie den Vorgang und prüfen Sie die Angaben erneut.");
     }
 
+    /** A running call may finish during the lock and thereby add, replace or remove the deadline of its task. */
+    @Nonnull
+    private static ResponseException deadlinesChanged() {
+        return ResponseException.conflict("Die Fristen haben sich geändert. Aktualisieren Sie den Vorgang und prüfen Sie die Angaben erneut.");
+    }
+
     @Nonnull
     ProcessInstanceEventEntity currentLock(@Nonnull Long id) throws ResponseException {
         return events.findFirstByProcessInstanceIdAndEventTypeOrderByTimestampDescIdDesc(id, ProcessInstanceEventType.InstanceLocked)
@@ -253,7 +259,7 @@ public class ProcessInstanceLifecycleService {
             tasks.save(task.setDeadline(deadline).setUpdated(now));
             if (task.getDeadlineStrict() && !deadline.isAfter(now)) expired.add(task);
         }
-        if (!byTask.isEmpty()) throw changed();
+        if (!byTask.isEmpty()) throw deadlinesChanged();
         if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment
                 || task.getStatus() == ProcessTaskStatus.Executing)) {
             checkedPayments(allTasks, request);
@@ -290,7 +296,7 @@ public class ProcessInstanceLifecycleService {
     private Instant resolve(@Nullable DeadlineChange decision, @Nonnull Instant previous, boolean strict, @Nullable Integer days,
                             @Nonnull Duration duration, @Nonnull Instant now, @Nonnull List<Map<String, Object>> changes)
             throws ResponseException {
-        if (decision == null) throw ResponseException.badRequest("Wählen Sie für jede Frist eine Option aus.");
+        if (decision == null || !previous.equals(decision.previous())) throw deadlinesChanged();
         var result = switch (decision.strategy()) {
             case Keep -> previous;
             case Extend -> previous.plus(duration);

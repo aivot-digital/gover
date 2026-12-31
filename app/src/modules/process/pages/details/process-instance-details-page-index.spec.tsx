@@ -357,8 +357,8 @@ describe('Process instance information', () => {
         await user.click(dialog.getByRole('checkbox', {name: /Ich bestätige/}));
         await user.click(submit);
         await waitFor(() => expect(intervene).toHaveBeenCalledWith(item, ProcessInstanceIntervention.Unlock, 'Geklärt', [
-            {taskId: null, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: false},
-            {taskId: 8, strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: true},
+            {taskId: null, previous: '2021-10-10T00:00:00Z', strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: false},
+            {taskId: 8, previous: '2021-10-03T00:00:00Z', strategy: DeadlineStrategy.Keep, date: null, confirmExpiry: true},
         ], []));
     });
 

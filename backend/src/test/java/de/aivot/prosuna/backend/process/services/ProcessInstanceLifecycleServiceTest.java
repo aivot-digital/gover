@@ -187,9 +187,9 @@ class ProcessInstanceLifecycleServiceTest {
         when(tasks.findAllByProcessInstanceId(17L)).thenReturn(List.of(task, paid, staff));
         when(nodes.findById(5)).thenReturn(Optional.of(new ProcessNodeEntity()
                 .setDeadlines(Map.of("payment", new ProcessNodeDeadlineConfiguration(1, false)))));
-        run(InstanceUnlocked, new DeadlineChange(null, Strategy.Keep, null, false),
-                new DeadlineChange(41L, Strategy.Extend, null, false), new DeadlineChange(42L, Strategy.Recalculate, null, false),
-                new DeadlineChange(43L, Strategy.Set, now.plusSeconds(90), false));
+        run(InstanceUnlocked, new DeadlineChange(null, original, Strategy.Keep, null, false),
+                new DeadlineChange(41L, original, Strategy.Extend, null, false), new DeadlineChange(42L, original, Strategy.Recalculate, null, false),
+                new DeadlineChange(43L, original, Strategy.Set, now.plusSeconds(90), false));
         assertEquals(original, instance.getDeadline());
         assertEquals(original.plusSeconds(7200), task.getDeadline());
         assertEquals(now.plus(Duration.ofHours(23)), paid.getDeadline());
@@ -206,16 +206,16 @@ class ProcessInstanceLifecycleServiceTest {
         locked();
         task.setDeadline(now).setDeadlineStrict(true).setDeadlineKey("customer");
         assertThrows(ResponseException.class, () -> run(InstanceUnlocked));
-        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(21L, Strategy.Extend, null, false)));
-        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(41L, Strategy.Set, now, false)));
-        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(41L, Strategy.Keep, null, false)));
+        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(21L, now, Strategy.Extend, null, false)));
+        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(41L, now, Strategy.Set, now, false)));
+        assertThrows(ResponseException.class, () -> run(InstanceUnlocked, new DeadlineChange(41L, now, Strategy.Keep, null, false)));
         verifyNoInteractions(work, audit, deadlines);
         doAnswer(call -> {
             assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
             task.setStatus(ProcessTaskStatus.DeadlineExceeded);
             return null;
         }).when(deadlines).expireConfirmed(instance, task);
-        run(InstanceUnlocked, new DeadlineChange(41L, Strategy.Keep, null, true));
+        run(InstanceUnlocked, new DeadlineChange(41L, now, Strategy.Keep, null, true));
         var order = inOrder(requests, deadlines, work);
         order.verify(requests).findIdsByProcessInstanceId(17L);
         order.verify(deadlines).expireConfirmed(instance, task);
@@ -223,6 +223,46 @@ class ProcessInstanceLifecycleServiceTest {
         assertEquals(ProcessTaskStatus.DeadlineExceeded, task.getStatus());
         assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
         assertEquals(now, task.getDeadline());
+    }
+
+    /** The payment request was sent while the dialog was open, so the task now waits for the payment with a new deadline. */
+    @ParameterizedTest
+    @EnumSource(Strategy.class)
+    void rejectsADecisionOnTheDeadlineOfAnEarlierPhase(Strategy strategy) throws Exception {
+        locked();
+        var dispatch = now.plusSeconds(600);
+        var payment = now.plusSeconds(86400);
+        task.setStatus(ProcessTaskStatus.AwaitingPayment).setDeadline(payment).setDeadlineKey("payment").setDeadlineStrict(true);
+        when(nodes.findById(5)).thenReturn(Optional.of(new ProcessNodeEntity()
+                .setDeadlines(Map.of("payment", new ProcessNodeDeadlineConfiguration(1, true)))));
+        var date = strategy == Strategy.Set ? now.plusSeconds(90) : null;
+
+        for (var previous : Arrays.asList(dispatch, null)) {
+            var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked,
+                    new DeadlineChange(41L, previous, strategy, date, true)));
+            assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        }
+        assertEquals(payment, task.getDeadline());
+        assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
+        verifyNoInteractions(deadlines, requests, work, audit);
+
+        run(InstanceUnlocked, new DeadlineChange(41L, payment, strategy, date, true));
+        assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
+    }
+
+    /** The dialog showed no deadline, or one that the next phase of the task no longer has. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsDecisionsIfADeadlineWasAddedOrRemovedMeanwhile(boolean removed) {
+        locked();
+        task.setDeadline(removed ? null : now.plusSeconds(600));
+        var decisions = removed ? new DeadlineChange[]{new DeadlineChange(41L, now, Strategy.Keep, null, false)} : new DeadlineChange[0];
+
+        var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked, decisions));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        assertEquals("Die Fristen haben sich geändert. Aktualisieren Sie den Vorgang und prüfen Sie die Angaben erneut.", error.getMessage());
+        assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
     }
 
     @ParameterizedTest
@@ -331,7 +371,7 @@ class ProcessInstanceLifecycleServiceTest {
         when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, payment()), List.of()));
 
         var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked,
-                new DeadlineChange(41L, Strategy.Keep, null, true)));
+                new DeadlineChange(41L, now, Strategy.Keep, null, true)));
         assertEquals(HttpStatus.CONFLICT, error.getStatus());
         assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
         verifyNoInteractions(deadlines, requests, work, audit);
