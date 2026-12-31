@@ -47,7 +47,10 @@ import de.aivot.prosuna.backend.utils.ElementResolver;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
 
@@ -73,6 +76,8 @@ import java.util.Set;
  */
 @Service
 public class ElementDerivationService {
+    private static final Logger serverLog = LoggerFactory.getLogger(ElementDerivationService.class);
+
     private final JavascriptEngineFactoryService javascriptEngineFactoryService;
     private final NoCodeEvaluationService noCodeEvaluationService;
     private final ElementDataTransformService elementDataTransformService;
@@ -544,9 +549,18 @@ public class ElementDerivationService {
             logger.error(currentElement, e);
             elementState.setDerivationFailed(true).setErrorDetails(null);
             switch (options.getErrorContext()) {
-                case Customer -> elementState.setError(currentElement instanceof InputElement<?>
-                        ? "Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten."
-                        : "Bei der Berechnung des Formulars ist ein Fehler aufgetreten.");
+                case Customer -> {
+                    // Scripts can include participant input in any message along the exception chain.
+                    var exceptionType = NestedExceptionUtils.getMostSpecificCause(e).getClass().getName();
+                    serverLog.atWarn()
+                            .addKeyValue("elementId", currentElement.getId())
+                            .addKeyValue("step", step.name())
+                            .addKeyValue("exceptionType", exceptionType)
+                            .log("Customer derivation failed for element {} during {} ({})", currentElement.getId(), step, exceptionType);
+                    elementState.setError(currentElement instanceof InputElement<?>
+                            ? "Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten."
+                            : "Bei der Berechnung des Formulars ist ein Fehler aufgetreten.");
+                }
                 case Editor -> {
                     var diagnostic = new DerivationDiagnostic(step, Objects.requireNonNullElse(e.getMessage(), e.getClass().getName()));
                     elementState.setError(step.editorMessage).setErrorDetails(Map.of("derivation", diagnostic));

@@ -1,5 +1,8 @@
 package de.aivot.prosuna.backend.elements.services;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import de.aivot.prosuna.backend.elements.enums.SelectInputPresentation;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElementValue;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
@@ -87,6 +90,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinit
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -98,6 +102,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1548,6 +1553,37 @@ class ElementDerivationServiceTest {
         assertNotNull(states.get("required").getError());
         assertFalse(states.get("name").isDerivationFailed());
         assertEquals("Bitte geben Sie Ihren vollständigen Namen an.", states.get("name").getError());
+    }
+
+    @Test
+    void shouldLogOnlySafeDiagnosticsForCustomerDerivationFailures() {
+        var amount = new TextInputElement();
+        amount.setId("amount");
+        amount.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("throw new Error('private input')")));
+        var root = createRoot(List.of(amount));
+        var logger = (Logger) LoggerFactory.getLogger(ElementDerivationService.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            derive(root, new AuthoredElementValues(), new ElementDerivationOptions()
+                    .setErrorContext(ElementDerivationOptions.ErrorContext.Editor));
+            assertTrue(appender.list.isEmpty());
+
+            derive(root, new AuthoredElementValues(), ElementDerivationOptions.forCustomer());
+            assertEquals(1, appender.list.size());
+            var event = appender.list.getFirst();
+            assertNull(event.getThrowableProxy());
+            assertFalse(event.getFormattedMessage().contains("private input"));
+            assertTrue(event.getFormattedMessage().contains("amount"));
+            assertTrue(event.getFormattedMessage().contains("Value"));
+            assertTrue(event.getFormattedMessage().contains("PolyglotException"));
+            assertEquals(Map.of("elementId", "amount", "step", "Value", "exceptionType", "org.graalvm.polyglot.PolyglotException"),
+                    event.getKeyValuePairs().stream().collect(Collectors.toMap(pair -> pair.key, pair -> pair.value)));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
