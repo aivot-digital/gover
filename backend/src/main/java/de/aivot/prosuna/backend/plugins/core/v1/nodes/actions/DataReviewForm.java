@@ -571,7 +571,7 @@ final class DataReviewForm {
         if (entries.isEmpty()) {
             return;
         }
-        if (forStaff) {
+        if (forStaff && state.isAboutSameData(key)) {
             // A reply starts the next round. Never promote an older comment or one from a nested row to this field.
             entries.stream()
                     .filter(entry -> !entry.staff() && entry.round() == state.round() - 1 && entry.elementId().equals(key))

@@ -2963,6 +2963,34 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    @Test
+    void aReplyIsOnlyHighlightedWithTheDataThatItIsAbout() throws Exception {
+        // The group can contain another value that stays the same, and use another ID for the other data.
+        for (var children : List.of("[file]", "[element.children[0], file]", "[element.children[0], {...file, id: isNew ? 'file' : 'earlierFile'}]")) {
+            configuration.dataDefinition = group("data", text("name", "Name"), dynamic("person", "(() => { const isNew = ctx.effectiveValues.name === 'Neu'; "
+                    + "const file = {...element.children[0], id: 'file', label: 'Aktenzeichen', destinationKey: isNew ? 'newFile' : 'oldFile'}; return " + children + "; })()", text("city", "Ort")));
+            useFiles();
+            var request = correctName(othersCorrect(staffView().data()), "Neu").putLiteral(choice("person"), "correction_needed").putLiteral(note("person"), "Aktuell?");
+            deriveAgain(request);
+            staffEvent(EVENT_REQUEST_CORRECTION, request.putLiteral(choice("person"), "correction_needed").putLiteral(note("person"), "Aktuell?"));
+            var view = participantView();
+            participantEvent(view, view.data().putLiteral("file", "B-9").putLiteral(choice("person"), "changed").putLiteral(changeNote("person"), "B-9 ist richtig").putLiteral(choice("name"), "kept"));
+
+            var staffView = staffView();
+            assertEquals("B-9 ist richtig", frame(staffView.layout(), "person").getParticipantComment(), children);
+            var update = othersCorrect(staffView.data());
+            for (var name : List.of("Alt", "Neu")) {
+                var frame = displayedStaffFrame(staffView, deriveStaffInputs(staffView, correctName(update, name)), "person");
+                assertEquals(name.equals("Neu") ? "B-9 ist richtig" : null, frame.getParticipantComment(), children + " " + name);
+                assertEquals("B-9 ist richtig", frame.getHistory().getFirst().comment(), "The reply stays in the history");
+            }
+        }
+    }
+
+    private static ReviewFrameLayoutElement displayedStaffFrame(ProcessNodeStaffView view, DerivedRuntimeElementData derived, String fieldId) {
+        return derived.getElementStates().get(choice(fieldId)).getOverride() instanceof ReviewFrameLayoutElement replaced ? replaced : frame(view.layout(), fieldId);
+    }
+
     /** Derives like the form, which then has the inputs of the server. */
     private AuthoredElementValues deriveAgain(AuthoredElementValues update) throws Exception {
         node.prepareStaffTaskViewDerivation(staffContext(), update, new ElementDerivationOptions());
