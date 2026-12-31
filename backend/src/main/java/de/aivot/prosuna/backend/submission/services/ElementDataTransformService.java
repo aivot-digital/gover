@@ -24,6 +24,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -201,30 +204,33 @@ public class ElementDataTransformService {
     }
 
     /**
-     * @param indices      the original positions of the rows, with -1 for new rows
+     * The order of the rows in an array. All lists that address the array share it, and each of them can add rows to it.
+     *
+     * @param indices      the original positions of the rows, with {@link #NEW_ROW} for new rows and {@link #UNRELATED_ROW}
+     *                     for rows that only write to other arrays
      * @param originalSize the number of original rows that the list deciding the order has shown
+     * @param newRecords   what the new rows write into the array, by their position in the order
+     * @param lists        the lists that write the whole array, which would drop the rows that another list adds
      */
-    private record RowOrder(@Nonnull List<Integer> indices, int originalSize) {
-        /**
-         * Another list can also address longer arrays. The deciding list has not removed their further rows, so they stay.
-         * They take the place of its new rows, which would otherwise leave empty entries in the longer arrays, unless the
-         * other list has a new row for them as well.
-         *
-         * @param separateIndices the further rows that must not take the place of a new row
-         */
-        @Nonnull
-        private RowOrder withFurtherRows(@Nonnull List<Integer> otherIndices, @Nonnull Set<Integer> separateIndices) {
-            var furtherIndices = new ArrayList<>(otherIndices.stream().filter(index -> index >= originalSize).toList());
-            var pairingIndices = new LinkedList<>(furtherIndices.stream().filter(index -> !separateIndices.contains(index)).toList());
-            var pairedRows = Collections.frequency(otherIndices, -1);
-            var allIndices = new ArrayList<Integer>();
-            for (var index : indices) {
-                allIndices.add(index >= 0 || pairedRows-- > 0 || pairingIndices.isEmpty() ? index : pairingIndices.removeFirst());
+    private record RowOrder(@Nonnull List<Integer> indices,
+                            int originalSize,
+                            @Nonnull Map<Integer, Object> newRecords,
+                            @Nonnull List<OrderedList> lists) {
+        private static final int NEW_ROW = -1;
+        private static final int UNRELATED_ROW = -2;
+
+        private void addRow(int index, @Nullable Object newRecord) {
+            newRecords.put(indices.size(), newRecord);
+            indices.add(index);
+            for (var list : lists) {
+                list.rows().add(MISSING_ROW);
+                // A list without rows has no value.
+                list.effectiveValues().put(list.id(), list.rows());
             }
-            furtherIndices.removeAll(allIndices);
-            allIndices.addAll(furtherIndices);
-            return new RowOrder(allIndices, originalSize);
         }
+    }
+
+    private record OrderedList(@Nonnull Map<String, Object> effectiveValues, @Nonnull String id, @Nonnull List<Object> rows) {
     }
 
     /**
@@ -279,51 +285,45 @@ public class ElementDataTransformService {
         var rowListSegments = findRowListSegments(replicatingContainer, elementState, currentContainer, !currentRows.isEmpty(), replicationIndices);
         // Several containers can address the same array. The first one decides its rows, and the others follow it,
         // because values written by position would otherwise end up in the row of someone else.
-        var sharedOrder = rowListSegments.stream()
-                .map(segments -> rowOrders.get(append(payloadPath, segments)))
-                .filter(Objects::nonNull)
-                .findFirst()
-                .orElse(null);
-        if (sharedOrder != null) {
-            // A further row that also has a value for the array of the deciding list is another row than the new one there.
-            var separateIndices = new HashSet<Integer>();
-            for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-                var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
-                if (currentIndices.get(rowIndex) >= sharedOrder.originalSize() && rowValues != null
-                        && findSharedInputs(replicatingContainer, elementState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders)
-                        .anyMatch(id -> rowValues.get(id) != null)) {
-                    separateIndices.add(currentIndices.get(rowIndex));
-                }
-            }
-            var order = sharedOrder.withFurtherRows(currentIndices, separateIndices).indices();
-            rows = arrangeRows(rows, currentIndices, order);
-            for (var rowIndex = 0; rowIndex < sharedOrder.indices().size(); rowIndex++) {
-                // The new row keeps its values, which the further row in its place does not have.
-                if (sharedOrder.indices().get(rowIndex) < 0 && order.get(rowIndex) >= 0
-                        && resolveReplicatingContainerItemValues(rows.get(rowIndex)) instanceof Map<String, Object> rowValues) {
-                    findSharedInputs(replicatingContainer, elementState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders)
-                            .forEach(rowValues::remove);
-                }
-            }
-            currentIndices = order;
+        var sharedSegments = rowListSegments.stream().filter(segments -> rowOrders.containsKey(append(payloadPath, segments))).toList();
+        var orderedRows = new ArrayList<Object>(rows);
+        if (!sharedSegments.isEmpty()) {
+            orderedRows.clear();
+            currentIndices = followOrder(replicatingContainer, elementState, rows, currentIndices, orderedRows,
+                    rowListSegments, sharedSegments, payload, payloadPath, replicationIndices, rowOrders);
+        }
+        rows = orderedRows;
+        if (!rows.isEmpty() || effectiveValues.get(replicatingContainer.getId()) != null) {
             effectiveValues.put(replicatingContainer.getId(), rows);
         }
+        var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
         for (var segments : rowListSegments) {
-            if (rowOrders.putIfAbsent(append(payloadPath, segments), new RowOrder(currentIndices, currentRows.size())) == null
-                    && readPayloadValue(payload, segments, 0) instanceof List<?> items) {
-                var alignedItems = new LinkedList<Object>();
-                for (var currentIndex : currentIndices) {
-                    alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
+            var path = append(payloadPath, segments);
+            if (!rowOrders.containsKey(path)) {
+                var newRecords = new HashMap<Integer, Object>();
+                for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+                    if (currentIndices.get(rowIndex) == RowOrder.NEW_ROW) {
+                        newRecords.put(rowIndex, buildRecord(replicatingContainer, elementState, rows.get(rowIndex), segments, replicationIndices));
+                    }
                 }
-                // Rows without a value must not leave empty entries. Writing a value extends the array again.
-                while (!alignedItems.isEmpty() && alignedItems.getLast() == null) {
-                    alignedItems.removeLast();
+                rowOrders.put(path, new RowOrder(new ArrayList<>(currentIndices), currentRows.size(), newRecords, new ArrayList<>()));
+                if (readPayloadValue(payload, segments, 0) instanceof List<?> items) {
+                    var alignedItems = new LinkedList<Object>();
+                    for (var currentIndex : currentIndices) {
+                        alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
+                    }
+                    // Rows without a value must not leave empty entries. Writing a value extends the array again.
+                    while (!alignedItems.isEmpty() && alignedItems.getLast() == null) {
+                        alignedItems.removeLast();
+                    }
+                    writePayloadValue(payload, segments, 0, alignedItems);
                 }
-                writePayloadValue(payload, segments, 0, alignedItems);
+            }
+            if (hasOwnRows) {
+                rowOrders.get(path).lists().add(new OrderedList(effectiveValues, replicatingContainer.getId(), orderedRows));
             }
         }
 
-        var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
         var alignedItems = resolveExistingReplicatingContainerItems(payload, replicatingContainer, replicationIndices);
         if (!hasOwnRows) {
             removeMissingValues(replicatingContainer, elementState, rows, currentRows, currentIndices, payload, replicationIndices);
@@ -354,6 +354,108 @@ public class ElementDataTransformService {
                 );
             }
         }
+    }
+
+    /**
+     * Brings the rows of a list into the order that another list has decided for the arrays which both address. Rows are
+     * only left out if somebody removed them from the deciding list and they have no data in another array.
+     *
+     * @param arrangedRows   receives the rows, with {@link #MISSING_ROW} for those that this list does not have
+     * @param sharedSegments the arrays with an order, which gets the rows that only this list has
+     * @return the original positions of the arranged rows
+     */
+    @Nonnull
+    private List<Integer> followOrder(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                                      @Nullable ComputedElementState containerState,
+                                      @Nonnull List<?> rows,
+                                      @Nonnull List<Integer> currentIndices,
+                                      @Nonnull List<Object> arrangedRows,
+                                      @Nonnull Set<List<String>> rowListSegments,
+                                      @Nonnull List<List<String>> sharedSegments,
+                                      @Nonnull Map<String, Object> payload,
+                                      @Nonnull List<String> payloadPath,
+                                      @Nonnull List<Integer> replicationIndices,
+                                      @Nonnull Map<List<String>, RowOrder> rowOrders) {
+        var orders = sharedSegments.stream().collect(Collectors.toMap(Function.identity(), segments -> rowOrders.get(append(payloadPath, segments))));
+        var order = orders.get(sharedSegments.getFirst());
+        var sharedIds = new ArrayList<List<String>>();
+        for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            sharedIds.add(findSharedInputs(replicatingContainer, containerState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders).toList());
+        }
+        var arrangedIndices = new ArrayList<Integer>();
+        var openRows = IntStream.range(0, rows.size()).boxed().collect(Collectors.toCollection(ArrayList::new));
+        for (var index = 0; index < order.indices().size(); index++) {
+            var position = index;
+            var orderedIndex = order.indices().get(position);
+            var row = openRows.stream()
+                    // New rows of both lists belong together, unless they contradict each other.
+                    .filter(open -> currentIndices.get(open).equals(orderedIndex) && (orderedIndex != RowOrder.NEW_ROW
+                            || orders.entrySet().stream().noneMatch(entry -> contradicts(entry.getValue().newRecords().get(position),
+                            buildRecord(replicatingContainer, containerState, rows.get(open), entry.getKey(), replicationIndices)))))
+                    .findFirst()
+                    // The deciding list can address a shorter array. The further rows of this list take the place of its new
+                    // rows, which would otherwise leave empty entries in the longer arrays, unless they have a value there.
+                    .or(() -> openRows.stream()
+                            .filter(open -> orderedIndex == RowOrder.NEW_ROW && currentIndices.get(open) >= order.originalSize()
+                                    && !hasValue(rows.get(open), sharedIds.get(open)))
+                            .findFirst())
+                    .orElse(null);
+            openRows.remove(row);
+            arrangedRows.add(row == null ? MISSING_ROW : rows.get(row));
+            arrangedIndices.add(row == null ? orderedIndex : currentIndices.get(row));
+            if (row != null && orderedIndex == RowOrder.NEW_ROW && currentIndices.get(row) >= 0) {
+                // The new row keeps its values, which the further row in its place does not have.
+                removeInputs(rows.get(row), sharedIds.get(row));
+            }
+        }
+
+        for (var row : openRows) {
+            var index = currentIndices.get(row);
+            // Somebody removed the row from the deciding list, but its data in other arrays are still there.
+            var isUnrelated = index >= 0 && index < order.originalSize();
+            if (isUnrelated) {
+                if (rowListSegments.stream().noneMatch(segments -> !orders.containsKey(segments)
+                        && readPayloadValue(payload, segments, 0) instanceof List<?> items && index < items.size() && items.get(index) != null)) {
+                    continue;
+                }
+                removeInputs(rows.get(row), sharedIds.get(row));
+            }
+            arrangedRows.add(rows.get(row));
+            arrangedIndices.add(index);
+            orders.forEach((segments, shared) -> shared.addRow(isUnrelated ? RowOrder.UNRELATED_ROW : index,
+                    index == RowOrder.NEW_ROW ? buildRecord(replicatingContainer, containerState, rows.get(row), segments, replicationIndices) : null));
+        }
+        return arrangedIndices;
+    }
+
+    private boolean hasValue(@Nullable Object row, @Nonnull List<String> ids) {
+        return resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values && ids.stream().anyMatch(id -> values.get(id) != null);
+    }
+
+    private void removeInputs(@Nullable Object row, @Nonnull List<String> ids) {
+        if (resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values) {
+            ids.forEach(values::remove);
+        }
+    }
+
+    /** What a row writes into one of its arrays, which tells whether new rows of two lists can be the same one. */
+    @Nullable
+    private Object buildRecord(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
+                               @Nullable ComputedElementState containerState,
+                               @Nullable Object row,
+                               @Nonnull List<String> segments,
+                               @Nonnull List<Integer> replicationIndices) {
+        var payload = new LinkedHashMap<String, Object>();
+        mergeReplicatingContainerPayload(replicatingContainer, Map.of(replicatingContainer.getId(), Collections.singletonList(row)), payload, replicationIndices, containerState);
+        var record = readPayloadValue(payload, append(segments, List.of("0")), 0);
+        return record == PAYLOAD_VALUE_NOT_FOUND ? null : record;
+    }
+
+    private static boolean contradicts(@Nullable Object first, @Nullable Object second) {
+        if (first instanceof Map<?, ?> firstMap && second instanceof Map<?, ?> secondMap) {
+            return firstMap.entrySet().stream().anyMatch(entry -> contradicts(entry.getValue(), secondMap.get(entry.getKey())));
+        }
+        return first != null && second != null && !first.equals(second);
     }
 
     /**
@@ -419,25 +521,6 @@ public class ElementDataTransformService {
         return findRowInputs(replicatingContainer, containerState, row, rowIndex, replicationIndices).entrySet().stream()
                 .filter(entry -> rowOrders.containsKey(append(payloadPath, entry.getKey())))
                 .flatMap(entry -> entry.getValue().stream());
-    }
-
-    /** Rows that are missing become empty, so nothing is written for them. New rows are paired in their order. */
-    @Nonnull
-    private static List<Object> arrangeRows(@Nonnull List<?> rows,
-                                            @Nonnull List<Integer> currentIndices,
-                                            @Nonnull List<Integer> order) {
-        var unusedIndices = new ArrayList<>(currentIndices);
-        var arranged = new ArrayList<Object>();
-        for (var currentIndex : order) {
-            var position = unusedIndices.indexOf(currentIndex);
-            if (position < 0) {
-                arranged.add(MISSING_ROW);
-            } else {
-                arranged.add(rows.get(position));
-                unusedIndices.set(position, null);
-            }
-        }
-        return arranged;
     }
 
     /**
@@ -712,7 +795,9 @@ public class ElementDataTransformService {
             mappedItems.removeLast();
         }
 
-        writePayloadValue(payload, replicatingContainer.getDestinationKey(), mappedItems, replicationIndices);
+        // A list without rows of its own has no value.
+        var value = mappedItems.isEmpty() && !rawItems.isEmpty() ? null : mappedItems;
+        writePayloadValue(payload, replicatingContainer.getDestinationKey(), value, replicationIndices);
     }
 
     @Nonnull

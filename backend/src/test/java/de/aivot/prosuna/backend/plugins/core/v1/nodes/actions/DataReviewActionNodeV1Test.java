@@ -2098,10 +2098,10 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of(kim, Map.of("name", "Robina", "ref", 2)), task.getProcessData().get("people"));
         assertEquals(earlierData.get("addresses"), task.getProcessData().get("addresses"));
 
-        // Removing the address removes the row that it belongs to, but not the ones without an address.
+        // Removing the address keeps the people, whom nobody removed.
         task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
         staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("addresses", null).putLiteral(choice("addresses"), "corrected").putLiteral(note("addresses"), "Falsch"));
-        assertEquals(List.of(robin), task.getProcessData().get("people"));
+        assertEquals(List.of(kim, robin), task.getProcessData().get("people"));
         assertNull(task.getProcessData().get("addresses"));
 
         // A new address does not leave a gap in the other array.
@@ -2141,6 +2141,52 @@ class DataReviewActionNodeV1Test {
                     : List.of(Map.of("street", "Weg 2"), Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 3")), task.getProcessData().get("addresses"));
             assertEquals(streetOfRobin == null ? List.of(robin, kim) : Arrays.asList(null, kim, robin), task.getProcessData().get("people"));
         }
+    }
+
+    @Test
+    void aRowThatOnlyTheListOfALongerArrayAddsIsSaved() throws Exception {
+        useChildren();
+        var rows = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        rows.setDestinationKey(null);
+        rows.setChildren(List.of(text("name", "Name", "people[*].name"), text("street", "Straße", "addresses[*].street")));
+        var addresses = new ReplicatingContainerLayoutElement();
+        addresses.setId("addresses");
+        addresses.setLabel("Anschriften");
+        addresses.setDestinationKey("addresses");
+        addresses.setChildren(List.of(text("reviewedStreet", "Straße", "street")));
+        var kim = Map.of("name", "Kim", "ref", 1);
+        var robin = Map.of("name", "Robin", "ref", 2);
+        var address = Map.of("street", "Weg 1", "ref", 1);
+
+        for (var isInternal : List.of(true, false)) {
+            configuration.dataDefinition = isInternal ? group("data", addresses) : group("data", addresses, rows);
+            configuration.internalInformation = isInternal ? group("internal", rows) : null;
+            for (var streetOfTom : Arrays.asList(null, "Weg 3")) {
+                task.setProcessData(new HashMap<>(Map.of("people", List.of(kim, robin), "addresses", List.of(address)))).setNodeData(new HashMap<>());
+                var update = staffView().data().putLiteral(choice("addresses"), "correct")
+                        .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Fehlte");
+                addressRows(update).getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
+                rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
+                        .setValues(new AuthoredElementValues().putLiteral("name", "Tom").putLiteral("street", streetOfTom)));
+                rows(update).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
+                staffSave(update);
+                assertEquals(List.of("Kim", "Robin", "Tom"), rows(staffView().data()).stream().map(row -> row.getValues().getLiteral("name")).toList());
+                staffEvent(EVENT_ACCEPT, update);
+
+                assertEquals(List.of(kim, robin, Map.of("name", "Tom")), task.getProcessData().get("people"));
+                // The position tells to whom an address belongs, so Robin has an empty one.
+                assertEquals(streetOfTom == null ? List.of(address) : List.of(address, new HashMap<>(), Map.of("street", streetOfTom)),
+                        withoutEmptyValues(task.getProcessData().get("addresses")));
+            }
+        }
+    }
+
+    private static List<Map<?, ?>> withoutEmptyValues(Object records) {
+        return ((List<?>) records).stream().<Map<?, ?>>map(item -> {
+            var copy = new HashMap<Object, Object>(item == null ? Map.of() : (Map<?, ?>) item);
+            copy.values().removeAll(Collections.singleton(null));
+            return copy;
+        }).toList();
     }
 
     private static List<ReplicatingContainerLayoutElementValue> addressRows(AuthoredElementValues data) {
