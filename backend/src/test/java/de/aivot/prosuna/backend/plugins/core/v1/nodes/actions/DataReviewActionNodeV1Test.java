@@ -2220,6 +2220,45 @@ class DataReviewActionNodeV1Test {
         assertEquals(List.of(Map.of("firstName", "Kimberly", "ref", 1), children.getLast()), task.getProcessData().get("children"));
     }
 
+    /** A number field reads numbers from texts and rounds them, while a table shows them as they are. */
+    @Test
+    void aTableAndANumberFieldCanShowTheSameNumbers() throws Exception {
+        for (var isTableFirst : List.of(true, false)) {
+            useChildren();
+            var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+            var age = new NumberInputElement().setDecimalPlaces(2);
+            age.setId("age");
+            age.setLabel("Alter");
+            age.setDestinationKey("age");
+            list.setChildren(List.of(age));
+            var table = new TableInputElement().setFields(List.of(
+                    new TableInputElementColumn().setKey("firstName").setLabel("Vorname").setDatatype(TableColumnDataType.String)));
+            table.setId("table");
+            table.setLabel("Tabelle");
+            table.setDestinationKey("children");
+            configuration.dataDefinition = isTableFirst ? group("data", table, list) : group("data", list, table);
+            var data = Map.<String, Object>of("children", List.of(Map.of("firstName", "Kim", "age", 7.456), Map.of("firstName", "Robin", "age", "8"), Map.of("firstName", "Ada", "age", 9)));
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(data));
+
+            var update = staffView().data().putLiteral(choice("table"), "correct").putLiteral(choice("children"), "correct");
+            rows(update).forEach(row -> row.getValues().putLiteral(choice("age"), "correct"));
+            staffEvent(EVENT_ACCEPT, update.clone());
+            assertEquals(List.of("Kim", "Robin", "Ada"), acceptedNames());
+
+            putInRow(update, 0, "age", 7.5);
+            putInRow(update, 0, choice("age"), "corrected");
+            putInRow(update, 0, note("age"), "Laut Register");
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(data));
+            if (isTableFirst) {
+                staffEvent(EVENT_ACCEPT, update);
+                assertTrue(json(task.getProcessData()).toString().contains("age=7.5"), task.getProcessData()::toString);
+            } else {
+                // The table would undo the edit.
+                assertUnsafe(update, "Kinder › Alter");
+            }
+        }
+    }
+
     private void assertUnsafe(AuthoredElementValues update, String... labels) {
         clearInvocations(attachmentService);
         var message = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, update)).getMessage();
