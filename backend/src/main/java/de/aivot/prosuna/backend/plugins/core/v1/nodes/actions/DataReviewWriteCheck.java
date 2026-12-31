@@ -76,9 +76,10 @@ final class DataReviewWriteCheck {
 
     /** @param input the field, or {@code null} for the cell of a table, which shows the data as they are */
     private record Write(boolean isReviewed, @Nonnull List<String> path, @Nonnull String label, @Nullable Object value, @Nullable BaseInputElement<?> input) {
-        /** Whether the field shows these data as its value. It rounds numbers and reads them from texts, which is no edit. */
+        /** Whether the field shows these data as its value. It can round or reformat them, e.g. a time, which is no edit. */
         private boolean shows(@Nullable Object data) {
-            return Objects.equals(value, ComparableElementValue.of(value instanceof Number && input != null ? input.formatValue(data) : data));
+            return Objects.equals(value, ComparableElementValue.of(data))
+                    || input != null && Objects.equals(value, ComparableElementValue.of(input.formatValue(data)));
         }
     }
 
@@ -205,6 +206,8 @@ final class DataReviewWriteCheck {
     /** Checks a table by row if other fields use its records as well, and as a single value otherwise. */
     private void addTables() {
         var sharedTables = tables.stream().filter(table -> {
+            // Nobody can edit the rows of a locked computed table, so its value only counts as a whole.
+            if (Boolean.TRUE.equals(table.input().getDisabled()) && table.input().getValue() != null) return false;
             var size = table.path().size();
             return Stream.concat(arrays.stream(), removed.keySet().stream()).anyMatch(path -> path.size() >= size && matches(path.subList(0, size), table.path()))
                     || tables.stream().filter(other -> other != table && other.input() instanceof TableInputElement).anyMatch(other -> prefixes(table.path()).anyMatch(other.path()::equals));

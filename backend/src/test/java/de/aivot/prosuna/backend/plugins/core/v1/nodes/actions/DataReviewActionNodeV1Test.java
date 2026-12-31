@@ -2360,9 +2360,39 @@ class DataReviewActionNodeV1Test {
         }
     }
 
-    /** A number field reads numbers from texts and rounds them, while a table shows them as they are. */
+    /** Nobody can edit a locked computed table, so it must not block a review as long as it loses no data. */
     @Test
-    void aTableAndANumberFieldCanShowTheSameNumbers() throws Exception {
+    void aLockedComputedTableOnlyStopsAnUneditedReviewIfItLosesData() throws Exception {
+        for (var isComputedFirst : List.of(true, false)) {
+            var source = table("people", "firstName");
+            source.setLabel("Personen");
+            var children = table("children", "firstName");
+            children.setLabel("Kinder");
+            var computed = table("computed", "firstName");
+            computed.setLabel("Berechnet");
+            computed.setDestinationKey("children");
+            computed.setDisabled(true);
+            computed.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("people")));
+            configuration.internalInformation = null;
+            configuration.dataDefinition = isComputedFirst ? group("data", source, computed, children) : group("data", source, children, computed);
+            // The form does not show the reference.
+            var data = Map.<String, Object>of("people", people("Kim", "Robin"), "children", List.of(Map.of("firstName", "Kim", "ref", 1), Map.of("firstName", "Robin", "ref", 2)));
+            task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(data));
+
+            var update = staffView().data();
+            List.of("people", "children", "computed").forEach(field -> update.putLiteral(choice(field), "correct"));
+            if (isComputedFirst) {
+                staffEvent(EVENT_ACCEPT, update);
+            } else {
+                assertUnsafe(update, "Berechnet");
+            }
+            assertEquals(json(data), json(task.getProcessData()));
+        }
+    }
+
+    /** Fields round numbers, read them from texts and write times in full, while a table keeps them as they are. */
+    @Test
+    void aTableAndFieldsWithAFormatOfTheirOwnCanShowTheSameValues() throws Exception {
         for (var isTableFirst : List.of(true, false)) {
             useChildren();
             var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
@@ -2370,18 +2400,27 @@ class DataReviewActionNodeV1Test {
             age.setId("age");
             age.setLabel("Alter");
             age.setDestinationKey("age");
-            list.setChildren(List.of(age));
+            var pickup = new TimeInputElement();
+            pickup.setId("pickup");
+            pickup.setLabel("Abholzeit");
+            pickup.setDestinationKey("pickup");
+            var admission = new DateTimeInputElement();
+            admission.setId("admission");
+            admission.setLabel("Aufnahme");
+            admission.setDestinationKey("admission");
+            list.setChildren(List.of(age, pickup, admission));
             var table = new TableInputElement().setFields(List.of(
                     new TableInputElementColumn().setKey("firstName").setLabel("Vorname").setDatatype(TableColumnDataType.String)));
             table.setId("table");
             table.setLabel("Tabelle");
             table.setDestinationKey("children");
             configuration.dataDefinition = isTableFirst ? group("data", table, list) : group("data", list, table);
-            var data = Map.<String, Object>of("children", List.of(Map.of("firstName", "Kim", "age", 7.456), Map.of("firstName", "Robin", "age", "8"), Map.of("firstName", "Ada", "age", 9)));
+            var data = Map.<String, Object>of("children", List.of(
+                    Map.of("firstName", "Kim", "age", 7.456, "pickup", "10:00", "admission", "2026-01-01T10:00:00Z"), Map.of("firstName", "Robin", "age", "8"), Map.of("firstName", "Ada", "age", 9)));
             task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(data));
 
             var update = staffView().data().putLiteral(choice("table"), "correct").putLiteral(choice("children"), "correct");
-            rows(update).forEach(row -> row.getValues().putLiteral(choice("age"), "correct"));
+            rows(update).forEach(row -> List.of("age", "pickup", "admission").forEach(field -> row.getValues().putLiteral(choice(field), "correct")));
             staffEvent(EVENT_ACCEPT, update.clone());
             assertEquals(List.of("Kim", "Robin", "Ada"), acceptedNames());
 
@@ -3988,11 +4027,6 @@ class DataReviewActionNodeV1Test {
         }
     }
 
-    /**
-     * Staff correct the value, the participant objects, and staff present it again. Then the participant changes the value.
-     *
-     * @return the ID of the field with the rating
-     */
     /** Its source can change such a value in every round, also while the participant objects to the field that contains it. */
     @Test
     void aCorrectionOfALockedComputedValueStaysOpenUntilTheParticipantAgrees() throws Exception {
@@ -4045,6 +4079,11 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /**
+     * Staff correct the value, the participant objects, and staff present it again. Then the participant changes the value.
+     *
+     * @return the ID of the field with the rating
+     */
     private String objectAndAnswer(BaseInputElement<?> field, boolean isGroup, Object value, Object corrected, Object answer) throws Exception {
         field.setId("field");
         field.setLabel("Feld");
