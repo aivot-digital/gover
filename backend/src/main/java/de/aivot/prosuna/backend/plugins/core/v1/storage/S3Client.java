@@ -70,8 +70,8 @@ final class S3Client {
                 .addNetworkInterceptor(chain -> {
                     try {
                         gate.pass();
-                    } catch (ExternalRequestGuard.RefusedException e) {
-                        // The HTTP client only hands this kind of exception on to the caller.
+                    } catch (RuntimeException e) {
+                        // The HTTP client only hands an IOException on to the caller. Others end its thread.
                         throw new IOException(e);
                     }
                     return chain.proceed(chain.request());
