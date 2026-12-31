@@ -497,6 +497,11 @@ public class ProcessWorker {
                 context = getRuntimeContext(logger, pending.instance(), pending.task(), pending.node(), pending.definition());
                 result = pending.definition().init(context);
             } catch (Exception exception) {
+                // An earlier request of the element was sent, so the refusal of a later one is not the whole story.
+                if (exception instanceof ProcessNodeExecutionException failed
+                        && ProcessHistoryExecutionNotices.isNotice(failed.getHistoryDetails())) {
+                    throw failed;
+                }
                 // Scripts and elements can turn these two into other errors, which would hide the reason from staff.
                 ExternalRequestGuard.requireNoneRefused();
                 if (ScriptChangeRejectedException.isCauseOf(exception)) {

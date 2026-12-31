@@ -588,10 +588,11 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         } catch (ProcessNodeExecutionException e) {
             throw e;
         } catch (Exception e) {
-            throw new ProcessNodeExecutionExceptionUnknown(
+            var failure = new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die HTTP-Anfrage konnte nicht vorbereitet oder ausgeführt werden."
             );
+            throw redirected.get() ? ProcessHistoryExecutionNotices.withAdvice(failure, CHECK_BEFORE_REPETITION) : failure;
         }
 
         ProcessNodeExecutionResult result;

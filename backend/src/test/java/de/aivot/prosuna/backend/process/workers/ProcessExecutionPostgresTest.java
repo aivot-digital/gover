@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -10,8 +11,10 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
+import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
+import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
@@ -136,6 +139,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.ssl.SslBundle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
@@ -145,6 +149,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -813,6 +818,87 @@ class ProcessExecutionPostgresTest {
             assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
             assertEquals(ScriptChangeRejectedException.MESSAGE, sql.queryForObject(
                     "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
+        }
+    }
+
+    /** The client can take a while before it hands the request over, e.g. to wait for a processor. */
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH", "DELETE"})
+    void httpElementSendsNothingIfTheTaskEndsWhileItsClientPreparesTheRequest(String method) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var id = instance(slowNodeId);
+        withHttpServer(received, exchange -> exchange.sendResponseHeaders(200, -1), (config, http) -> {
+            config.httpMethod = method;
+            http.beforeRequest = () -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+
+            consumer.consumeExecution(startRequest(id));
+        });
+
+        assertEquals(List.of(), received);
+        assertEndedBeforeTheNextRequest(id);
+    }
+
+    /** The first server has received the request, so the task must not be reported as ended before it was sent. */
+    @Test
+    void httpElementDoesNotFollowARedirectAfterTheTaskHasEnded() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var id = instance(slowNodeId);
+        withHttpServer(received, exchange -> {
+            intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            exchange.getResponseHeaders().add("Location", "/next");
+            exchange.sendResponseHeaders(307, -1);
+        }, (config, http) -> {
+            config.httpMethod = "POST";
+            consumer.consumeExecution(startRequest(id));
+        });
+
+        assertEquals(List.of("POST /"), received);
+        assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+        assertEquals(List.of("Die Ausführung des Prozesselements „Element“ endete nach dem Ende der Aufgabe ohne Ergebnis. Grund: "
+                        + "Die HTTP-Anfrage konnte nicht vorbereitet oder ausgeführt werden. "
+                        + "Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."),
+                sql.queryForList("select message from process_instance_events where process_instance_id = ? and title = 'Ausführung ohne Ergebnis beendet'", String.class, id));
+    }
+
+    private void withHttpServer(List<String> received, HttpHandler handler, HttpCheck check) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            received.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());
+            handler.handle(exchange);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var properties = new HttpServiceProperties();
+            properties.setAllowedAddresses(List.of("127.0.0.1"));
+            properties.setConnectionTimeoutSeconds(5);
+            properties.setReadTimeoutSeconds(5);
+            var http = new PausingHttpService(properties);
+            var config = runHttpElement(properties, http);
+            config.url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+            check.run(config, http);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private interface HttpCheck {
+        void run(HttpActionNodeV1Config config, PausingHttpService http) throws Exception;
+    }
+
+    private static final class PausingHttpService extends AuthoredTargetHttpService {
+        private volatile Runnable beforeRequest = () -> {};
+
+        private PausingHttpService(HttpServiceProperties properties) {
+            super(properties);
+        }
+
+        @Nonnull
+        @Override
+        public ResponseEntity<byte[]> request(@Nonnull HttpMethod method, @Nonnull URI uri, Object body, HttpServiceHeaders headers,
+                                              long maxResponseBytes, SslBundle clientCertificate, Runnable onRedirect) throws HttpConnectionException {
+            beforeRequest.run();
+            return super.request(method, uri, body, headers, maxResponseBytes, clientCertificate, onRedirect);
         }
     }
 
