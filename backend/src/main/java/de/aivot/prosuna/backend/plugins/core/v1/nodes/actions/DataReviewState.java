@@ -176,7 +176,7 @@ record DataReviewState(
             // The list of an added or removed row is an input, but the row itself is not.
             var decidedBy = nextInputFields.get(isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key);
             if (decidedBy != null) {
-                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow()));
+                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow(), proposal.parts()));
             }
         });
         return nextProposals;
@@ -249,8 +249,19 @@ record DataReviewState(
      * @param elementId  the key of the field in which staff corrected it
      * @param label      the label of the field in which staff corrected it
      * @param removedRow the values of a row that staff removed. A browser cannot restore a row, but add one with these values.
+     * @param parts      the corrected parts of an input that are still open. Empty if its value is not made of parts.
      */
-    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow) {
+    record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow,
+                    @Nonnull List<DataReviewPart> parts) {
+        @Nonnull
+        Proposal withRemovedRow(@Nonnull Object row) {
+            return new Proposal(decidedBy, elementId, label, row, parts);
+        }
+
+        @Nonnull
+        Proposal withParts(@Nonnull List<DataReviewPart> nextParts) {
+            return new Proposal(decidedBy, elementId, label, removedRow, nextParts);
+        }
     }
 
     /**

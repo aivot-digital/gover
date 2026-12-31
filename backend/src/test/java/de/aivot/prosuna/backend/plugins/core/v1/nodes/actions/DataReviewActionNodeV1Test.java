@@ -26,6 +26,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertConte
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.CheckboxInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.ChipInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateRangeInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DateTimeInputElement;
@@ -3715,6 +3716,112 @@ class DataReviewActionNodeV1Test {
         } catch (ResponseException e) {
             return e;
         }
+    }
+
+    /** The same for values without rows that have an ID, as a field of its own and in a group with a single rating. */
+    @Test
+    void aCorrectionInAValueWithPartsStaysOpenUntilTheParticipantChangesExactlyThat() throws Exception {
+        var people = new TableInputElement().setFields(List.of(
+                new TableInputElementColumn().setKey("name").setLabel("Name").setDatatype(TableColumnDataType.String),
+                new TableInputElementColumn().setKey("age").setLabel("Alter").setDatatype(TableColumnDataType.Number)));
+        List<Object> table = List.of(person("Kim", 7), person("Robin", 8));
+        var renamed = List.of(person("Kimberly", 7), person("Robin", 8));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7), person("Bobby", 8)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 9), person("Robin", 8)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7), person("Robin", 8), person("Tom", 9)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7)));
+        assertSettled(people, table, renamed, table);
+        assertSettled(people, table, renamed, List.of(person("Kimmy", 7), person("Bobby", 8)));
+        assertSettled(people, table, renamed, List.of(person("Robin", 8)));
+        assertOpen(people, table, List.of(person("Robin", 8)), List.of(person("Bobby", 8)));
+        assertSettled(people, table, List.of(person("Robin", 8)), List.of(person("Robin", 8), person("Kim", 7)));
+        assertOpen(people, table, null, List.of(person("Tom", 9)));
+
+        assertOpen(new DateRangeInputElement(), Map.of("start", "2026-01-01", "end", "2026-01-31"), Map.of("start", "2026-01-05", "end", "2026-01-31"),
+                Map.of("start", "2026-01-05", "end", "2026-02-28"));
+        assertSettled(new DateRangeInputElement(), Map.of("start", "2026-01-01", "end", "2026-01-31"), Map.of("start", "2026-01-05", "end", "2026-01-31"),
+                Map.of("start", "2026-01-02", "end", "2026-01-31"));
+
+        assertOpen(new ChipInputElement(), List.of("a"), List.of("a", "c"), List.of("a", "c", "d"));
+        assertSettled(new ChipInputElement(), List.of("a"), List.of("a", "c"), List.of("a", "d"));
+
+        var files = List.of(file(UUID.randomUUID(), "ausweis.pdf"), file(UUID.randomUUID(), "antrag.pdf"));
+        assertOpen(upload("files").setIsMultifile(true), files, files.subList(1, 2), List.of(files.getLast(), file(UUID.randomUUID(), "foto.pdf")));
+        // The participant selects the removed file again, which is stored as a new one.
+        assertSettled(upload("files").setIsMultifile(true), files, files.subList(1, 2), List.of(files.getLast(), file(UUID.randomUUID(), "ausweis.pdf")));
+    }
+
+    @Test
+    void aTableAndAFileInARowAreAnsweredByPartAsWell() throws Exception {
+        useUploads();
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setChildren(List.of(table("people", "firstName"), upload("proof")));
+        configuration.dataDefinition = group("data", dynamic("family", "element.children", list));
+        task.getProcessData().put("children", List.of(Map.of("people", people("Kim", "Robin")), Map.of("proof", List.of(file(UUID.randomUUID(), "ausweis.pdf")))));
+        var update = staffView().data().putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register");
+        rows(update).removeLast();
+        putInRow(update, 0, "people", people("Kimberly", "Robin"));
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        for (var isTakenBack : List.of(false, true)) {
+            var view = participantView();
+            var input = view.data().putLiteral(choice("family"), "changed");
+            putInRow(input, 0, "people", people(isTakenBack ? "Kim" : "Kimberly", "Bobby"));
+            if (!isTakenBack) {
+                // The participant selects the file of the removed row again.
+                rows(input).add(new ReplicatingContainerLayoutElementValue().setId(UUID.randomUUID().toString())
+                        .setValues(new AuthoredElementValues().putLiteral("proof", List.of(file(UUID.randomUUID(), "ausweis.pdf")))));
+            }
+            participantEvent(view, input);
+            if (!isTakenBack) {
+                assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice("family"), "correct")), choice("family"));
+                staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("family"), "correction_needed").putLiteral(note("family"), "Doch"));
+            }
+        }
+        staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice("family"), "correct"));
+    }
+
+    private static Map<String, Object> person(String name, int age) {
+        return Map.of("name", name, "age", age);
+    }
+
+    private void assertOpen(BaseInputElement<?> field, Object value, Object corrected, Object answer) throws Exception {
+        for (var isGroup : List.of(true, false)) {
+            var id = objectAndAnswer(field, isGroup, value, corrected, answer);
+            assertErrors(staffErrors(EVENT_ACCEPT, staffView().data().putLiteral(choice(id), "correct")), choice(id));
+            // Agreeing still settles it.
+            staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Doch"));
+            participantEvent(participantView(), participantView().data().putLiteral(choice(id), "agreed"));
+            staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice(id), "correct"));
+        }
+    }
+
+    private void assertSettled(BaseInputElement<?> field, Object value, Object corrected, Object answer) throws Exception {
+        for (var isGroup : List.of(true, false)) {
+            var id = objectAndAnswer(field, isGroup, value, corrected, answer);
+            staffEvent(EVENT_ACCEPT, staffView().data().putLiteral(choice(id), "correct"));
+        }
+    }
+
+    /**
+     * Staff correct the value, the participant objects, and staff present it again. Then the participant changes the value.
+     *
+     * @return the ID of the field with the rating
+     */
+    private String objectAndAnswer(BaseInputElement<?> field, boolean isGroup, Object value, Object corrected, Object answer) throws Exception {
+        field.setId("field");
+        field.setLabel("Feld");
+        field.setDestinationKey("field");
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        configuration.dataDefinition = group("data", isGroup ? dynamic("person", "element.children", (BaseFormElement) field) : (BaseFormElement) field);
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(Map.of("field", value)));
+        var id = isGroup ? "person" : "field";
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral("field", corrected).putLiteral(choice(id), "corrected").putLiteral(note(id), "Laut Register"));
+        participantEvent(participantView(), participantView().data().putLiteral(choice(id), "kept").putLiteral(note(id), "Das stimmt nicht"));
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Doch"));
+        participantEvent(participantView(), participantView().data().putLiteral("field", answer).putLiteral(choice(id), "changed"));
+        return id;
     }
 
     /** The participant keeps the list and the names without another answer. */

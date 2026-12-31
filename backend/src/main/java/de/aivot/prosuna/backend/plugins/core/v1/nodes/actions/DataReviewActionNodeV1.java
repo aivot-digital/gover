@@ -1796,11 +1796,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static Map<String, Proposal> proposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review) {
         var proposals = new HashMap<>(review.state().proposals());
         if (configuration.requiresAgreement()) {
-            review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> {
-                var corrections = new LinkedHashMap<String, Object>();
-                field.changes().forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(), corrections));
-                corrections.forEach((key, removedRow) -> proposals.put(key, new Proposal(field.id(), field.id(), field.label(), removedRow)));
-            });
+            review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> field.changes()
+                    .forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(),
+                            new Proposal(field.id(), field.id(), field.label(), null, List.of()), proposals)));
         }
         return proposals;
     }
@@ -2217,9 +2215,20 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var keptFieldIds = review.fields().stream().filter(field -> field.choice() == Action.Kept).map(ReviewedField::id).collect(Collectors.toSet());
         // Defaults can change the data as well, so only a difference from these values is an answer of the participant.
         var trusted = DataReviewForm.literals(Objects.requireNonNull(options.getTrustedAuthoredValues()));
+        var current = review.derived().getEffectiveValues();
         var addedRows = new HashMap<String, List<Object>>();
-        openProposals.entrySet().removeIf(entry -> !keptFieldIds.contains(entry.getValue().decidedBy())
-                && isChanged(entry.getKey(), entry.getValue(), trusted, review.derived().getEffectiveValues(), addedRows));
+        openProposals.entrySet().removeIf(entry -> {
+            var key = entry.getKey();
+            var proposal = entry.getValue();
+            if (keptFieldIds.contains(proposal.decidedBy())) {
+                return false;
+            }
+            if (proposal.parts().isEmpty()) {
+                return isChanged(key, proposal, trusted, current, addedRows);
+            }
+            entry.setValue(proposal.withParts(DataReviewPart.stillInPlace(proposal.parts(), DataReviewForm.valueAt(trusted, key), DataReviewForm.valueAt(current, key))));
+            return entry.getValue().parts().isEmpty();
+        });
         var history = new ArrayList<>(entries);
         var agreedFieldIds = new HashSet<String>();
         review.fields().stream().filter(field -> field.choice() == Action.Agreed).forEach(field -> review.state().proposals().forEach((key, proposal) -> {
@@ -2286,7 +2295,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     }
 
     /**
-     * Whether the participant changed what staff corrected.
+     * Whether the participant changed what staff corrected. The parts of a value are compared by {@link DataReviewPart}.
      *
      * @param key       see {@link DataReviewState#proposals}
      * @param trusted   the values without anything that the participant entered
@@ -2302,10 +2311,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 var knownIds = DataReviewForm.rowIds(DataReviewForm.valueAt(trusted, listKey));
                 return DataReviewForm.rows(DataReviewForm.valueAt(current, listKey)).stream()
                         .filter(row -> !knownIds.contains(row.getId()))
-                        .map(row -> ComparableElementValue.of(row.getValues()))
+                        .map(row -> DataReviewPart.withoutStoredName(ComparableElementValue.of(row.getValues())))
                         .collect(Collectors.toCollection(ArrayList::new));
             });
-            return added.remove(ComparableElementValue.of(proposal.removedRow()));
+            return added.remove(DataReviewPart.withoutStoredName(ComparableElementValue.of(proposal.removedRow())));
         }
         if (!DataReviewState.isRowKey(key) && (DataReviewForm.hasRows(before) || DataReviewForm.hasRows(after))) {
             return DataReviewForm.hasOtherOrder(DataReviewForm.rowIds(before), DataReviewForm.rowIds(after));
