@@ -43,6 +43,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -290,9 +291,10 @@ class FitConnectSendJsonActionNodeV1Test {
     }
 
     /** The SDK waits at least 350 ms before its first repetition and ignores that its thread was interrupted. */
-    @Test
-    void doesNotRepeatARequestOnceTheLimitHasExpired() throws Exception {
-        try (var server = new FitConnectServer(503); var ignored = server.guard()) {
+    @ParameterizedTest(name = "within an element: {0}")
+    @ValueSource(booleans = {true, false})
+    void doesNotRepeatARequestOnceTheLimitHasExpired(boolean withinElement) throws Exception {
+        try (var server = new FitConnectServer(503); var ignored = withinElement ? server.guard() : null) {
             server.onRequest = () -> assertDoesNotThrow(() -> Thread.sleep(800));
             var ended = new CountDownLatch(1);
 
