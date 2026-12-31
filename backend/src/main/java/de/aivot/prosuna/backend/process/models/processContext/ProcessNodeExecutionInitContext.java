@@ -124,9 +124,11 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      * starts under the instance lock, and only if the task has not ended meanwhile. Nothing is sent once staff have
      * terminated the instance.
      *
-     * <p>Every call and every repetition of it must go through this method. The call must only start the request, e.g.
-     * with {@code HttpClient.sendAsync}, and leave waiting for the answer to the element. Requests that only prepare the
-     * call, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send}, which stores no element data.
+     * <p>Every call and every repetition of it must go through this method. Prepare the client and the request first. The
+     * call must only hand the request to its transport, e.g. with {@code HttpClient.sendAsync}, and leave waiting for the
+     * answer to the element. A client that blocks until the answer arrives needs a thread of its own, which the call
+     * starts with an {@link ExternalRequestGuard#task}. Requests that only prepare the call, e.g. to convert an
+     * attachment, go through {@link ExternalRequestGuard#send}, which stores no element data.
      *
      * <p>Elements that run within the transaction cannot store anything early, so this only starts the call for them.
      */

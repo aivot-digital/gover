@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.core.models.HttpResponseImpl;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository;
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
@@ -160,7 +161,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -502,6 +505,56 @@ class ProcessExecutionPostgresTest {
         assertEndedBeforeTheNextRequest(id);
     }
 
+    /** A virtual thread waits for a free carrier thread, so starting one under the lock says nothing about when it sends. */
+    @Test
+    void noScriptRequestStartsIfTheTaskEndsWhileAllCarrierThreadsAreBusy() throws Exception {
+        var id = instance(slowNodeId);
+        var sent = new CopyOnWriteArrayList<String>();
+        var secondStarts = new CountDownLatch(1);
+        var busy = new AtomicBoolean(true);
+        var terminated = new AtomicReference<Future<?>>();
+        var worker = Thread.currentThread();
+        var http = mock(AuthoredTargetHttpService.class, (Answer<Object>) call -> {
+            sent.add(instanceStatus(id) + " " + call.getArgument(0));
+            if (sent.size() == 1) {
+                for (int i = 0; i < 2 * Runtime.getRuntime().availableProcessors(); i++) {
+                    Thread.ofVirtual().start(() -> {
+                        while (busy.get()) Thread.onSpinWait();
+                    });
+                }
+                terminated.set(staff.submit(() -> {
+                    try {
+                        secondStarts.await();
+                        await().until(() -> worker.getState() == Thread.State.WAITING);
+                        intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                    } finally {
+                        busy.set(false);
+                    }
+                    return null;
+                }));
+            }
+            return new HttpResponseImpl<>(200, "{}");
+        });
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            var derived = DerivedRuntimeElementData.empty();
+            try (var engine = new JavascriptEngine(new HttpJavascriptV1(http))) {
+                engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org/1', {}).body"));
+                secondStarts.countDown();
+                engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org/2', {}).body"));
+            } catch (JavascriptException exception) {
+                derived.getElementStates().put("prompt", new ComputedElementState().setError(exception.getMessage()));
+            }
+            return new ProcessNodeService.ProcessConfigurationDetails<>(new Object(), derived);
+        });
+
+        consumer.consumeExecution(startRequest(id));
+
+        terminated.get().get(10, TimeUnit.SECONDS);
+        assertEquals(List.of("Running https://example.org/1"), sent);
+        assertEquals(0, slow.runs.get());
+        assertEndedBeforeTheNextRequest(id);
+    }
+
     /** Every request to the PDF service sends the whole file again. */
     @Test
     void noFurtherPageIsRenderedAfterTermination() throws Exception {
@@ -567,7 +620,11 @@ class ProcessExecutionPostgresTest {
         var unlocked = new CopyOnWriteArrayList<Boolean>();
         Runnable probe = () -> unlocked.add(CompletableFuture.supplyAsync(() -> !sql.queryForList(
                 "select id from process_instances where id = ? for update skip locked", id).isEmpty()).join());
-        slow.onCall = probe;
+        // A client that passes the gate itself must not wait here for the lock that already protects the call.
+        slow.onCall = () -> {
+            ExternalRequestGuard.beforeDispatch();
+            probe.run();
+        };
         slow.beforeRecording = () -> commits.afterNextCommit(Thread.currentThread(),
                 () -> commits.loseAcknowledgements(Thread.currentThread(), 1));
         deliver(id);
