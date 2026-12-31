@@ -105,7 +105,7 @@ class PaymentTransactionPostgresTest {
     void resultsAreOnlyAcceptedOnceTheAnswerOfTheProviderIsStored() throws Exception {
         when(definition.onPaymentResultPull(any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.PAYED));
         when(definition.onPaymentResultPush(any(), any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.PAYED));
-        var prepared = service.prepare(provider, new PaymentPayload(), "https://example.test/return");
+        var prepared = storedPayment();
         when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
             assertEquals(0, pool.getHikariPoolMXBean().getActiveConnections());
             var stored = repository.findById(prepared.getKey()).orElseThrow();
@@ -140,7 +140,7 @@ class PaymentTransactionPostgresTest {
             repository.count();
             new JdbcTemplate(database.dataSource()).update("update payment_providers set description = 'Neu' where key = ?", provider.getKey());
             try {
-                return repository.saveAndFlush(service.prepare(provider, new PaymentPayload(), "https://example.test/return")).getKey();
+                return repository.saveAndFlush(storedPayment()).getKey();
             } catch (PaymentException exception) {
                 throw new IllegalStateException(exception);
             }
@@ -163,7 +163,7 @@ class PaymentTransactionPostgresTest {
             if (rollsBack) status.setRollbackOnly();
             PaymentTransactionEntity prepared = null;
             try {
-                prepared = service.prepare(provider, new PaymentPayload(), "https://example.test/return");
+                prepared = storedPayment();
                 assertEquals("provider-id", service.initiate(provider, prepared).getPaymentInformation().getTransactionId());
             } catch (PaymentException exception) {
                 assertTrue(providerFails);
@@ -182,7 +182,7 @@ class PaymentTransactionPostgresTest {
     @Test
     void anErrorWaitsForAConcurrentConfirmationAndKeepsIt() throws Exception {
         when(definition.initiatePayment(any(), any(), any())).thenReturn(answer(XBezahldienstStatus.INITIAL));
-        var transaction = service.initiate(provider, service.prepare(provider, new PaymentPayload(), "https://example.test/return"));
+        var transaction = service.initiate(provider, storedPayment());
         var observer = new JdbcTemplate(database.dataSource());
         try (var confirmation = database.connect()) {
             confirmation.setAutoCommit(false);
@@ -211,6 +211,12 @@ class PaymentTransactionPostgresTest {
         var stored = repository.findById(transaction.getKey()).orElseThrow();
         assertEquals(XBezahldienstStatus.PAYED, stored.getStatus());
         assertEquals("Abfrage fehlgeschlagen", stored.getPaymentError());
+    }
+
+    private PaymentTransactionEntity storedPayment() throws PaymentException {
+        var prepared = service.prepare(provider, new PaymentPayload(), "https://example.test/return");
+        service.store(prepared);
+        return prepared;
     }
 
     private static XBezahldienstePaymentTransaction answer(XBezahldienstStatus status) {

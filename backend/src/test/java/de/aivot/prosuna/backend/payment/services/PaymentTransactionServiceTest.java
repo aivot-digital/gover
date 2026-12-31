@@ -141,6 +141,10 @@ class PaymentTransactionServiceTest {
         when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
 
         var prepared = service.prepare(provider, payload, "https://example.com/return/");
+        // The task decides under its lock whether the payment is needed.
+        verify(repository, never()).save(any());
+
+        service.store(prepared);
 
         verify(repository).save(prepared);
         assertNotNull(prepared.getKey());

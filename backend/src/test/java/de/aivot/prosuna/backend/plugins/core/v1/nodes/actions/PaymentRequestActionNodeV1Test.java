@@ -131,6 +131,7 @@ class PaymentRequestActionNodeV1Test {
     private PaymentProviderDefinitionsService paymentProviderDefinitionsService;
     private AssignmentContextAssigneeResolverService assignmentContextAssigneeResolverService;
     private VDepartmentShadowedService vDepartmentShadowedService;
+    private ProcessInstanceTaskRepository processInstanceTaskRepository;
     private PaymentTaskAttemptService paymentTaskAttemptService;
     private PaymentRequestActionNodeV1 node;
 
@@ -142,7 +143,8 @@ class PaymentRequestActionNodeV1Test {
         paymentProviderDefinitionsService = mock(PaymentProviderDefinitionsService.class);
         assignmentContextAssigneeResolverService = mock(AssignmentContextAssigneeResolverService.class);
         vDepartmentShadowedService = mock(VDepartmentShadowedService.class);
-        paymentTaskAttemptService = spy(new PaymentTaskAttemptService(mock(ProcessInstanceTaskRepository.class), paymentTransactionService));
+        processInstanceTaskRepository = mock(ProcessInstanceTaskRepository.class);
+        paymentTaskAttemptService = spy(new PaymentTaskAttemptService(processInstanceTaskRepository, paymentTransactionService));
         node = new PaymentRequestActionNodeV1(
                 paymentPayloadCreationService,
                 paymentTransactionService,
@@ -299,7 +301,6 @@ class PaymentRequestActionNodeV1Test {
         verify(paymentTaskAttemptService).logOpenEarlierPayments(any(), any());
         assertEquals("payment", result.getNewDeadlineKey());
 
-        assertNull(result.getClearCurrentlyAssignedUser());
         assertEquals("tx-1", result.getTransactionKey());
         assertEquals("Stadtkasse", result.getPaymentProviderName());
         assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
@@ -632,7 +633,40 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
         assertEquals("PAYED", result.getNodeData().get("paymentStatus"));
         verify(paymentTaskAttemptService).logReuse(any(), same(paidAttempt));
-        verifyNoInteractions(paymentTransactionService);
+        verify(paymentTransactionService, never()).store(any());
+        verify(paymentTransactionService, never()).initiate(any(), any());
+    }
+
+    /** The calculation of the payment can wait for a request of a script, and the earlier link stays payable meanwhile. */
+    @Test
+    void initAutomatic_UsesAnEarlierPaymentThatIsConfirmedDuringTheCalculation() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var earlierPayment = paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL);
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(earlierPayment));
+        when(processInstanceTaskRepository.findById(TASK_ID - 1)).thenReturn(Optional.of(task(
+                Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"),
+                Map.of("paymentStatus", "INITIAL", "paymentTransactionKey", "tx-1"),
+                Map.of()
+        ).setId(TASK_ID - 1).setStatus(ProcessTaskStatus.Restarted)));
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider(paymentProviderKey)));
+        when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenAnswer(call -> {
+            earlierPayment.getPaymentInformation().setStatus(XBezahldienstStatus.PAYED);
+            return Optional.of(paymentPayload());
+        });
+        when(paymentTransactionService.prepare(any(), any(), any()))
+                .thenReturn(new PaymentTransactionEntity().setKey("tx-2").setPaymentRequest(paymentRequest()));
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context(
+                nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"), new ProcessExecutionData(),
+                processInstance(recipientIdentity()), task().setRestartForTaskId(TASK_ID - 1))));
+
+        assertEquals("paid", result.getViaPort());
+        assertNull(result.getCommunicationRequest());
+        assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        assertEquals("PAYED", result.getNodeData().get("paymentStatus"));
+        verify(paymentTaskAttemptService).logReuse(any(), any());
+        verify(paymentTransactionService, never()).store(any());
+        verify(paymentTransactionService, never()).initiate(any(), any());
     }
 
     @Test

@@ -38,12 +38,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -181,15 +185,21 @@ class PaymentTaskAttemptServiceTest {
                     steps.add("node data " + nodeData);
                     call.run();
                 },
-                runtimeData -> steps.add("payment " + runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY)
-                        + " " + runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID)
-                        + " " + (runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD) == payload)));
+                entries -> {
+                    steps.add("lock");
+                    var runtimeData = entries.get();
+                    steps.add("payment " + runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY)
+                            + " " + runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID)
+                            + " " + (runtimeData.get(PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD) == payload));
+                });
+        doAnswer(call -> steps.add("store")).when(transactions).store(prepared);
 
         var result = service.requestPayment(context, provider, payload, "https://prosuna.example/zahlung",
                 transaction -> Map.of("key", transaction.getKey()), "Fehlgeschlagen.");
 
-        assertSame(created, result);
-        assertEquals(List.of("payment tx-1 request-tx-1 true", "node data {key=tx-1}", "initiate"), steps);
+        assertSame(created, result.transaction());
+        assertNull(result.earlier());
+        assertEquals(List.of("lock", "store", "payment tx-1 request-tx-1 true", "node data {key=tx-1}", "initiate"), steps);
     }
 
     @Test
@@ -200,13 +210,35 @@ class PaymentTaskAttemptServiceTest {
         assertSame(ended, assertThrows(ProcessNodeExecutionException.class, () -> request(context((nodeData, call) -> call.run(),
                 runtimeData -> { throw ended; }))));
 
+        verify(transactions, never()).store(any());
+        verify(transactions, never()).initiate(any(), any());
+    }
+
+    /** The confirmation of the earlier payment waits for the same lock, so nothing can change after this decision. */
+    @Test
+    void usesAnEarlierPaymentThatIsConfirmedBeforeTheNewOneIsReserved() throws Exception {
+        var earlier = stored(attempt(1L, null, "tx-1"));
+        var transaction = transaction("tx-1", XBezahldienstStatus.INITIAL);
+        when(transactions.prepare(any(), any(), any())).thenReturn(payment("tx-2"));
+        var recorded = new ArrayList<Map<String, Object>>();
+        var context = context(attempt(2L, 1L, null), (nodeData, call) -> fail("No provider call expected"), entries -> {
+            transaction.getPaymentInformation().setStatus(XBezahldienstStatus.PAYED);
+            recorded.add(entries.get());
+        });
+
+        var result = request(context);
+
+        assertSame(earlier, result.earlier().attempt());
+        assertSame(transaction, result.transaction());
+        assertEquals(List.of(Map.of()), recorded);
+        verify(transactions, never()).store(any());
         verify(transactions, never()).initiate(any(), any());
     }
 
     @Test
     void failuresOfTheProviderNameThePurposeAndWhetherTheOutcomeIsKnown() throws Exception {
         when(transactions.prepare(any(), any(), any())).thenReturn(payment("tx-1"));
-        var context = context((nodeData, call) -> call.run(), runtimeData -> {});
+        var context = context((nodeData, call) -> call.run(), Supplier::get);
         var notConnected = new HttpConnectionException(new HttpConnectTimeoutException("intern"));
         when(transactions.initiate(any(), any())).thenThrow(new PaymentException("intern"), new PaymentException(notConnected, "intern"));
         for (var i = 0; i < 2; i++) {
@@ -231,15 +263,21 @@ class PaymentTaskAttemptServiceTest {
                 interrupted.getMessage());
     }
 
-    private PaymentTransactionEntity request(ProcessNodeExecutionInitContext<?> context) throws ProcessNodeExecutionException {
+    private PaymentTaskAttemptService.RequestedPayment request(ProcessNodeExecutionInitContext<?> context) throws ProcessNodeExecutionException {
         return service.requestPayment(context, new PaymentProviderEntity(), new PaymentPayload(), "https://prosuna.example/zahlung",
                 transaction -> Map.of(), "Fehlgeschlagen.");
     }
 
     private static ProcessNodeExecutionInitContext<?> context(ProcessNodeExecutionInitContext.ExternalCallStarter starter,
                                                               ProcessNodeExecutionInitContext.RuntimeDataRecorder recorder) {
+        return context(attempt(1L, null, null), starter, recorder);
+    }
+
+    private static ProcessNodeExecutionInitContext<?> context(ProcessInstanceTaskEntity task,
+                                                              ProcessNodeExecutionInitContext.ExternalCallStarter starter,
+                                                              ProcessNodeExecutionInitContext.RuntimeDataRecorder recorder) {
         return new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), new ProcessNodeEntity(), new ProcessInstanceEntity(),
-                attempt(1L, null, null), null, new ProcessExecutionData(), new Object(), new EffectiveElementValues(), starter,
+                task, null, new ProcessExecutionData(), new Object(), new EffectiveElementValues(), starter,
                 (step, current, total) -> {}, recorder);
     }
 

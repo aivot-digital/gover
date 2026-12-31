@@ -115,7 +115,7 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                 effectiveConfigurationValuesOfExecutingNode,
                 externalCallStarter,
                 stepReporter,
-                runtimeData -> {}
+                Supplier::get
         );
     }
 
@@ -230,6 +230,17 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      * @throws ProcessNodeExecutionException if the task has ended meanwhile
      */
     public void recordRuntimeData(@Nonnull Map<String, Object> runtimeData) throws ProcessNodeExecutionException {
+        recordRuntimeData(() -> runtimeData);
+    }
+
+    /**
+     * Records the entries that the supplier returns. It runs under the instance lock and in the transaction that stores
+     * the entries, so it can decide on them with states that others only change under this lock, and store rows that the
+     * entries refer to. It must neither wait for another system nor for another thread. Returning no entries is allowed.
+     *
+     * <p>For elements that run within the transaction, the supplier runs as well, but the entries are not stored early.
+     */
+    public void recordRuntimeData(@Nonnull Supplier<Map<String, Object>> runtimeData) throws ProcessNodeExecutionException {
         runtimeDataRecorder.record(runtimeData);
     }
 
@@ -260,6 +271,6 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
 
     @FunctionalInterface
     public interface RuntimeDataRecorder {
-        void record(@Nonnull Map<String, Object> runtimeData) throws ProcessNodeExecutionException;
+        void record(@Nonnull Supplier<Map<String, Object>> runtimeData) throws ProcessNodeExecutionException;
     }
 }

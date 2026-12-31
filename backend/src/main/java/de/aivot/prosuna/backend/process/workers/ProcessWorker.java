@@ -64,6 +64,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 
 @Service
@@ -871,9 +872,9 @@ public class ProcessWorker {
         return task.setRuntimeData(runtimeData);
     }
 
-    private void recordRuntimeData(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> entries)
+    private void recordRuntimeData(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Supplier<Map<String, Object>> entries)
             throws ProcessNodeExecutionException {
-        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(addRuntimeData(task, entries)))) {
+        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(addRuntimeData(task, entries.get())))) {
             throw endedBeforeRequest();
         }
     }

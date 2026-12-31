@@ -262,6 +262,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -2081,8 +2082,7 @@ class ProcessExecutionPostgresTest {
     /** Everything after the answer must wait for these changes. Under REPEATABLE READ, it would fail once they are committed. */
     @Test
     void paymentOfAStaffActionIsStoredAlthoughStaffLockTheInstanceDuringTheCall() throws Exception {
-        var provider = new PaymentProviderEntity().setKey(UUID.randomUUID()).setPaymentProviderDefinitionKey("test").setPaymentProviderDefinitionVersion(1);
-        sql.update("insert into payment_providers (key, payment_provider_definition_key, name, description, config) values (?, 'test', 'Test', '', '{}')", provider.getKey());
+        var provider = paymentProvider();
         var id = staffTask();
         var changes = new CopyOnWriteArrayList<Future<?>>();
         var definition = mock(PaymentProviderDefinition.class);
@@ -2100,17 +2100,7 @@ class ProcessExecutionPostgresTest {
             answer.setPaymentInformation(information);
             return answer;
         });
-        var definitions = mock(PaymentProviderDefinitionsService.class);
-        when(definitions.getProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
-        var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(), mock(ProsunaConfig.class), storedPayments,
-                mock(AuditService.class, RETURNS_DEEP_STUBS), definitions, mock(PaymentProviderRepository.class),
-                mock(PaymentProviderConfigurationService.class), transactions, new SimpleMeterRegistry()));
-        slow.staffCall = context -> {
-            var payload = new PaymentPayload();
-            var payment = attempts.requestPayment(context, provider, payload, "https://prosuna.example/zahlung", prepared -> Map.of(), "Fehlgeschlagen.");
-            return new ProcessNodeExecutionResultPaymentRequested(payment.getKey(), "Stadtkasse")
-                    .setRuntimeData(new HashMap<>(PaymentTaskAttemptService.runtimeData(payload, payment)));
-        };
+        slow.staffCall = requestPayment(provider, definition);
 
         send(id).get(20, TimeUnit.SECONDS);
 
@@ -2122,6 +2112,64 @@ class ProcessExecutionPostgresTest {
         var payment = storedPayments.findById(storedPaymentKey(id)).orElseThrow();
         assertEquals(XBezahldienstStatus.INITIAL, payment.getPaymentInformation().getStatus());
         assertEquals("Abfrage fehlgeschlagen", payment.getPaymentError());
+    }
+
+    /** The confirmation holds the lock when this attempt wants to reserve its payment, so only the state after it counts. */
+    @Test
+    void earlierPaymentConfirmedWhileTheNewOneIsReservedIsUsedInstead() throws Exception {
+        var provider = paymentProvider();
+        var id = staffTask();
+        var earlier = taskId(id);
+        sql.update("update process_instance_tasks set status = ?, runtime_data = '{\"" + PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY
+                + "\": \"zahlung-1\"}' where id = ?", ProcessTaskStatus.Restarted.getDatabaseValue(), earlier);
+        sql.update("insert into payment_transactions (key, payment_provider_key, payment_request, payment_information, redirect_url, created, updated) "
+                + "values ('zahlung-1', ?, '{\"requestId\": \"anfrage-1\"}', '{\"status\": \"INITIAL\"}', '', now(), now())", provider.getKey());
+        sql.update("insert into process_instance_tasks (access_key, process_instance_id, process_id, process_version, process_node_id, status, started, assigned_user_id, restart_for_task_id) "
+                + "select gen_random_uuid()::text, process_instance_id, process_id, process_version, process_node_id, ?, now(), assigned_user_id, id "
+                + "from process_instance_tasks where id = ?", ProcessTaskStatus.AwaitingStaff.getDatabaseValue(), earlier);
+        var confirmation = new AtomicReference<Future<?>>();
+        var definition = mock(PaymentProviderDefinition.class);
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenAnswer(call -> {
+            confirmation.set(changeUntilAwaited("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'zahlung-1'",
+                    "select id from process_instances where id = " + id + " for update"));
+            var request = new XBezahldienstePaymentRequest();
+            request.setRandomRequestId();
+            return request;
+        });
+        slow.staffCall = requestPayment(provider, definition);
+
+        send(id).get(20, TimeUnit.SECONDS);
+
+        confirmation.get().get(10, TimeUnit.SECONDS);
+        verify(definition, never()).initiatePayment(any(), any(), any());
+        verify(communication, never()).sendMessageToEmail(anyString(), any());
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        // Nothing remains of the new payment, which staff would have to look for at the provider.
+        assertEquals(List.of("zahlung-1"), sql.queryForList("select key from payment_transactions where payment_provider_key = ?", String.class, provider.getKey()));
+        assertEquals(List.of(), sql.queryForList("select id from process_instance_tasks where id = ? and jsonb_exists(runtime_data, ?)",
+                Long.class, taskId(id), PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+    }
+
+    private PaymentProviderEntity paymentProvider() {
+        var provider = new PaymentProviderEntity().setKey(UUID.randomUUID()).setPaymentProviderDefinitionKey("test").setPaymentProviderDefinitionVersion(1);
+        sql.update("insert into payment_providers (key, payment_provider_definition_key, name, description, config) values (?, 'test', 'Test', '', '{}')", provider.getKey());
+        return provider;
+    }
+
+    /** Requests a payment with the real services, like the payment elements do. */
+    private ProcessNodeExecutionResultExternalCall.Call requestPayment(PaymentProviderEntity provider, PaymentProviderDefinition definition) {
+        var definitions = mock(PaymentProviderDefinitionsService.class);
+        when(definitions.getProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
+        var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(), mock(ProsunaConfig.class), storedPayments,
+                mock(AuditService.class, RETURNS_DEEP_STUBS), definitions, mock(PaymentProviderRepository.class),
+                mock(PaymentProviderConfigurationService.class), transactions, new SimpleMeterRegistry()));
+        return context -> {
+            var payload = new PaymentPayload();
+            var payment = attempts.requestPayment(context, provider, payload, "https://prosuna.example/zahlung", prepared -> Map.of(), "Fehlgeschlagen.");
+            if (payment.earlier() != null) return ProcessNodeExecutionResultTaskCompleted.of("default");
+            return new ProcessNodeExecutionResultPaymentRequested(payment.transaction().getKey(), "Stadtkasse")
+                    .setRuntimeData(new HashMap<>(PaymentTaskAttemptService.runtimeData(payload, payment.transaction())));
+        };
     }
 
     @Test

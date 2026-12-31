@@ -793,8 +793,10 @@ class FormTriggerNodeV1Test {
         assertEquals(formData, completed.getProcessData());
     }
 
-    @Test
-    void init_CompletesWithThePaymentOfAnEarlierAttemptInsteadOfRequestingAgain() throws Exception {
+    /** The earlier payment is confirmed before the first check or while the new payment is calculated. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void init_CompletesWithThePaymentOfAnEarlierAttemptInsteadOfRequestingAgain(boolean duringTheCalculation) throws Exception {
         var configuration = configuration("antrag-online", validFormLayout());
         var providerKey = UUID.randomUUID();
         configuration.payment = new PaymentConfigElementValue(providerKey, null, null, null, null, null, null, null);
@@ -811,8 +813,17 @@ class FormTriggerNodeV1Test {
         );
         var paidAttempt = new PaymentTaskAttemptService.PaidAttempt(
                 task().setId(41L).setRuntimeData(earlierRuntimeData), transaction);
-        doReturn(Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(any());
+        doReturn(duringTheCalculation ? Optional.empty() : Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(any());
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(transaction));
+        if (duringTheCalculation) {
+            when(paymentProviderRepository.findById(providerKey)).thenReturn(Optional.of(paymentProvider(providerKey)));
+            when(paymentPayloadCreationService.createRequest(any(), any(), any())).thenAnswer(call -> {
+                doReturn(Optional.of(paidAttempt)).when(paymentTaskAttemptService).findPaidEarlierAttempt(any());
+                return Optional.of(new PaymentPayload());
+            });
+            when(paymentTransactionService.prepare(any(), any(), any()))
+                    .thenReturn(new PaymentTransactionEntity().setKey("tx-2").setPaymentRequest(paymentRequest()));
+        }
 
         var context = context(configuration, Map.of(FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of()));
         var result = assertInstanceOf(
@@ -824,9 +835,9 @@ class FormTriggerNodeV1Test {
         assertEquals(earlierRuntimeData, result.getRuntimeData());
         assertEquals(transaction.getPaymentInformation(), result.getNodeData().get(FormTriggerNodeV1.DATA_KEY_PAYMENT_DETAILS));
         verify(paymentTaskAttemptService).logReuse(any(), same(paidAttempt));
-        verify(paymentTransactionService, never()).prepare(any(), any(), any());
+        verify(paymentTransactionService, never()).store(any());
         verify(paymentTransactionService, never()).initiate(any(), any());
-        verifyNoInteractions(paymentPayloadCreationService, paymentProviderRepository);
+        if (!duringTheCalculation) verifyNoInteractions(paymentPayloadCreationService, paymentProviderRepository);
         verify(context.getLogger()).logf(ProcessNodeExecutionLogLevel.Info, false, true,
                 "Zahlung bestätigt", "%s", "Die Zahlung wurde bestätigt.");
     }

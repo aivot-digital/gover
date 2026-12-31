@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -136,28 +137,37 @@ public class PaymentTaskAttemptService {
     }
 
     /**
-     * Creates the payment of a task at the provider. The task refers to the payment before the provider is called, so
-     * staff can look for it if the call is interrupted, and notifications of the provider find the task.
+     * Creates the payment of a task at the provider, unless an earlier attempt has been paid meanwhile. The task refers
+     * to the payment before the provider is called, so staff can look for it if the call is interrupted, and
+     * notifications of the provider find the task.
      *
      * @param nodeData       creates the node data to store with the payment before the call
      * @param failureMessage what staff see if the provider did not create the payment
      */
     @Nonnull
-    public PaymentTransactionEntity requestPayment(@Nonnull ProcessNodeExecutionInitContext<?> context,
-                                                   @Nonnull PaymentProviderEntity provider,
-                                                   @Nonnull PaymentPayload payload,
-                                                   @Nonnull String redirectUrl,
-                                                   @Nonnull Function<PaymentTransactionEntity, Map<String, Object>> nodeData,
-                                                   @Nonnull String failureMessage) throws ProcessNodeExecutionException {
+    public RequestedPayment requestPayment(@Nonnull ProcessNodeExecutionInitContext<?> context,
+                                           @Nonnull PaymentProviderEntity provider,
+                                           @Nonnull PaymentPayload payload,
+                                           @Nonnull String redirectUrl,
+                                           @Nonnull Function<PaymentTransactionEntity, Map<String, Object>> nodeData,
+                                           @Nonnull String failureMessage) throws ProcessNodeExecutionException {
         try {
             var prepared = transactions.prepare(provider, payload, redirectUrl);
-            context.recordRuntimeData(runtimeData(payload, prepared));
-            return Objects.requireNonNull(context.runExternalCall(
+            var earlier = new AtomicReference<PaidAttempt>();
+            // A confirmation takes the same instance lock. It either commits before this decision or finds the new payment.
+            context.recordRuntimeData(() -> {
+                earlier.set(findPaidEarlierAttempt(context.getThisTask()).orElse(null));
+                if (earlier.get() != null) return Map.of();
+                transactions.store(prepared);
+                return runtimeData(payload, prepared);
+            });
+            if (earlier.get() != null) return new RequestedPayment(earlier.get().transaction(), earlier.get());
+            return new RequestedPayment(Objects.requireNonNull(context.runExternalCall(
                     nodeData.apply(prepared),
                     ProcessTaskExecutionStep.WaitingForPaymentProvider,
                     PROVIDER_LIMIT,
                     () -> transactions.initiate(provider, prepared)
-            ));
+            )), null);
         } catch (PaymentException | TimeoutException | InterruptedException e) {
             var interrupted = e instanceof InterruptedException;
             if (interrupted) Thread.currentThread().interrupt();
@@ -219,5 +229,10 @@ public class PaymentTaskAttemptService {
 
     public record PaidAttempt(@Nonnull ProcessInstanceTaskEntity attempt,
                               @Nonnull PaymentTransactionEntity transaction) {
+    }
+
+    /** @param earlier the paid attempt whose payment the task uses, or null if a new payment was created */
+    public record RequestedPayment(@Nonnull PaymentTransactionEntity transaction,
+                                   @Nullable PaidAttempt earlier) {
     }
 }

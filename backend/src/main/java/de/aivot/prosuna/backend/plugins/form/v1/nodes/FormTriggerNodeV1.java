@@ -568,8 +568,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         if (paymentConfig != null && paymentConfig.paymentProviderKey() != null) {
             var paidAttempt = paymentTaskAttemptService.findPaidEarlierAttempt(context.getThisTask());
             if (paidAttempt.isPresent()) {
-                paymentTaskAttemptService.logReuse(context.getLogger(), paidAttempt.get());
-                return complete(context, nodeData, paidAttempt.get().attempt().getRuntimeData());
+                return completeWithEarlierPayment(context, nodeData, paidAttempt.get());
             }
             paymentTaskAttemptService.logOpenEarlierPayments(context.getLogger(), context.getThisTask());
 
@@ -611,7 +610,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                                 "Es wurde keine Zahlungsanforderung erstellt, weil der Gesamtbetrag 0,00 Euro beträgt."
                         );
             } else {
-                var transaction = paymentTaskAttemptService.requestPayment(
+                var payment = paymentTaskAttemptService.requestPayment(
                         context,
                         paymentProvider,
                         paymentRequest.get(),
@@ -619,7 +618,12 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
                         prepared -> nodeData,
                         "Die Zahlungsanforderung konnte beim Zahlungsanbieter nicht angelegt werden."
                 );
+                // An earlier attempt can be paid while this one prepares its payment.
+                if (payment.earlier() != null) {
+                    return completeWithEarlierPayment(context, nodeData, payment.earlier());
+                }
 
+                var transaction = payment.transaction();
                 return new ProcessNodeExecutionResultPaymentRequested(
                         transaction.getKey(),
                         paymentProvider.getName()
@@ -633,6 +637,14 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         }
 
         return complete(context, nodeData);
+    }
+
+    @Nonnull
+    private ProcessNodeExecutionResult completeWithEarlierPayment(@Nonnull ProcessNodeExecutionInitContext<FormTriggerConfigV1> context,
+                                                                  @Nonnull Map<String, Object> nodeData,
+                                                                  @Nonnull PaymentTaskAttemptService.PaidAttempt paidAttempt) throws ProcessNodeExecutionException {
+        paymentTaskAttemptService.logReuse(context.getLogger(), paidAttempt);
+        return complete(context, nodeData, paidAttempt.attempt().getRuntimeData());
     }
 
     @Nullable
