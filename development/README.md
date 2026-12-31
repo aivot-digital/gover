@@ -326,6 +326,9 @@ Changes to the app will be hot-reloaded automatically.
 Changes to the `backend/mails` module require a rebuild by running `npm run build:dev --prefix ./backend/mails` again from the repository root.
 Changes to the backend require a restart of the Prosuna application.
 
+The [Playwright guide](../app/playwright/README.md) covers isolated browser integration tests and local
+end-to-end tests. Only the latter require a running development or QA installation.
+
 ## 5 View API Documentation
 
 You can view the API documentation for the backend application at [http://localhost:9595/api/public/docs/swagger.html](http://localhost:9595/api/public/docs/swagger.html) after starting the backend application.
@@ -376,6 +379,10 @@ run `npm test -- --shard=1/2` or `npm test -- --shard=2/2`. The two shards run i
 [asset checks](FRONTEND_ASSETS.md#verification-and-diagnosis) and the job that runs `npm run typecheck`
 and `npm run test:editor-drafts:browser`. The latter uses headless Chrome with a temporary profile.
 Set `CHROME_BIN` if Chrome is outside its default location. No application server is needed.
+
+The parallel [Playwright job](../app/playwright/README.md#browser-integration) runs
+`npm run test:playwright:typecheck` and `npm run test:integration` with Chromium.
+Both E2E suites run locally and require a separate installation.
 
 For the backend, compile the mail templates as described in section 2.3. To include PostgreSQL tests,
 use a PostgreSQL 18 server where the test user can create databases. Each test database is dropped

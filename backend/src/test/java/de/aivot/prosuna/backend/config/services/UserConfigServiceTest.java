@@ -6,6 +6,9 @@ import de.aivot.prosuna.backend.config.filters.UserConfigFilter;
 import de.aivot.prosuna.backend.config.models.UserConfigDefinition;
 import de.aivot.prosuna.backend.config.repositories.UserConfigRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.mail.config.ProcessNotificationInstanceAssignmentChangedUserConfigDefinition;
+import de.aivot.prosuna.backend.mail.config.ProcessNotificationTaskAssignedUserConfigDefinition;
+import de.aivot.prosuna.backend.mail.config.SubmissionNotificationAssignedUserConfigDefinition;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,6 +115,52 @@ class UserConfigServiceTest {
                 Map.of(),
                 list(UserConfigFilter.create().setUserId("user").setPublicConfig(true).setKey("private"))
         );
+    }
+
+    @Test
+    void partialKeySearchPreservesStoredAndDefaultValuesAcrossPages() throws Exception {
+        var task = new ProcessNotificationTaskAssignedUserConfigDefinition();
+        var instance = new ProcessNotificationInstanceAssignmentChangedUserConfigDefinition();
+        var submission = new SubmissionNotificationAssignedUserConfigDefinition();
+        service = new UserConfigService(
+                new JpaRepositoryFactory(em).getRepository(UserConfigRepository.class),
+                List.of(task, instance, submission)
+        );
+        service.save(task.getKey(), "user", new UserConfigEntity().setValue("app"));
+        service.save(instance.getKey(), "user", new UserConfigEntity().setValue("mail"));
+        var all = list(UserConfigFilter.create().setUserId("user"));
+        assertEquals(Map.of(task.getKey(), "app", instance.getKey(), "mail",
+                submission.getKey(), submission.serializeValueToDB(submission.getDefaultValue())), all);
+
+        for (var fragment : List.of("process", "PROCESS", "mail.notification", "assign")) {
+            var expected = all.entrySet().stream()
+                    .filter(entry -> entry.getKey().contains(fragment.toLowerCase(java.util.Locale.ROOT)))
+                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+            assertEquals(expected, list(UserConfigFilter.create().setUserId("user").setKey(fragment)));
+        }
+        for (var key : all.keySet()) {
+            var fragment = key.substring(3, key.length() - 2);
+            assertEquals(all.get(key), list(UserConfigFilter.create().setUserId("user").setKey(fragment)).get(key));
+        }
+
+        var filter = UserConfigFilter.create().setUserId("user").setKey("process");
+        var paged = new java.util.HashMap<String, String>();
+        for (int page = 0; page < 2; page++) {
+            var result = service.list(PageRequest.of(page, 1), filter);
+            assertEquals(2, result.getTotalPages());
+            assertEquals(1, result.getNumberOfElements());
+            var config = result.getContent().getFirst();
+            paged.put(config.getKey(), config.getValue());
+        }
+        assertEquals(list(filter), paged);
+    }
+
+    @Test
+    void unmatchedPartialKeyReturnsAnEmptyPage() {
+        var filter = UserConfigFilter.create().setUserId("user").setKey("gibt-es-nicht");
+        var result = service.list(PageRequest.of(0, 100), filter);
+        assertEquals(0, result.getTotalElements());
+        assertEquals(List.of(), result.getContent());
     }
 
     private Map<String, String> list(UserConfigFilter filter) {

@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2023",
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts", "../playwright*.config.ts", "../src/global.d.ts"],
+  "exclude": ["e2e/.local"]
+}

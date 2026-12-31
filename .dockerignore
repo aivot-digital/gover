@@ -15,6 +15,12 @@
 ### App ###
 /app/node_modules/
 /app/build/
+/app/.env.e2e*
+/app/playwright/
+/app/playwright*.config.ts
+/app/playwright-report/
+/app/test-results/
+/app/blob-report/
 
 ### Build artifacts ###
 /build/*
