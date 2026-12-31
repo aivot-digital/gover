@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.RangeInputElementValue;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -18,13 +19,14 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * A part of a value that staff corrected, for example the start of a date range, an option, a file or a cell of a table. The
- * participant can answer each part on its own. The items of a list like that have no IDs, so they are found again by their
- * contents and their place. If these leave open whether an item is the corrected one, the correction stays open, because the
- * participant can still settle it by agreeing.
+ * A part of a value that staff corrected: the start or end of a range, an option, a file, or a row or cell of a table. The
+ * participant can answer each part on its own. All other values, for example a point on a map, only count as a whole. The
+ * items of a list have no IDs, so they are found again by their contents and their place. If these leave open
+ * whether an item is the corrected one, the correction stays open, because the participant can still settle it by agreeing.
  *
  * @param entry       the key of the corrected entry, for example the column of a table, or {@code null} for a whole item
- * @param index       the place of the item that staff added or edited, or {@code null} if the value is no list
+ * @param index       the place of the item that staff added or edited, or {@code null} if the value is no list. Without such
+ *                    an item, because the value changed without the participant, only an agreement settles the correction.
  * @param removedItem the item that staff removed. Without anything else, staff changed the order of the items.
  */
 record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable Object removedItem) {
@@ -32,16 +34,17 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
     private static final int MAX_ROW_COMPARISONS = 250_000;
     /** See {@link FileUploadInputElementItem}. */
     private static final Set<String> FILE_ENTRIES = Set.of("name", "originalFileName", "uri", "size");
+    private static final Set<String> RANGE_ENTRIES = Set.of("start", "end");
 
     /** The parts in which two values differ, or none if they are not made of parts. */
     @Nonnull
     static List<DataReviewPart> between(@Nullable Object oldValue, @Nullable Object newValue) {
         var before = ComparableElementValue.of(oldValue);
         var after = ComparableElementValue.of(newValue);
-        if (areBoth(Map.class, before, after)) {
+        if (isRange(before) && isRange(after)) {
             return differentEntries(before, after).map(entry -> new DataReviewPart(entry, null, null)).toList();
         }
-        if (!areBoth(List.class, before, after)) {
+        if (!isList(before) || !isList(after)) {
             return List.of();
         }
         var oldItems = items(before);
@@ -64,6 +67,15 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
         return parts;
     }
 
+    /** The parts at their places after the value changed without an answer to them, for example because it is computed. */
+    @Nonnull
+    static List<DataReviewPart> follow(@Nonnull List<DataReviewPart> parts, @Nullable Object oldValue, @Nullable Object newValue) {
+        var before = items(ComparableElementValue.of(oldValue));
+        var after = items(ComparableElementValue.of(newValue));
+        var origins = origins(before, after);
+        return parts.stream().map(part -> part.isAt(before) ? new DataReviewPart(part.entry(), part.findPlace(before, after, origins), null) : part).toList();
+    }
+
     /**
      * The parts that are still as staff corrected them after somebody changed the value.
      *
@@ -76,10 +88,10 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
         if (Objects.equals(before, after)) {
             return parts;
         }
-        if (areBoth(Map.class, before, after)) {
+        if (isRange(before) && isRange(after)) {
             return parts.stream().filter(part -> Objects.equals(entries(before).get(part.entry()), entries(after).get(part.entry()))).toList();
         }
-        if (!areBoth(List.class, before, after)) {
+        if (!isList(before) || !isList(after)) {
             return List.of();
         }
         var oldItems = items(before);
@@ -89,15 +101,19 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
         var added = new ArrayList<>(newItems.stream().map(DataReviewPart::withoutStoredName).toList());
         oldItems.stream().map(DataReviewPart::withoutStoredName).forEach(added::remove);
         return parts.stream().<DataReviewPart>mapMulti((part, inPlace) -> {
-            if (part.index() != null) {
+            if (part.isAt(oldItems)) {
                 var place = part.findPlace(oldItems, newItems, origins);
                 if (place >= 0) {
                     inPlace.accept(new DataReviewPart(part.entry(), place, null));
                 }
-            } else if (part.removedItem() == null ? !hasOtherOrder(origins) : !added.remove(withoutStoredName(item(part.removedItem())))) {
+            } else if (part.index() != null || (part.removedItem() == null ? !hasOtherOrder(origins) : !added.remove(withoutStoredName(item(part.removedItem()))))) {
                 inPlace.accept(part);
             }
         }).toList();
+    }
+
+    private boolean isAt(@Nonnull List<Object> items) {
+        return index() != null && index() >= 0 && index() < items.size();
     }
 
     /** The place of the added item or the edited cell now, or -1 if somebody changed or removed it. */
@@ -108,8 +124,13 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
             return next >= 0 && after.get(next).equals(item) ? next : -1;
         }
         var value = entries(item).get(entry());
-        if (next >= 0 && (Objects.equals(entries(after.get(next)).get(entry()), value) || equalEntries(item, after.get(next)) > 0)) {
-            return Objects.equals(entries(after.get(next)).get(entry()), value) ? next : -1;
+        if (next >= 0 && Objects.equals(entries(after.get(next)).get(entry()), value)) {
+            return next;
+        }
+        // A row with common cells is the corrected one, unless its value was unique and is in another row now.
+        if (next >= 0 && equalEntries(item, after.get(next)) > 0
+                && (value == null || before.stream().filter(other -> value.equals(entries(other).get(entry()))).count() > 1)) {
+            return -1;
         }
         // Nobody can recognize the row, so any other new or edited one with this value can be the corrected one. If a row is
         // missing, a copy of it can be as well.
@@ -126,7 +147,7 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
      * @return the earlier place of each item, or -1 for a new one
      */
     @Nonnull
-    private static int[] origins(@Nonnull List<Object> before, @Nonnull List<Object> after) {
+    static int[] origins(@Nonnull List<Object> before, @Nonnull List<Object> after) {
         var places = new HashMap<Object, TreeSet<Integer>>();
         for (var index = 0; index < before.size(); index++) {
             places.computeIfAbsent(before.get(index), item -> new TreeSet<>()).add(index);
@@ -180,13 +201,17 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
         return IntStream.range(0, origins.length).filter(index -> origins[index] == origin).findFirst().orElse(-1);
     }
 
-    /** One of the values can also be missing. */
-    private static boolean areBoth(@Nonnull Class<?> type, @Nullable Object before, @Nullable Object after) {
-        return (before == null || type.isInstance(before)) && (after == null || type.isInstance(after));
+    /** A missing value can be a range as well. See {@link RangeInputElementValue}. */
+    private static boolean isRange(@Nullable Object value) {
+        return value == null || value instanceof Map<?, ?> map && RANGE_ENTRIES.containsAll(map.keySet());
+    }
+
+    private static boolean isList(@Nullable Object value) {
+        return value == null || value instanceof List<?>;
     }
 
     @Nonnull
-    private static List<Object> items(@Nullable Object value) {
+    static List<Object> items(@Nullable Object value) {
         return value instanceof List<?> list ? list.stream().map(DataReviewPart::item).toList() : List.of();
     }
 
@@ -197,7 +222,7 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
     }
 
     @Nonnull
-    private static Map<?, ?> entries(@Nullable Object item) {
+    static Map<?, ?> entries(@Nullable Object item) {
         return item instanceof Map<?, ?> map ? map : Map.of();
     }
 

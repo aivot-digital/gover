@@ -6,6 +6,8 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElementColumn;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
@@ -16,6 +18,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,6 +28,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -40,6 +47,7 @@ final class DataReviewWriteCheck {
     private static final String NEW_ROW = "+";
     private static final String WILDCARD = "*";
 
+    private final Map<String, Object> earlierData;
     private final Map<String, Object> markedData;
     private final Map<List<String>, Map<?, ?>> earlierRecords = new LinkedHashMap<>();
     private final Set<List<String>> earlierItems = new HashSet<>();
@@ -50,6 +58,15 @@ final class DataReviewWriteCheck {
     /** What the fields write outside of rows into every item of an array. */
     private final List<Write> broadcasts = new ArrayList<>();
     private final Map<NewRow, List<Write>> newRows = new LinkedHashMap<>();
+    /** The fields that write a whole array of records instead of single values in its rows. */
+    private final List<Write> tables = new ArrayList<>();
+    /** The record in each row of a list or table, or an empty path for a new one, by the path of the array followed by the key of the field. */
+    private final Map<List<String>, Map<Integer, List<String>>> shownRows = new LinkedHashMap<>();
+    /**
+     * The arrays of the tables that share their records with other fields, with the {@link #shownRows} of one of these fields.
+     * They tell which records the result contains, because a table writes its rows without marks.
+     */
+    private final Map<List<String>, Map<Integer, List<String>>> tableRows = new LinkedHashMap<>();
     /** The records of the rows that the lists still have. */
     private final Set<List<String>> shown = new HashSet<>();
     /** The records of the rows that somebody removed from a list, with whether the write may keep them. */
@@ -67,10 +84,12 @@ final class DataReviewWriteCheck {
     private final Map<List<String>, Set<String>> labels = new HashMap<>();
     private final Set<String> affected = new LinkedHashSet<>();
 
-    private record Write(boolean isReviewed, @Nonnull List<String> path, @Nonnull String label, @Nullable Object value, @Nonnull BaseInputElement<?> input) {
-        /** Whether the field shows these data as its value. It rounds numbers and reads them from texts, which is no edit. */
+    /** @param input the field, or {@code null} for the cell of a table, which shows the data as they are */
+    private record Write(boolean isReviewed, @Nonnull List<String> path, @Nonnull String label, @Nullable Object value, @Nullable BaseInputElement<?> input) {
+        /** Whether the field shows these data as its value. It can round or reformat them, e.g. a time, which is no edit. */
         private boolean shows(@Nullable Object data) {
-            return Objects.equals(value, ComparableElementValue.of(value instanceof Number ? input.formatValue(data) : data));
+            return Objects.equals(value, ComparableElementValue.of(data))
+                    || input != null && Objects.equals(value, ComparableElementValue.of(input.formatValue(data)));
         }
     }
 
@@ -94,6 +113,7 @@ final class DataReviewWriteCheck {
     }
 
     DataReviewWriteCheck(@Nonnull Map<String, Object> earlierData) {
+        this.earlierData = earlierData;
         markedData = new LinkedHashMap<>();
         earlierData.forEach((key, value) -> markedData.put(key, mark(value, List.of(key), false)));
     }
@@ -180,7 +200,13 @@ final class DataReviewWriteCheck {
                     computedPaths.add(pattern(located.path()));
                     continue;
                 }
-                addWrite(located.newRow(), new Write(scope.isReviewed(), located.path(), label, ComparableElementValue.of(values.get(input.getId())), bound));
+                var write = new Write(scope.isReviewed(), located.path(), label, ComparableElementValue.of(values.get(input.getId())), bound);
+                if (located.newRow() == null && !located.path().contains(WILDCARD)
+                        && (input instanceof TableInputElement || hasRecords(write.value()) || hasRecords(read(earlierData, located.path())))) {
+                    tables.add(write);
+                } else {
+                    addWrite(located.newRow(), write);
+                }
             }
         }
     }
@@ -196,6 +222,95 @@ final class DataReviewWriteCheck {
                 outerPaths.add(write.path().subList(0, size));
             }
         }
+    }
+
+    private static boolean hasRecords(@Nullable Object value) {
+        return value instanceof List<?> items && items.stream().anyMatch(Map.class::isInstance);
+    }
+
+    /** Checks a table by row if other fields use its records as well, and as a single value otherwise. */
+    private void addTables() {
+        var sharedTables = tables.stream().filter(table -> {
+            // Nobody can edit the rows of a locked computed table, so its value only counts as a whole.
+            if (Boolean.TRUE.equals(table.input().getDisabled()) && table.input().getValue() != null) return false;
+            var size = table.path().size();
+            return Stream.concat(arrays.stream(), removed.keySet().stream()).anyMatch(path -> path.size() >= size && matches(path.subList(0, size), table.path()))
+                    || tables.stream().filter(other -> other != table && other.input() instanceof TableInputElement).anyMatch(other -> prefixes(table.path()).anyMatch(other.path()::equals));
+        }).toList();
+        tables.forEach(table -> {
+            if (sharedTables.contains(table)) {
+                addTableRows(table);
+            } else {
+                addWrite(null, table);
+            }
+        });
+    }
+
+    private void addTableRows(@Nonnull Write table) {
+        var arrayPath = table.path();
+        arrays.add(arrayPath);
+        var columns = table.input() instanceof TableInputElement input ? input.getFields().stream().map(TableInputElementColumn::getKey).toList() : List.<String>of();
+        var items = DataReviewPart.items(table.value());
+        var recordPaths = findRecords(table, items, columns);
+        for (var index = 0; index < items.size(); index++) {
+            var recordPath = recordPaths.get(index);
+            var newRow = recordPath.isEmpty() ? new NewRow(arrayPath, table.input().getId(), "#" + index) : null;
+            var path = recordPath.isEmpty() ? append(arrayPath, NEW_ROW) : recordPath;
+            var row = DataReviewPart.entries(items.get(index));
+            var record = recordPath.isEmpty() ? Map.of() : DataReviewPart.entries(ComparableElementValue.of(read(earlierData, path)));
+            Stream.concat(columns.stream(), row.keySet().stream().map(String::valueOf)).distinct().forEach(key -> {
+                var value = row.get(key);
+                // A table does not show objects and lists in its rows, so they only count as its value if they differ.
+                if (!(value instanceof Map || value instanceof List) || !value.equals(record.get(key))) {
+                    addWrite(newRow, new Write(table.isReviewed(), append(path, key), table.label(), value, null));
+                }
+            });
+        }
+        recordsIn(arrayPath).filter(path -> !recordPaths.contains(path)).forEach(path -> removed.put(path, false));
+        var records = IntStream.range(0, items.size()).boxed().collect(Collectors.toMap(Function.identity(), recordPaths::get, (first, second) -> first, TreeMap::new));
+        shownRows.put(append(arrayPath, table.input().getId()), records);
+        tableRows.put(arrayPath, records);
+    }
+
+    /**
+     * Finds the record of each row in a table, or an empty path for a new row. The rows have no IDs, but they keep the values
+     * that the table does not show. Without such values, only the visible ones and the place can tell.
+     */
+    @Nonnull
+    private List<List<String>> findRecords(@Nonnull Write table, @Nonnull List<Object> rows, @Nonnull List<String> columns) {
+        var records = DataReviewPart.items(ComparableElementValue.of(read(earlierData, table.path())));
+        var origins = DataReviewPart.origins(records, rows);
+        var recordPaths = new ArrayList<List<String>>();
+        for (var index = 0; index < rows.size(); index++) {
+            var path = append(table.path(), String.valueOf(origins[index]));
+            var isKnown = earlierRecords.containsKey(path) && hiddenValues(records.get(origins[index]), columns).equals(hiddenValues(rows.get(index), columns))
+                    // Somebody can also have replaced the row by a new one in its place.
+                    && !(removed.containsKey(path) && Collections.disjoint(DataReviewPart.entries(records.get(origins[index])).entrySet(), DataReviewPart.entries(rows.get(index)).entrySet()));
+            recordPaths.add(isKnown ? path : List.of());
+        }
+        // A row can be moved and edited at once.
+        for (var index = 0; index < rows.size(); index++) {
+            var hiddenValues = hiddenValues(rows.get(index), columns);
+            if (recordPaths.get(index).isEmpty() && !hiddenValues.isEmpty()) {
+                recordPaths.set(index, recordsIn(table.path())
+                        .filter(path -> !recordPaths.contains(path) && hiddenValues.equals(hiddenValues(records.get(Integer.parseInt(path.getLast())), columns)))
+                        .findFirst().orElse(List.of()));
+            }
+        }
+        return recordPaths;
+    }
+
+    @Nonnull
+    private static Map<?, ?> hiddenValues(@Nonnull Object row, @Nonnull List<String> columns) {
+        var values = new HashMap<>(DataReviewPart.entries(row));
+        columns.forEach(values::remove);
+        return values;
+    }
+
+    /** The paths of the earlier records in an array, in their order. */
+    @Nonnull
+    private Stream<List<String>> recordsIn(@Nonnull List<String> arrayPath) {
+        return earlierRecords.keySet().stream().filter(path -> path.size() == arrayPath.size() + 1 && path.subList(0, arrayPath.size()).equals(arrayPath));
     }
 
     /** @param located the array of a list with its own data key, or {@code null} */
@@ -302,6 +417,11 @@ final class DataReviewWriteCheck {
     private Scope enterRow(@Nonnull Scope scope, int depth, boolean isShown) {
         var path = append(scope.path(), String.valueOf(scope.indices().get(depth)));
         var newRow = scope.newRow();
+        if (isShown && newRow == null) {
+            var rowKey = scope.rowKeys().get(depth);
+            shownRows.computeIfAbsent(append(scope.path(), scope.listKeys().get(depth)), key -> new TreeMap<>())
+                    .put(Integer.valueOf(rowKey.substring(rowKey.lastIndexOf('#') + 1)), earlierItems.contains(path) ? path : List.of());
+        }
         if (newRow != null || !earlierItems.contains(path)) {
             newRow = newRow != null ? newRow : new NewRow(scope.path(), scope.listKeys().get(depth), scope.rowKeys().get(depth));
             path = append(scope.path(), NEW_ROW);
@@ -328,7 +448,33 @@ final class DataReviewWriteCheck {
      */
     @Nonnull
     Set<String> findAffectedFields(@Nonnull Map<String, Object> writtenData) {
+        addTables();
+        compareAll(writtenData);
+        // Any other field can have decided which record is in which row, so the result is complete if it is so for one of them.
+        for (var arrayPath : List.copyOf(tableRows.keySet())) {
+            for (var shown : shownRows.entrySet()) {
+                if (affected.isEmpty()) {
+                    return affected;
+                }
+                if (shown.getKey().subList(0, shown.getKey().size() - 1).equals(arrayPath)) {
+                    var lastAffected = List.copyOf(affected);
+                    var lastRows = tableRows.put(arrayPath, shown.getValue());
+                    compareAll(writtenData);
+                    if (affected.size() >= lastAffected.size()) {
+                        tableRows.put(arrayPath, lastRows);
+                        affected.clear();
+                        affected.addAll(lastAffected);
+                    }
+                }
+            }
+        }
+        return affected;
+    }
+
+    private void compareAll(@Nonnull Map<String, Object> writtenData) {
+        affected.clear();
         var written = JsonMapperFactory.Utils.convertToMapPreservingNulls(writtenData);
+        markTableRows(written);
         var records = new HashMap<List<String>, Map<?, ?>>();
         collectRecords(written, records);
 
@@ -341,35 +487,84 @@ final class DataReviewWriteCheck {
             }
         });
         removed.forEach((path, canStay) -> {
-            if (records.containsKey(path) && !(canStay && shown.contains(path))) {
+            if (records.containsKey(path) && !(canStay && shown.contains(path) && !tableRows.containsKey(path.subList(0, path.size() - 1)))) {
                 affect(path);
+            }
+        });
+        shownRows.forEach((key, paths) -> {
+            var arrayPath = key.subList(0, key.size() - 1);
+            var order = paths.values().stream().filter(path -> !path.isEmpty()).map(List::getLast).toList();
+            // Another field can undo a move without changing any value.
+            if (tableRows.containsKey(arrayPath) && DataReviewForm.hasOtherOrder(order, recordsIn(arrayPath).map(List::getLast).toList())
+                    && DataReviewForm.hasOtherOrder(order, writtenItems(written, records, arrayPath).stream().map(DataReviewWriteCheck::earlierPath).filter(Objects::nonNull).map(List::getLast).toList())) {
+                affect(arrayPath);
             }
         });
         writes.values().stream().flatMap(List::stream).forEach(write -> {
             var record = nearestRecord(write.path());
             var path = write.path().subList(record == null ? 0 : record.size(), write.path().size());
             // Either the value was not written, or somebody edited a row that somebody else removed in another list.
+            var isEdited = record != null && !write.shows(read(earlierRecords.get(record), path));
             var isMissing = record == null || records.containsKey(record)
                     ? write.value() != null && read(record == null ? written : records.get(record), path) == null
-                    && writesAt(write.path()).stream().allMatch(other -> other.value() != null)
-                    : !write.shows(read(earlierRecords.get(record), path));
-            // A table writes the whole array, so its records have no marks anymore but keep their positions.
-            var isInTable = isMissing && prefixes(write.path()).skip(1).anyMatch(prefix -> !writesAt(prefix).isEmpty()) && write.shows(read(written, write.path()));
-            if (isMissing && !isInTable) {
-                affected.add(write.label());
+                    && (isEdited && isInTable(write.path()) || writesAt(write.path()).stream().allMatch(other -> other.value() != null))
+                    : isEdited;
+            if (isMissing) {
+                affect(List.of(write), write.path());
             }
         });
         compareNewRows(written, records);
-        return affected;
+    }
+
+    /** A table writes its rows without marks, so they get them afterwards. */
+    private void markTableRows(@Nonnull Map<String, Object> written) {
+        // A table can be inside the row of another one.
+        tableRows.entrySet().stream().sorted(Comparator.comparingInt(entry -> entry.getKey().size())).forEach(entry -> {
+            var records = new HashMap<List<String>, Map<?, ?>>();
+            collectRecords(written, records);
+            var items = writtenItems(written, records, entry.getKey());
+            entry.getValue().forEach((index, path) -> {
+                if (index < items.size() && !path.isEmpty()) {
+                    markLike(items.get(index), read(markedData, path));
+                }
+            });
+        });
+    }
+
+    /** Marks a record like the earlier one, also the records inside it, which a table leaves in their place. */
+    @SuppressWarnings("unchecked")
+    private static void markLike(@Nullable Object written, @Nullable Object marked) {
+        if (written instanceof Map<?, ?> map && marked instanceof Map<?, ?> markedMap) {
+            if (markedMap.containsKey(EARLIER_PATH)) {
+                ((Map<String, Object>) map).put(EARLIER_PATH, markedMap.get(EARLIER_PATH));
+            }
+            markedMap.forEach((key, value) -> markLike(map.get(key), value));
+        } else if (written instanceof List<?> items && marked instanceof List<?> markedItems) {
+            for (var index = 0; index < items.size() && index < markedItems.size(); index++) {
+                markLike(items.get(index), markedItems.get(index));
+            }
+        }
+    }
+
+    /** The items of an array in the result, where the records around it can have other positions than before. */
+    @Nonnull
+    private List<?> writtenItems(@Nonnull Map<String, Object> written, @Nonnull Map<List<String>, Map<?, ?>> records, @Nonnull List<String> arrayPath) {
+        var record = nearestRecord(arrayPath);
+        return read(record == null ? written : records.get(record), arrayPath.subList(record == null ? 0 : record.size(), arrayPath.size()))
+                instanceof List<?> items ? items : List.of();
+    }
+
+    /** The path from the mark of a record, or {@code null} without one. */
+    @Nullable
+    private static List<String> earlierPath(@Nullable Object item) {
+        return item instanceof Map<?, ?> map && map.get(EARLIER_PATH) instanceof List<?> path ? path.stream().map(String::valueOf).toList() : null;
     }
 
     private void collectRecords(@Nullable Object value, @Nonnull Map<List<String>, Map<?, ?>> records) {
         if (value instanceof Map<?, ?> map) {
-            if (map.get(EARLIER_PATH) instanceof List<?> path) {
-                var earlierPath = path.stream().map(String::valueOf).toList();
-                if (records.put(earlierPath, map) != null) {
-                    affect(earlierPath);
-                }
+            var earlierPath = earlierPath(map);
+            if (earlierPath != null && records.put(earlierPath, map) != null) {
+                affect(earlierPath);
             }
             map.values().forEach(entry -> collectRecords(entry, records));
         } else if (value instanceof List<?> list) {
@@ -386,11 +581,11 @@ final class DataReviewWriteCheck {
         var fields = writesAt(path);
         if (!fields.isEmpty()) {
             // Several fields can have the same data key. The reviewed data win over the internal information, but nobody
-            // would notice that one reviewed field undoes the correction of another one. Fields can also address parts of
-            // the value.
+            // would notice that one reviewed field undoes the correction of another one. In the records of a table, this also
+            // applies to the internal information. Fields can also address parts of the value.
             if (!outerPaths.contains(path) && (fields.stream().noneMatch(field -> field.shows(written))
-                    || fields.stream().anyMatch(field -> field.isReviewed() && !field.shows(written) && !field.shows(earlier)))) {
-                fields.forEach(field -> affected.add(field.label()));
+                    || fields.stream().anyMatch(field -> (field.isReviewed() || isInTable(path)) && !field.shows(written) && !field.shows(earlier)))) {
+                affect(fields, path);
             }
         } else if (computedPaths.contains(pattern(path))) {
             // The function has computed the value.
@@ -420,26 +615,50 @@ final class DataReviewWriteCheck {
 
     private void compareNewRows(@Nonnull Map<String, Object> written, @Nonnull Map<List<String>, Map<?, ?>> records) {
         var usedItems = new HashMap<List<String>, Set<Integer>>();
+        // The keys of the items that new rows fill.
+        var knownKeys = new HashMap<List<String>, Set<String>>();
         newRows.forEach((row, writtenFields) -> {
             var fields = writtenFields.stream().filter(field -> field.value() != null).toList();
             if (fields.isEmpty()) {
                 return;
             }
             var arrayPath = row.arrayPath();
-            var record = nearestRecord(arrayPath);
-            var items = read(record == null ? written : records.get(record), arrayPath.subList(record == null ? 0 : record.size(), arrayPath.size()))
-                    instanceof List<?> list ? list : List.of();
+            var items = writtenItems(written, records, arrayPath);
             // New rows of several lists can be the same record.
             var used = usedItems.computeIfAbsent(append(arrayPath, row.listKey()), key -> new HashSet<>());
             for (var index = 0; index < items.size(); index++) {
                 var item = items.get(index);
-                if (!used.contains(index) && !(item instanceof Map<?, ?> map && map.containsKey(EARLIER_PATH)) && contains(item, fields, arrayPath.size() + 1)) {
+                if (!used.contains(index) && earlierPath(item) == null && contains(item, fields, arrayPath.size() + 1)) {
                     used.add(index);
+                    knownKeys.computeIfAbsent(append(arrayPath, String.valueOf(index)), key -> new HashSet<>())
+                            .addAll(fields.stream().map(field -> field.path().get(arrayPath.size() + 1)).toList());
                     return;
                 }
             }
-            fields.forEach(field -> affected.add(field.label()));
+            affect(fields, arrayPath);
         });
+        findUnknownRecords(written, List.of(), knownKeys);
+    }
+
+    /**
+     * Other fields can still have the row that somebody removed from a table, and write it into a record that nobody added.
+     *
+     * @param knownKeys the keys that new rows fill, by the path of the array followed by the place of the item
+     */
+    private void findUnknownRecords(@Nullable Object value, @Nonnull List<String> path, @Nonnull Map<List<String>, Set<String>> knownKeys) {
+        if (value instanceof Map<?, ?> map) {
+            map.forEach((key, entry) -> findUnknownRecords(entry, append(path, String.valueOf(key)), knownKeys));
+        } else if (value instanceof List<?> items) {
+            for (var index = 0; index < items.size(); index++) {
+                var item = items.get(index);
+                if (earlierPath(item) instanceof List<String> recordPath) {
+                    findUnknownRecords(item, recordPath, knownKeys);
+                } else if (isInTable(path) && ComparableElementValue.of(item) instanceof Map<?, ?> record
+                        && !knownKeys.getOrDefault(append(path, String.valueOf(index)), Set.of()).containsAll(record.keySet())) {
+                    affect(path);
+                }
+            }
+        }
     }
 
     /** @param start the length of the path to the item */
@@ -512,6 +731,17 @@ final class DataReviewWriteCheck {
     /** Names the fields that address the path or, if there are none, the closest data around it. */
     private void affect(@Nonnull List<String> path) {
         affected.addAll(prefixes(path).map(prefix -> labels.get(pattern(prefix))).filter(Objects::nonNull).findFirst().orElse(Set.of(path.getFirst())));
+    }
+
+    /** Whether a table shares the record around the path with other fields. */
+    private boolean isInTable(@Nonnull List<String> path) {
+        return prefixes(path).anyMatch(tableRows::containsKey);
+    }
+
+    /** Names the fields and, if they share the records of a table, all fields of these records, because they contradict each other. */
+    private void affect(@Nonnull List<Write> fields, @Nonnull List<String> path) {
+        fields.forEach(field -> affected.add(field.label()));
+        prefixes(path).filter(tableRows::containsKey).forEach(this::affect);
     }
 
     @Nonnull

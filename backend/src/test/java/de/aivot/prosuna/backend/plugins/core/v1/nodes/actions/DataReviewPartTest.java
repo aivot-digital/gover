@@ -26,6 +26,9 @@ class DataReviewPartTest {
         assertOpen(1, "Kim A 1, Robin B 2", "Kim - 1, Robin B 2", "Kim - 1, Robin - 2");
         assertOpen(1, "Kim A 1, Robin A 1", "Robin A 1, Robin A 1", "Robin A 1, Bobby A 1");
         assertOpen(1, "Kim A 1, Robin A 1", "Robin A 1, Robin A 1", "Robin A 1");
+        // Another row that takes the place of the corrected one and has the same city.
+        assertOpen(1, "Ada A 1, Kim A 2", "Ada A 1, Kimberly A 2", "Kimberly B 2, Tom A 3");
+        assertOpen(1, "Ada A 1, Kim A 2", "Ada A 1, Kimberly A 2", "Kimberly B 9, Tom A 2");
         // Rows that somebody removed, added, moved or emptied.
         assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2", "Bobby B 2");
         assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2", "Robin B 2, Kim A 9");
@@ -86,6 +89,29 @@ class DataReviewPartTest {
         assertOpen(1, List.of(file("a", 1)), List.of(), List.of(file("b", 2)));
         assertOpen(0, List.of(file("a", 1)), List.of(file("b", 2)), List.of(file("a", 3)));
         assertEquals(List.of(), DataReviewPart.between("Kim", "Kimberly"));
+    }
+
+    @Test
+    void aPointOnAMapCountsAsAWhole() {
+        assertEquals(List.of(), DataReviewPart.between(Map.of("latitude", 52.1, "longitude", 10.1, "address", "Weg 1"), Map.of("latitude", 52.2, "longitude", 10.2, "address", "Weg 1")));
+        assertEquals(List.of(), DataReviewPart.between(null, Map.of("latitude", 52.2, "longitude", 10.2)));
+    }
+
+    @Test
+    void aCorrectionFollowsAChangeWithoutAnAnswer() {
+        var before = table("Ada A 1");
+        var corrected = table("Ada A 1, Kim B 2, Tom C 3");
+        var parts = DataReviewPart.between(before, corrected);
+        var moved = DataReviewPart.follow(parts, corrected, table("Bob D 4, Ada A 1, Kim B 2, Tom C 3"));
+        assertEquals(List.of(2, 3), moved.stream().map(DataReviewPart::index).toList());
+        assertEquals(1, DataReviewPart.stillInPlace(moved, table("Bob D 4, Ada A 1, Kim B 2, Tom C 3"), table("Bob D 4, Ada A 1, Tom C 3")).size());
+
+        // The rows are gone without an answer, so only an agreement settles them.
+        var gone = DataReviewPart.follow(parts, corrected, before);
+        assertEquals(List.of(-1, -1), gone.stream().map(DataReviewPart::index).toList());
+        assertEquals(gone, DataReviewPart.follow(gone, before, table("Bob D 4")));
+        assertEquals(gone, DataReviewPart.stillInPlace(gone, before, table("Bob D 4")));
+        assertEquals(parts, DataReviewPart.stillInPlace(parts, before, table("Bob D 4")));
     }
 
     @Test
