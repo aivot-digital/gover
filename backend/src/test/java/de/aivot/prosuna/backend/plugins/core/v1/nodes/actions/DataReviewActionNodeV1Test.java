@@ -141,6 +141,7 @@ import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -2179,6 +2180,96 @@ class DataReviewActionNodeV1Test {
                         withoutEmptyValues(task.getProcessData().get("addresses")));
             }
         }
+    }
+
+    @Test
+    void editsOfTheSameDataThatContradictEachOtherAreRejectedWithTheirFields() throws Exception {
+        useChildren();
+        var others = new ReplicatingContainerLayoutElement();
+        others.setId("others");
+        others.setLabel("Haushalt");
+        others.setDestinationKey("children");
+        others.setChildren(List.of(text("otherName", "Rufname", "firstName")));
+        configuration.dataDefinition.addChild(others);
+        var children = List.of(Map.of("firstName", "Kim", "ref", 1), Map.of("firstName", "Robin", "ref", 2));
+        task.getProcessData().put("children", children);
+        var update = staffView().data().putLiteral(choice("name"), "correct").putLiteral(choice("children"), "correct").putLiteral(choice("others"), "correct");
+        rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+        var otherRows = ReplicatingContainerLayoutElement._formatValue(update.getLiteral("others"));
+        otherRows.forEach(row -> row.getValues().putLiteral(choice("otherName"), "correct"));
+        update.putLiteral("others", otherRows);
+
+        // Somebody removes Kim from one list only.
+        var removal = update.clone().putLiteral("others", otherRows.subList(1, 2)).putLiteral(choice("others"), "corrected").putLiteral(note("others"), "Ausgezogen");
+        assertUnsafe(removal, "Kinder", "Haushalt");
+
+        // Somebody corrects the name in one of the two lists.
+        putInRow(update, 0, "firstName", "Kimberly");
+        putInRow(update, 0, choice("firstName"), "corrected");
+        putInRow(update, 0, note("firstName"), "Laut Register");
+        assertUnsafe(update.clone(), "Kinder › Vorname", "Haushalt › Rufname");
+        assertEquals(children, task.getProcessData().get("children"));
+
+        // The same correction in both lists is saved.
+        otherRows.getFirst().getValues().putLiteral("otherName", "Kimberly").putLiteral(choice("otherName"), "corrected").putLiteral(note("otherName"), "Laut Register");
+        staffEvent(EVENT_ACCEPT, update.putLiteral("others", otherRows));
+        assertEquals(List.of(Map.of("firstName", "Kimberly", "ref", 1), children.getLast()), task.getProcessData().get("children"));
+    }
+
+    private void assertUnsafe(AuthoredElementValues update, String... labels) {
+        clearInvocations(attachmentService);
+        var message = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, update)).getMessage();
+        assertTrue(message.contains("lassen sich nicht zusammen speichern"), message);
+        for (var label : labels) {
+            assertTrue(message.contains("„" + label + "“"), message);
+        }
+        verify(attachmentService, never()).replace(anyLong(), any());
+        verify(attachmentService, never()).retain(anyLong(), any());
+    }
+
+    /**
+     * Applies random edits to lists that share arrays, and compares the complete data before and after the acceptance. It
+     * has to keep every record and every value that nobody removed or edited, or to reject edits that contradict each other
+     * without changing anything.
+     */
+    @Test
+    void randomEditsInListsThatShareArraysLoseNoData() throws Exception {
+        var problems = new ArrayList<String>();
+        var acceptedCount = 0;
+        var count = 80;
+        for (var seed = 0; seed < count; seed++) {
+            var edits = new SharedListEdits(seed);
+            var lists = edits.randomLists();
+            // The last list is internal in every other run, and a group can rate a list as a whole.
+            var reviewedCount = lists.size() - seed % 2;
+            var fields = new ArrayList<BaseFormElement>(lists.subList(0, reviewedCount));
+            if (seed % 3 == 0) {
+                fields.set(0, dynamic("firstGroup", "element.children", lists.getFirst()));
+            }
+            configuration.dataDefinition = group("data", fields.toArray(BaseFormElement[]::new));
+            configuration.internalInformation = reviewedCount == lists.size() ? null : group("internal", lists.getLast());
+            task.setProcessData(json(SharedListEdits.data())).setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>());
+
+            var update = staffView().data();
+            for (var list : lists) {
+                var isEdited = edits.edit(list, update, lists.indexOf(list) < reviewedCount);
+                if (list == lists.getFirst()) {
+                    SharedListEdits.rate(update, fields.getFirst(), fields.getFirst() == list ? edits.areRowsChanged() : isEdited);
+                }
+            }
+            var name = "Seed " + seed + ", " + configuration.dataDefinition.getChildren().size() + " reviewed: " + edits;
+            try {
+                staffEvent(EVENT_ACCEPT, update);
+                acceptedCount++;
+                edits.findProblems(task.getProcessData()).forEach(problem -> problems.add(name + problem + " in " + task.getProcessData()));
+            } catch (ResponseException e) {
+                if (!e.getMessage().contains("lassen sich nicht zusammen speichern") || !json(SharedListEdits.data()).equals(task.getProcessData())) {
+                    problems.add(name + e.getMessage());
+                }
+            }
+        }
+        assertEquals("", String.join("\n", problems));
+        assertTrue(acceptedCount > count / 3, "Only " + acceptedCount + " accepted");
     }
 
     private static List<Map<?, ?>> withoutEmptyValues(Object records) {

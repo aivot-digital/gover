@@ -293,7 +293,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 # Welches Ergebnis steht danach bereit?
 
-                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen. Das gilt auch für die internen Zusatzinformationen. Verwenden beide Bereiche denselben Datenschlüssel, gilt die geprüfte Angabe.
+                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen. Das gilt auch für die internen Zusatzinformationen. Verwenden beide Bereiche denselben Datenschlüssel, gilt die geprüfte Angabe. Zeigen mehrere Felder oder Listen dieselben Daten und widersprechen sich die Änderungen daran, speichert Prosuna die Entscheidung nicht und nennt die betroffenen Felder. So gehen keine Angaben unbemerkt verloren.
 
                 Hat die Prüfung Dateien ersetzt oder entfernt, arbeiten spätere Prozesselemente nur noch mit den aktuellen Anlagen. Frühere Dateien, die eingereicht oder an die andere Seite übergeben wurden, bleiben bis zur Löschung des Vorgangs erhalten. Sie sind im Vorgangsverlauf verlinkt. Von dort erreichen Sie alle früheren Stände auch über **„Im Prozessmodell ansehen“** und **„Anlagensätze anzeigen“**.
 
@@ -1605,6 +1605,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var definitions = new ArrayList<>(List.of(definition));
         var values = new EffectiveElementValues();
         var states = new ComputedElementStates();
+        var writeCheck = new DataReviewWriteCheck(earlierData);
         if (internalDefinition != null) {
             var internalInputs = runtimeInputs(internalDefinition, internalDerived);
             currentFiles.addAll(filesWithoutDataKey(internalInputs, internalValues));
@@ -1614,11 +1615,21 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             removeOtherData(internalInputs.getChildren(), earlierDataKeys, "", earlierValues);
             putMissingValues(internalInputs.getChildren(), processValues(internalInputs, earlierData), earlierValues);
             removeOtherLists(internalInputs.getChildren(), earlierInputs.getChildren(), earlierValues);
+            writeCheck.addForm(false, internalInputs.getChildren(), internalValues, earlierValues, earlierInputs.getChildren());
         }
         values.putAll(derived.getEffectiveValues());
         states.putAll(derived.getElementStates());
-        var processData = elementDataTransformService.buildUpdatedProcessData(definitions,
-                new DerivedRuntimeElementData(values, states), earlierData, earlierValues, earlierInputs.getChildren());
+        writeCheck.addForm(true, inputs.getChildren(), derived.getEffectiveValues(), earlierValues, earlierInputs.getChildren());
+        var finalData = new DerivedRuntimeElementData(values, states);
+        var affectedFields = writeCheck.findAffectedFields(elementDataTransformService.buildUpdatedProcessData(definitions,
+                finalData, writeCheck.markedData(), earlierValues, earlierInputs.getChildren()));
+        if (!affectedFields.isEmpty()) {
+            throw ResponseException.badRequest("Die Änderungen an " + quoted(affectedFields) + " lassen sich nicht zusammen speichern. "
+                    + "Damit keine Angaben verloren gehen oder sich unbemerkt ändern, wurde die Entscheidung nicht gespeichert. "
+                    + "Nehmen Sie Ihre letzten Änderungen an diesen Feldern zurück, zum Beispiel hinzugefügte oder entfernte Datensätze, und wiederholen Sie die Aktion. "
+                    + "Wenn die Meldung danach erneut erscheint, wenden Sie sich an die Person, die den Prozess modelliert hat.");
+        }
+        var processData = elementDataTransformService.buildUpdatedProcessData(definitions, finalData, earlierData, earlierValues, earlierInputs.getChildren());
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         var instanceId = context.getThisProcessInstance().getId();
         fileUploadMultipartInputService.replaceAttachments(instanceId, context.getThisTask().getId(),
