@@ -153,16 +153,16 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     const scrollContainerRef = useRef<HTMLDivElement>(undefined);
     const lastHandledHighlightSignalRef = useRef<number | undefined>(undefined);
 
-    // Whether the next edit also adapts the No-Code that uses its changed option values.
-    const adaptNoCode = useRef(false);
+    // Whether the next edit also adapts the usages of its changed option values.
+    const adaptUsages = useRef(false);
 
     /**
-     * No-Code compares with option values, so changed values would silently stop it from matching. The editor asks before
-     * it applies an edit, so that hosts which save every change immediately save the edit and the adapted No-Code at once.
-     * Returns false if the question was dismissed, so the edit must not be applied.
+     * No-Code and dependent selects compare with option values, so changed values would silently stop matching. The editor
+     * asks before it applies an edit, so that hosts which save every change immediately save the edit and the adapted usages
+     * at once. Returns false if the question was dismissed, so the edit must not be applied.
      */
     const confirmOptionValueChanges = async (base: AnyElement, updatedElement: AnyElement, theme: Theme): Promise<boolean> => {
-        adaptNoCode.current = false;
+        adaptUsages.current = false;
         const updated = base.id === value.id ? updatedElement : updatePanelDescendants(value, new Map([[base.id, updatedElement]]));
         const changes = findOptionValueChanges(value, updated);
         const {affected} = replaceOptionValues(updated, changes);
@@ -171,8 +171,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
         let adapt = true;
         const confirmed = await showConfirm({
             theme,
-            title: 'No-Code-Ausdrücke anpassen?',
-            confirmButtonText: 'Ausdrücke anpassen',
+            title: 'Verwendungen der Optionswerte anpassen?',
+            confirmButtonText: 'Verwendungen anpassen',
             alternativeButtonText: 'Ohne Anpassung übernehmen',
             onConfirmAlternative: () => { adapt = false; },
             children: (
@@ -185,24 +185,31 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                             </li>
                         )))}
                     </ul>
-                    <Typography>Die bisherigen Werte stehen noch in No-Code-Ausdrücken dieser Formularelemente:</Typography>
+                    <Typography>Diese Formularelemente verwenden noch die bisherigen Werte:</Typography>
                     <ul>
-                        {affected.map((element) => <li key={element.id}>{generateComponentTitle(element)}</li>)}
+                        {affected.map(({element, inNoCode, inGroupValues}) => (
+                            <li key={element.id}>
+                                {generateComponentTitle(element)} ({[
+                                    ...(inNoCode ? ['No-Code-Ausdrücke'] : []),
+                                    ...(inGroupValues ? ['Gruppenwerte'] : []),
+                                ].join(', ')})
+                            </li>
+                        ))}
                     </ul>
                     <Typography>
-                        Passen Sie die Ausdrücke an, damit sie sich weiterhin auf dieselben Optionen beziehen.
+                        Passen Sie die Verwendungen an, damit sie sich weiterhin auf dieselben Optionen beziehen.
                         Low-Code-Skripte werden nicht angepasst.
                     </Typography>
                 </>
             ),
         });
-        adaptNoCode.current = confirmed && adapt;
+        adaptUsages.current = confirmed && adapt;
         return confirmed;
     };
 
     const applyEdit = (updated: T) => {
-        const edited = adaptNoCode.current ? replaceOptionValues(updated, findOptionValueChanges(value, updated)).tree : updated;
-        adaptNoCode.current = false;
+        const edited = adaptUsages.current ? replaceOptionValues(updated, findOptionValueChanges(value, updated)).tree : updated;
+        adaptUsages.current = false;
         onChange(edited);
     };
 

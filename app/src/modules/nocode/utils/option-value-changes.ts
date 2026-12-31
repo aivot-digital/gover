@@ -1,5 +1,7 @@
 import {ConditionOperator} from '../../../data/condition-operator';
+import {ElementType} from '../../../data/element-type/element-type';
 import {type AnyElement} from '../../../models/elements/any-element';
+import {OptionsSourceType} from '../../../models/elements/form/input/options-source-type';
 import {type NoCodeParameterOption} from '../../../models/dtos/no-code-operator-details-dto';
 import {isNoCodeExpression, isNoCodeReference, isNoCodeStaticValue} from '../../../models/functions/no-code-expression';
 import {type ConditionSet} from '../../../models/functions/conditions/condition-set';
@@ -121,11 +123,42 @@ const VALUE_CHECKS: Record<string, [FixedValueUpdate, FixedValueUpdate]> = {
 /** The conditions of legacy rules that compare with an option value. Select and list fields support no others with a value. */
 const LEGACY_VALUE_CHECKS = [ConditionOperator.Equals, ConditionOperator.NotEquals, ConditionOperator.Includes, ConditionOperator.NotIncludes];
 
-/** A fixed value belongs to an option if a function compares it with a reference to the element of the option. */
-export function replaceOptionValues<T extends AnyElement>(root: T, changes: OptionValueChanges): {tree: T; affected: AnyElement[]} {
+/** An element that still used the old values. */
+export interface OptionValueUsage {
+    element: AnyElement;
+    inNoCode: boolean;
+    inGroupValues: boolean;
+}
+
+/**
+ * Replaces the values in No-Code and in the group values of dependent selects.
+ * A fixed value in No-Code belongs to an option if a function compares it with a reference to the element of the option.
+ */
+export function replaceOptionValues<T extends AnyElement>(root: T, changes: OptionValueChanges): {tree: T; affected: OptionValueUsage[]} {
     const tree = structuredClone(root);
-    const affected = flattenElements(tree).filter((element) => replaceInExpressions({...element, children: undefined}, changes));
+    const affected = flattenElements(tree)
+        .map((element) => ({
+            element,
+            inNoCode: replaceInExpressions({...element, children: undefined}, changes),
+            inGroupValues: replaceInGroupValues(element, changes),
+        }))
+        .filter(({inNoCode, inGroupValues}) => inNoCode || inGroupValues);
     return {tree, affected};
+}
+
+/** Changes the group values in place and returns whether one was replaced. Those of a code list are not part of the element. */
+function replaceInGroupValues(element: AnyElement, changes: OptionValueChanges): boolean {
+    if (element.type !== ElementType.Select || (element.optionsSource ?? OptionsSourceType.Manual) !== OptionsSourceType.Manual) return false;
+    const newValues = changes.get(element.dependsOnSelectFieldId ?? '');
+    let replaced = false;
+    for (const option of element.options ?? []) {
+        if (typeof option === 'string') continue;
+        const group = newValues?.get(option.group ?? '');
+        if (group == null) continue;
+        option.group = group;
+        replaced = true;
+    }
+    return replaced;
 }
 
 /** Changes the expressions in place and returns whether a value was replaced. */

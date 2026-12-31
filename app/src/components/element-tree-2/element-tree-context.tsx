@@ -48,8 +48,8 @@ export interface ElementTreeContextType {
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
     applyPanelDraft?: (draft: ElementPanelDraft, element: AnyElement) => boolean;
     /**
-     * Asks whether No-Code follows changed option values. The answer applies to the next edit of the tree. Resolves to false
-     * if the edit must not be applied, because the question was dismissed.
+     * Asks whether No-Code and dependent selects follow changed option values. The answer applies to the next edit of the
+     * tree. Resolves to false if the edit must not be applied, because the question was dismissed.
      */
     confirmOptionValueChanges?: (base: AnyElement, updated: AnyElement, theme: Theme) => Promise<boolean>;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
