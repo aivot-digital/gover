@@ -96,6 +96,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.LowCodeActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.PdfActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.WriteExternalStorageActionNodeV1;
+import de.aivot.prosuna.backend.plugins.core.v1.payment.pmPaymentPaymentProviderDefinitionV1;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.WebDavStorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.plugins.form.v1.services.FormPaymentTransactionChangeListener;
 import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
@@ -257,6 +258,7 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -314,6 +316,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -2947,12 +2950,19 @@ class ProcessExecutionPostgresTest {
     }
 
     /** Requests a payment with the real services, like the payment elements do. */
-    private ProcessNodeExecutionResultExternalCall.Call requestPayment(PaymentProviderEntity provider, PaymentProviderDefinition definition) {
+    private ProcessNodeExecutionResultExternalCall.Call requestPayment(PaymentProviderEntity provider, PaymentProviderDefinition definition) throws ResponseException {
+        return requestPayment(provider, definition, DerivedRuntimeElementData.empty());
+    }
+
+    private ProcessNodeExecutionResultExternalCall.Call requestPayment(PaymentProviderEntity provider, PaymentProviderDefinition definition,
+                                                                       DerivedRuntimeElementData configuration) throws ResponseException {
+        var configurations = mock(PaymentProviderConfigurationService.class);
+        when(configurations.deriveConfiguration(provider, definition)).thenReturn(configuration);
         var definitions = mock(PaymentProviderDefinitionsService.class);
         when(definitions.getProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
         var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(), mock(ProsunaConfig.class), storedPayments,
                 mock(AuditService.class, RETURNS_DEEP_STUBS), definitions, mock(PaymentProviderRepository.class),
-                mock(PaymentProviderConfigurationService.class), transactions, new SimpleMeterRegistry()));
+                configurations, transactions, new SimpleMeterRegistry()));
         return context -> {
             var payload = new PaymentPayload();
             var payment = attempts.requestPayment(context, provider, payload, "https://prosuna.example/zahlung", prepared -> Map.of(), "Fehlgeschlagen.");
@@ -2979,6 +2989,66 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of("Vorgang manuell beendet", "Ergebnis nicht übernommen", "Zahlung prüfen"), historyTitles(id));
         assertNotice(id, "Zahlung prüfen", "mit der Request-ID „anfrage-1“");
         verify(communication, never()).sendMessageToEmail(anyString(), any());
+    }
+
+    /** pmPayment asks for a token first, so its request for the payment follows later on the same client thread. */
+    @Test
+    void noPaymentIsCreatedIfTheInstanceIsTerminatedDuringTheTokenRequest() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", exchange -> {
+            received.add(exchange.getRequestURI().getPath());
+            slow.entered.release();
+            try {
+                slow.answer.await();
+            } catch (InterruptedException exception) {
+                throw new IllegalStateException(exception);
+            }
+            var token = "{\"access_token\": \"geheim\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, token.length);
+            exchange.getResponseBody().write(token);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var secrets = mock(SecretService.class);
+            when(secrets.retrieve(any(UUID.class))).thenReturn(Optional.of(new SecretEntity()));
+            when(secrets.decrypt(any())).thenReturn("geheim");
+            var properties = new HttpServiceProperties();
+            properties.setConnectionTimeoutSeconds(5);
+            properties.setReadTimeoutSeconds(20);
+            var definition = spy(new pmPaymentPaymentProviderDefinitionV1(secrets, new HttpService(properties) {
+                @Nonnull
+                @Override
+                public HttpResponse<String> post(@Nonnull URI uri, @Nonnull String body, HttpServiceHeaders headers) throws HttpConnectionException {
+                    // The provider requires HTTPS, which the test server does not offer.
+                    return super.post(URI.create(uri.toString().replace("https:", "http:")), body, headers);
+                }
+            }));
+            var request = new XBezahldienstePaymentRequest();
+            request.setRandomRequestId();
+            doReturn(request).when(definition).createPaymentRequest(any(), any(), any(), anyString());
+            var url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var configuration = DerivedRuntimeElementData.empty();
+            configuration.getEffectiveValues().putAll(Map.of("oauthUrl", url + "/token", "clientId", "prosuna", "clientSecret", UUID.randomUUID().toString(),
+                    "originatorId", "formular", "endpointId", "stadtkasse", "paymentTransactionUrl", url));
+            slow.staffCall = requestPayment(paymentProvider(), definition, configuration);
+            var id = staffTask();
+            var sending = send(id);
+            assertTrue(slow.entered.tryAcquire(10, TimeUnit.SECONDS));
+            intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+
+            slow.answer.countDown();
+            assertEquals(HttpStatus.CONFLICT, failureOf(sending).getStatus());
+
+            assertEquals(List.of("/token"), received);
+            assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+            // Nothing was created, so staff do not have to look for a payment.
+            assertEquals(List.of("Vorgang manuell beendet", "Ausführung ohne Ergebnis beendet"), historyTitles(id));
+        } finally {
+            server.stop(0);
+        }
     }
 
     /** The confirmation finds a running instance, and ending the instance removes the request to resume the task. */
