@@ -15,7 +15,6 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.SubmitStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -24,6 +23,7 @@ import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.identity.controllers.IdentityController;
 import de.aivot.prosuna.backend.identity.constants.IdentityQueryParameterConstants;
+import de.aivot.prosuna.backend.identity.dtos.EmailIdentityConfirmationRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.EmailIdentityRequestDTO;
 import de.aivot.prosuna.backend.identity.dtos.IdentitySlotResponseDTO;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
@@ -60,6 +60,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -190,25 +191,17 @@ public class FormTriggerControllerV1 {
         var config = getConfigurationDetails(node, provider, execUser);
         var identitySlots = getIdentitySlots(node, identitySessionId, config);
 
-        var shouldObfuscateSteps = identitySlots
-                .stream()
-                .anyMatch(slot -> slot.getIsRequired()
-                        && !Boolean.TRUE.equals(slot.allowsEmail())
-                        && !slot.hasValidIdentity());
-
         var formLayout = config
                 .configuration()
                 .formLayout;
+        if (hidesFormContent(identitySlots)) {
+            formLayout = withoutFormContent(formLayout);
+        }
 
-        ElementStreamUtils.applyAction(formLayout, (element) -> {
-            element.removeInternalInformation();
-            if (shouldObfuscateSteps && element instanceof GenericStepElement stepElement) {
-                stepElement.setChildren(List.of());
-            }
-        });
+        ElementStreamUtils.applyAction(formLayout, BaseElement::removeInternalInformation);
 
         // Only return what the customer form needs. The node configuration in particular contains the unfiltered form
-        // layout, including the steps hidden above until the required identity is present, function code and internal
+        // layout, including the content hidden above until the required identity is present, function code and internal
         // notes of the process.
         return new RetrieveResponse(
                 formLayout,
@@ -259,6 +252,7 @@ public class FormTriggerControllerV1 {
             @Nullable @RequestParam(value = TEST_CLAIM_QUERY_PARAM, required = false) String testClaimAccessKey,
             @Nullable @CookieValue(value = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
             @Nonnull @Valid @RequestBody EmailIdentityRequestDTO request,
+            @Nonnull HttpServletRequest httpRequest,
             @Nonnull HttpServletResponse response
     ) throws ResponseException {
         var execUser = getExecUser(jwt);
@@ -273,7 +267,42 @@ public class FormTriggerControllerV1 {
                 identityId,
                 identitySessionId,
                 node.getId(),
-                request.emailAddress()
+                request.emailAddress(),
+                httpRequest.getRemoteAddr()
+        );
+        response.addCookie(IdentityCookieUtils.createIdentityCookie(result.identitySessionId()));
+        return result.slot();
+    }
+
+    @PostMapping("identities/{identityId}/email/verify/")
+    @Operation(
+            summary = "Confirm the email address of an identity",
+            description = "Confirm a directly entered email address with the one-time code sent to it. " +
+                    "A code expires after one hour or five failed attempts."
+    )
+    public IdentitySlotResponseDTO confirmEmailIdentity(
+            @Nullable @AuthenticationPrincipal Jwt jwt,
+            @Nonnull @PathVariable String processSlug,
+            @Nonnull @PathVariable String formSlug,
+            @Nonnull @PathVariable String identityId,
+            @Nullable @RequestParam(value = TEST_CLAIM_QUERY_PARAM, required = false) String testClaimAccessKey,
+            @Nullable @CookieValue(value = IdentityController.IDENTITY_COOKIE_NAME, required = false) String identitySessionId,
+            @Nonnull @Valid @RequestBody EmailIdentityConfirmationRequestDTO request,
+            @Nonnull HttpServletResponse response
+    ) throws ResponseException {
+        var execUser = getExecUser(jwt);
+        var process = getProcessEntity(processSlug);
+        var processVersion = getProcessVersionEntity(testClaimAccessKey, null, process, execUser);
+        var node = getProcessNodeEntity(formSlug, process, processVersion);
+        var formProvider = getProvider(node);
+        var config = getConfigurationDetails(node, formProvider, execUser);
+        var slot = getConfiguredIdentitySlot(config, identityId);
+        var result = identitySlotService.confirmEmailIdentity(
+                slot,
+                identityId,
+                identitySessionId,
+                node.getId(),
+                request.code()
         );
         response.addCookie(IdentityCookieUtils.createIdentityCookie(result.identitySessionId()));
         return result.slot();
@@ -334,6 +363,36 @@ public class FormTriggerControllerV1 {
                 identitySessionId,
                 node.getId()
         );
+    }
+
+    private static boolean hidesFormContent(@Nonnull List<IdentitySlotResponseDTO> identitySlots) {
+        return identitySlots.stream().anyMatch(IdentitySlotResponseDTO::hidesFormContent);
+    }
+
+    /**
+     * Keeps only the public metadata of a form. A new layout is created instead of clearing the configured one, so
+     * content that forms or their sections gain later stays hidden as well.
+     */
+    @Nonnull
+    private static FormLayoutElement withoutFormContent(@Nonnull FormLayoutElement formLayout) {
+        var publicLayout = new FormLayoutElement()
+                .setPublicTitle(formLayout.getPublicTitle())
+                .setTabTitle(formLayout.getTabTitle())
+                .setShowOnFormIndexPage(formLayout.getShowOnFormIndexPage());
+        publicLayout.setId(formLayout.getId());
+        return publicLayout;
+    }
+
+    /** The answers of the derivation and cost calculation also reveal content of the steps hidden by {@link #retrieve}. */
+    private void requireVisibleFormContent(
+            @Nonnull ProcessNodeEntity node,
+            @Nullable String identitySessionId,
+            @Nonnull ProcessNodeService.ProcessConfigurationDetails<FormTriggerConfigV1> config
+    ) throws ResponseException {
+        if (hidesFormContent(getIdentitySlots(node, identitySessionId, config))) {
+            // An identity session also ends while the form is being filled in.
+            throw ResponseException.badRequest("Für dieses Formular fehlt eine verpflichtende Identität. Laden Sie die Seite neu und geben Sie die Identität an.");
+        }
     }
 
     public record RetrieveResponse(
@@ -427,9 +486,9 @@ public class FormTriggerControllerV1 {
         var processVersion = getProcessVersionEntity(testClaimAccessKey, null, process, execUser);
         var node = getProcessNodeEntity(formSlug, process, processVersion);
 
-        FormTriggerConfigV1 config = processNodeService
-                .deriveConfiguration(node, formTriggerNodeV1, execUser, true)
-                .configuration();
+        var configurationDetails = getConfigurationDetails(node, formTriggerNodeV1, execUser);
+        requireVisibleFormContent(node, identitySessionId, configurationDetails);
+        FormTriggerConfigV1 config = configurationDetails.configuration();
 
         PaymentConfigElementValue paymentConfig = config.payment;
 
@@ -530,6 +589,7 @@ public class FormTriggerControllerV1 {
         var node = getProcessNodeEntity(formSlug, process, processVersion);
         var provider = getProvider(node);
         var config = getConfigurationDetails(node, provider, execUser);
+        requireVisibleFormContent(node, identitySessionId, config);
 
         var options = new ElementDerivationOptions()
                 .setSkipValuesForElementIds(skipValuesFor)

@@ -42,6 +42,10 @@ public class IdentityCacheEntity implements Serializable {
     private String uniqueIdFromIdentityProvider;
     @Nullable
     private String emailAddress;
+    /**
+     * Whether the person confirmed the directly entered email address with a code.
+     */
+    private boolean emailConfirmed;
     @Nonnull
     private String origin = "";
     @Nonnull
@@ -101,12 +105,12 @@ public class IdentityCacheEntity implements Serializable {
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) return false;
         IdentityCacheEntity that = (IdentityCacheEntity) o;
-        return Objects.equals(id, that.id) && Objects.equals(sessionId, that.sessionId) && Objects.equals(relatedProcessNodeId, that.relatedProcessNodeId) && Objects.equals(codeVerifier, that.codeVerifier) && type == that.type && Objects.equals(providerKey, that.providerKey) && Objects.equals(identityId, that.identityId) && Objects.equals(metadataIdentifier, that.metadataIdentifier) && Objects.equals(uniqueIdFromIdentityProvider, that.uniqueIdFromIdentityProvider) && Objects.equals(emailAddress, that.emailAddress) && Objects.equals(origin, that.origin) && Objects.equals(stateNonce, that.stateNonce) && Objects.equals(flowBindingHash, that.flowBindingHash) && providerTest == that.providerTest && Objects.equals(identityData, that.identityData) && Objects.equals(communicationProviderBindingId, that.communicationProviderBindingId) && Objects.equals(communicationProviderData, that.communicationProviderData);
+        return Objects.equals(id, that.id) && Objects.equals(sessionId, that.sessionId) && Objects.equals(relatedProcessNodeId, that.relatedProcessNodeId) && Objects.equals(codeVerifier, that.codeVerifier) && type == that.type && Objects.equals(providerKey, that.providerKey) && Objects.equals(identityId, that.identityId) && Objects.equals(metadataIdentifier, that.metadataIdentifier) && Objects.equals(uniqueIdFromIdentityProvider, that.uniqueIdFromIdentityProvider) && Objects.equals(emailAddress, that.emailAddress) && emailConfirmed == that.emailConfirmed && Objects.equals(origin, that.origin) && Objects.equals(stateNonce, that.stateNonce) && Objects.equals(flowBindingHash, that.flowBindingHash) && providerTest == that.providerTest && Objects.equals(identityData, that.identityData) && Objects.equals(communicationProviderBindingId, that.communicationProviderBindingId) && Objects.equals(communicationProviderData, that.communicationProviderData);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, sessionId, relatedProcessNodeId, codeVerifier, type, providerKey, identityId, metadataIdentifier, uniqueIdFromIdentityProvider, emailAddress, origin, stateNonce, flowBindingHash, providerTest, identityData, communicationProviderBindingId, communicationProviderData);
+        return Objects.hash(id, sessionId, relatedProcessNodeId, codeVerifier, type, providerKey, identityId, metadataIdentifier, uniqueIdFromIdentityProvider, emailAddress, emailConfirmed, origin, stateNonce, flowBindingHash, providerTest, identityData, communicationProviderBindingId, communicationProviderData);
     }
 
     // endregion
@@ -210,6 +214,15 @@ public class IdentityCacheEntity implements Serializable {
 
     public IdentityCacheEntity setEmailAddress(@Nullable String emailAddress) {
         this.emailAddress = emailAddress;
+        return this;
+    }
+
+    public boolean isEmailConfirmed() {
+        return emailConfirmed;
+    }
+
+    public IdentityCacheEntity setEmailConfirmed(boolean emailConfirmed) {
+        this.emailConfirmed = emailConfirmed;
         return this;
     }
 

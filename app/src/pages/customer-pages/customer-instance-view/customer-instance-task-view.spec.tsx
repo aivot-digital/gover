@@ -765,6 +765,7 @@ function createIdentitySlot(overrides?: Partial<IdentitySlot>): IdentitySlot {
         isOptional: false,
         isRequired: true,
         allowsEmail: true,
+        requiresEmailConfirmation: false,
         identityType: null,
         emailAddress: null,
         isReady: false,

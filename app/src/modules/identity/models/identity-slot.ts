@@ -36,6 +36,8 @@ export interface IdentitySlot {
     isOptional: boolean;
     isRequired: boolean;
     allowsEmail: boolean;
+    /** An email identity only becomes ready once its address was confirmed with a code sent by email. */
+    requiresEmailConfirmation: boolean;
     identityType: IdentityType | null;
     emailAddress: string | null;
     isReady: boolean;

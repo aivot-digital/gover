@@ -29,6 +29,7 @@ import de.aivot.prosuna.backend.storage.services.StorageProviderService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
 import de.aivot.prosuna.backend.user.services.UserService;
+import de.aivot.prosuna.backend.utils.FileFormatUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -51,6 +52,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -294,6 +296,8 @@ public class AssetController {
                 "Am angegebenen Pfad existiert bereits eine Datei."
         );
 
+        validateFileContent(filePath, newAssetFile);
+
         StorageDocument storedDocument;
         try {
             storedDocument = storageService
@@ -421,6 +425,7 @@ public class AssetController {
             }
 
             validateReplacementFileExtension(filePath, newAssetFile);
+            validateFileContent(filePath, newAssetFile);
 
             try {
                 storageService
@@ -1007,6 +1012,23 @@ public class AssetController {
 
         if (!existingExtension.equals(replacementExtension)) {
             throw ResponseException.badRequest("Der Dateiinhalt kann nur durch eine Datei mit derselben Dateiendung ersetzt werden.");
+        }
+    }
+
+    // Only the content is checked: this area also holds formats that uploads do not allow, such as SVG or CSS.
+    private static void validateFileContent(@Nonnull String filePath,
+                                            @Nonnull MultipartFile file) throws ResponseException {
+        var fileName = StringUtils.getLastPathSegment(filePath);
+        var extension = StringUtils.extractExtensionFromFileName(fileName).orElse("");
+        try {
+            if (!file.isEmpty() && !FileFormatUtils.matchesContent(extension, file)) {
+                throw ResponseException.badRequest(
+                        "Der Inhalt der Datei %s passt nicht zur Dateiendung. Öffnen Sie die Datei, speichern Sie sie im passenden Format und laden Sie sie erneut hoch.",
+                        StringUtils.quote(fileName)
+                );
+            }
+        } catch (IOException e) {
+            throw ResponseException.internalServerError(e, "Der Inhalt der Datei %s konnte nicht gelesen werden.", StringUtils.quote(fileName));
         }
     }
 
