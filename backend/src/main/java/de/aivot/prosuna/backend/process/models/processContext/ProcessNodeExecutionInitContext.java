@@ -49,6 +49,8 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     @Nonnull
     private final StepReporter stepReporter;
 
+    private boolean externalCallStarted;
+
     public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
                                            @Nonnull ProcessNodeEntity thisNode,
                                            @Nonnull ProcessInstanceEntity thisProcessInstance,
@@ -140,8 +142,16 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     @Nonnull
     public <T> T startExternalCall(@Nonnull Map<String, Object> nodeData, @Nonnull Supplier<T> call) throws ProcessNodeExecutionException {
         var started = new AtomicReference<T>();
-        externalCallStarter.start(nodeData, () -> started.set(call.get()));
+        externalCallStarter.start(nodeData, () -> {
+            externalCallStarted = true;
+            started.set(call.get());
+        });
         return Objects.requireNonNull(started.get());
+    }
+
+    /** Whether the element has done anything outside Prosuna. If its result cannot be stored, staff then have to check it. */
+    public boolean hasStartedExternalCall() {
+        return externalCallStarted;
     }
 
     /**

@@ -599,9 +599,8 @@ public class ProcessWorker {
                     task.getPreviousProcessInstanceTaskId(), task.getPreviousProcessNodeId(), result, task);
             processInstanceRepository.save(instance.setStatus(instanceStatus));
         } catch (ProcessNodeExecutionException exception) {
-            // The element knows what its own failure means. Otherwise it has succeeded, so its action has taken place.
-            logger.logException(outcome.failure() != null ? exception
-                    : ProcessHistoryExecutionNotices.withAdvice(exception, CHECK_EXTERNAL_ACTION));
+            // The element knows what its own failure means. Otherwise it has succeeded, so every call that it started has taken place.
+            logger.logException(outcome.failure() != null ? exception : outcome.withAdvice(exception));
             failExecutionLocked(instance.setStatus(instanceStatus), task, logger);
         }
         logger.logf(
@@ -632,11 +631,11 @@ public class ProcessWorker {
         // The failure of the element says whether its action has taken place, so it matters more than the storage error.
         var failure = outcome.failure() != null
                 ? outcome.failure().setAlreadyLogged(outcome.failureLogged())
-                : ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
+                : outcome.withAdvice(new ProcessNodeExecutionExceptionUnknown(
                         exception,
                         "Das Ergebnis des Prozesselements %s konnte nicht gespeichert werden.",
                         StringUtils.quote(pending.node().resolveName(pending.definition()))
-                ), CHECK_EXTERNAL_ACTION);
+                ));
         try {
             execution.inInstance(instanceId, () -> {
                 var instance = processInstanceRepository.findById(instanceId).orElseThrow(ResponseException::notFound);
@@ -679,8 +678,9 @@ public class ProcessWorker {
         var failure = outcome.failure();
         var name = StringUtils.quote(pending.node().resolveName(pending.definition()));
         var message = failure == null
-                ? ("Das Ergebnis des Prozesselements %s ist erst eingetroffen, nachdem die Aufgabe beendet war, und wurde nicht übernommen. "
-                        + "Eine externe Aktion, etwa ein Versand, kann trotzdem stattgefunden haben.").formatted(name)
+                ? "Das Ergebnis des Prozesselements %s ist erst eingetroffen, nachdem die Aufgabe beendet war, und wurde nicht übernommen."
+                        .formatted(name)
+                        + (outcome.hasStartedExternalCall() ? " Eine externe Aktion, etwa ein Versand, kann trotzdem stattgefunden haben." : "")
                 : "Die Ausführung des Prozesselements %s endete nach dem Ende der Aufgabe ohne Ergebnis. Grund: %s"
                         .formatted(name, Objects.requireNonNullElse(failure.getHistoryMessage(), failure.getMessage()));
         logger.logf(
@@ -1013,6 +1013,16 @@ public class ProcessWorker {
         @Nonnull
         private String discardTitle() {
             return failure == null ? "Ergebnis nicht übernommen" : "Ausführung ohne Ergebnis beendet";
+        }
+
+        private boolean hasStartedExternalCall() {
+            return context != null && context.hasStartedExternalCall();
+        }
+
+        /** An element can succeed without an external action, e.g. if it only assigns the review before a delivery. */
+        @Nonnull
+        private ProcessNodeExecutionException withAdvice(@Nonnull ProcessNodeExecutionException exception) {
+            return hasStartedExternalCall() ? ProcessHistoryExecutionNotices.withAdvice(exception, CHECK_EXTERNAL_ACTION) : exception;
         }
     }
 
