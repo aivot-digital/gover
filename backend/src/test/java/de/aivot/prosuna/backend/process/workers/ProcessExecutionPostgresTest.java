@@ -201,6 +201,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Covers what happens to locks, connections and stored states while an element runs outside a transaction. */
@@ -252,6 +254,8 @@ class ProcessExecutionPostgresTest {
     private ProcessInstanceRestartService restarts;
     private ProcessInstanceEventLogService eventLog;
     private ProcessInstanceAttachmentService storedAttachments;
+    private static final String CHECK_EXTERNAL_ACTION = "Eine externe Aktion, etwa eine Anfrage oder ein Versand, kann bereits stattgefunden haben. "
+            + "Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private volatile Runnable onUpload = () -> {};
     private boolean separateAttachmentSet;
     private final Set<String> storedFiles = ConcurrentHashMap.newKeySet();
@@ -434,7 +438,8 @@ class ProcessExecutionPostgresTest {
     void failureDuringALockStaysVisibleAndFailsTheInstanceAfterUnlocking(boolean whileStoringTheResult) throws Exception {
         var message = "Der Dienst hat nicht geantwortet. Eine Wiederholung kann zusätzliche Kosten verursachen.";
         if (whileStoringTheResult) {
-            message = "Für den Ausgangsport „Weiter“ des Prozesselements „Element“ fehlt eine Verbindung. Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition.";
+            message = "Für den Ausgangsport „Weiter“ des Prozesselements „Element“ fehlt eine Verbindung. Bitte prüfen Sie den Aufbau Ihrer Prozessdefinition. "
+                    + CHECK_EXTERNAL_ACTION;
             when(edges.findByFromNodeIdAndViaPort(any(), any())).thenReturn(Optional.empty());
         } else {
             slow.failure = new ProcessNodeExecutionExceptionTimeout(message);
@@ -714,6 +719,14 @@ class ProcessExecutionPostgresTest {
         consumer.consumeExecution(startRequest(id));
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
 
+        assertNoticeStaysAfterARestart(id, "Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.");
+    }
+
+    /** The history shows such a message for the next attempt, too. The marker also keeps its text in the export. */
+    private void assertNoticeStaysAfterARestart(long id, String message) throws Exception {
+        assertEquals(List.of(message), sql.queryForList("select message from process_instance_events where process_instance_id = ? "
+                + "and title = 'Prozessausführungsfehler' and details ->> 'executionNotice' = 'true'", String.class, id));
+
         restarts.restartFailedInstance(id, userId, () -> {});
         consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
         finishCalls();
@@ -722,8 +735,28 @@ class ProcessExecutionPostgresTest {
         var completed = sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id);
         var messages = eventLog.getHistoryEvents(id, ProcessHistoryEventScope.Task, completed, PageRequest.of(0, 20))
                 .map(ProcessInstanceEventLogDTO.Entry::message).getContent();
-        assertTrue(messages.contains("Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."),
-                messages.toString());
+        assertTrue(messages.contains(message), messages.toString());
+    }
+
+    /** The target system has processed the request, although its answer is lost. */
+    @Test
+    void fileResponseThatCannotBeStoredKeepsTheAdviceAfterARestart() throws Exception {
+        var config = runHttpElement(new HttpServiceProperties(), mock(AuthoredTargetHttpService.class,
+                call -> ResponseEntity.ok("Antwort".getBytes(StandardCharsets.UTF_8))));
+        config.httpMethod = "POST";
+        config.url = "https://example.org/";
+        config.responseConfig.responseBodyType = "file";
+        onUpload = () -> { throw new IllegalStateException("unexpected"); };
+        var id = instance(slowNodeId);
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(Set.of(), storedFiles);
+        onUpload = () -> {};
+        assertNoticeStaysAfterARestart(id, "Die als Datei empfangene HTTP-Antwort konnte nicht als Anlage zum Vorgang gespeichert werden. "
+                + "Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.");
+        assertEquals(1, storedFiles.size());
     }
 
     private HttpActionNodeV1Config runHttpElement(HttpServiceProperties properties, AuthoredTargetHttpService http) throws Exception {
@@ -1368,6 +1401,24 @@ class ProcessExecutionPostgresTest {
         assertEquals(1, slow.runs.get());
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
         assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        assertEquals(List.of("Das Ergebnis des Prozesselements „Element“ konnte nicht gespeichert werden. " + CHECK_EXTERNAL_ACTION), sql.queryForList(
+                "select message from process_instance_events where process_instance_id = ? and details ->> 'executionNotice' = 'true'", String.class, id));
+    }
+
+    /** Only the element knows whether its action has taken place, so the storage error must not replace its message. */
+    @Test
+    void failureThatCannotBeStoredKeepsItsMessage() throws Exception {
+        slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Dienst ist nicht erreichbar.");
+        var id = startSlowCall();
+        var unexpected = new IllegalStateException("unexpected");
+        doThrow(unexpected, unexpected, unexpected).doNothing().when(attachments).deleteAttachmentsOfAttempt(any());
+
+        finishCalls();
+
+        verify(attachments, times(4)).deleteAttachmentsOfAttempt(any());
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(List.of("Der Dienst ist nicht erreichbar."), sql.queryForList(
+                "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
     }
 
     /** Repeating to store such a response would only block an execution for a while and hide the reason from staff. */
@@ -1381,8 +1432,10 @@ class ProcessExecutionPostgresTest {
     void responseThatCanNeverBeStoredFailsTheTaskAtOnce(String responseType, String body, String target, String message) throws Exception {
         worker.storeRetryDelays = List.of(Duration.ofMinutes(1));
         if (target != null) outputMappings = Map.of("processedResponse", target);
+        var requested = new AtomicInteger();
         var config = runHttpElement(new HttpServiceProperties(), mock(AuthoredTargetHttpService.class,
-                call -> ResponseEntity.ok(body.getBytes(StandardCharsets.UTF_8))));
+                call -> ResponseEntity.ok((requested.incrementAndGet() == 1 ? body : "\"ok\"").getBytes(StandardCharsets.UTF_8))));
+        config.httpMethod = "POST";
         config.url = "https://example.org/";
         config.responseConfig.responseBodyType = responseType;
         var id = instance(slowNodeId);
@@ -1391,12 +1444,14 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
         assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
-        assertEquals(List.of(message), sql.queryForList(
-                "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
         // An invalid mapping does not lose the response.
         assertEquals(target == null ? null : body, sql.queryForObject(
                 "select node_data ->> 'processedResponse' from process_instance_tasks where process_instance_id = ?", String.class, id));
-        assertEquals("GET", sql.queryForObject("select node_data -> 'request' ->> 'method' from process_instance_tasks where process_instance_id = ?", String.class, id));
+        assertEquals("POST", sql.queryForObject("select node_data -> 'request' ->> 'method' from process_instance_tasks where process_instance_id = ?", String.class, id));
+
+        // The target system has answered, so it can have processed the request.
+        outputMappings = Map.of();
+        assertNoticeStaysAfterARestart(id, message + " " + CHECK_EXTERNAL_ACTION);
     }
 
     @Test

@@ -9,6 +9,8 @@ import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -159,10 +162,58 @@ class AuthoredTargetHttpServiceTest {
 
         var response = get(service, "/other-origin", HttpServiceHeaders.create().withAuthorizationBearer("geheim"), true);
 
-        // The JDK client drops the header, which the HTTP process element relies on for basic and bearer credentials.
+        // The client drops the header, which the HTTP process element relies on for basic and bearer credentials.
         assertEquals(200, response.getStatusCode().value());
         assertEquals(2, requests.get());
         assertEquals(Map.of(), receivedHeaders);
+    }
+
+    /** The rules of the JDK client, which followed the redirects before. */
+    @ParameterizedTest
+    @CsvSource({
+            "POST, 301, GET, ''", "POST, 302, GET, ''", "POST, 303, GET, ''", "POST, 307, POST, Inhalt", "POST, 308, POST, Inhalt",
+            "PUT, 301, PUT, Inhalt", "PUT, 302, PUT, Inhalt", "PUT, 303, GET, ''", "PUT, 307, PUT, Inhalt",
+    })
+    void request_ShouldFollowRedirectsLikeTheJdkClient(String method, int status, String nextMethod, String nextBody) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        server.createContext("/moved", exchange -> {
+            exchange.getResponseHeaders().add("Location", "target");
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.createContext("/target", exchange -> {
+            received.add(exchange.getRequestMethod());
+            received.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            received.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, 200, "ok".getBytes(StandardCharsets.UTF_8), false);
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        var response = service.request(HttpMethod.valueOf(method), uri("/moved"), "Inhalt",
+                HttpServiceHeaders.create().withAuthorizationBearer("geheim"), LIMIT, null, requests::incrementAndGet);
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals(List.of(nextMethod, nextBody, "Bearer geheim"), received);
+        assertEquals(2, requests.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/loop, 5", "ftp://127.0.0.1/, 1", ", 1"})
+    void request_ShouldReturnARedirectThatItDoesNotFollow(String location, int expectedRequests) throws Exception {
+        server.createContext("/loop", exchange -> {
+            requests.incrementAndGet();
+            if (location != null) exchange.getResponseHeaders().add("Location", location);
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        assertEquals(302, get(service, "/loop").getStatusCode().value());
+        assertEquals(expectedRequests, requests.get());
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
     }
 
     private ResponseEntity<byte[]> get(HttpService service, String path) throws HttpConnectionException {
@@ -173,8 +224,7 @@ class AuthoredTargetHttpServiceTest {
                                        String path,
                                        HttpServiceHeaders headers,
                                        boolean followRedirects) throws HttpConnectionException {
-        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
-        return service.request(HttpMethod.GET, uri, null, headers, LIMIT, null, followRedirects);
+        return service.request(HttpMethod.GET, uri(path), null, headers, LIMIT, null, followRedirects ? () -> {} : null);
     }
 
     private void respond(HttpExchange exchange, int status, byte[] body, boolean chunked) throws IOException {

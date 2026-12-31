@@ -390,6 +390,9 @@ class FitConnectSendJsonActionNodeV1Test {
         assertFalse(exception.getMessage().contains("Private diagnostic detail"));
         assertEquals("External service response: Private problem title: Private diagnostic detail (urn:test:problem)",
                 exception.getCause().getMessage());
+        assertEquals(exception.getMessage() + " Der JSON-Datensatz wurde bereits übergeben. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.",
+                exception.getHistoryMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
     }
 
     @Test

@@ -78,6 +78,7 @@ import java.security.KeyStore;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLHandshakeException;
 import javax.xml.stream.XMLStreamException;
@@ -148,6 +149,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML
     );
 
+    private static final String CHECK_BEFORE_REPETITION = "Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private static final String MULTIPART_ATTACHMENT_FIELD_NAME = "files";
     // For what the timeouts of the client leave out, e.g. resolving the host name.
     private static final Duration CALL_LIMIT_MARGIN = Duration.ofSeconds(10);
@@ -520,6 +522,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
         var readTimeoutSeconds = httpServiceProperties.getReadTimeoutSeconds();
 
+        // After a redirect, the first server has already received the request, whatever happens to the next one.
+        var redirected = new AtomicBoolean();
         ResponseEntity<byte[]> response;
         PreparedRequest request;
         try {
@@ -539,30 +543,29 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                             request.headers(),
                             maxResponseBytes,
                             clientCertificate,
-                            !sendsOtherCredentials
+                            sendsOtherCredentials ? null : () -> redirected.set(true)
                     )
             );
         } catch (HttpResponseTooLargeException e) {
             throw new ProcessNodeExecutionExceptionIO(
                     e,
-                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.",
+                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s. " + CHECK_BEFORE_REPETITION,
                     formatMegabytes(maxResponseBytes)
             ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (HttpConnectionException e) {
             var filteredHost = findCause(e, FilteredHostException.class);
             if (filteredHost != null) {
-                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                var blocked = new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
                         "Die Adresse %s ist für HTTP-Aufrufe aus Prozessen gesperrt, weil sie auf den Prosuna-Server selbst oder ein besonderes Netz verweist. Der Betrieb kann Adressbereiche mit PROSUNA_HTTP_ALLOWED_ADDRESSES freigeben.",
                         StringUtils.quote(filteredHost.getHost())
                 );
+                throw redirected.get() ? ProcessHistoryExecutionNotices.withAdvice(blocked, CHECK_BEFORE_REPETITION) : blocked;
             }
             // Without a connection, the target system cannot have received the request.
-            // shortcut: this includes an unreachable redirect target and, above, a blocked one, although the first server
-            // has already answered; let the client report the redirect if such targets matter.
-            if (findCause(e, ConnectException.class) != null
+            if (!redirected.get() && (findCause(e, ConnectException.class) != null
                     || findCause(e, HttpConnectTimeoutException.class) != null
-                    || findCause(e, SSLHandshakeException.class) != null) {
+                    || findCause(e, SSLHandshakeException.class) != null)) {
                 // The two-argument overload drops the cause; use the cause-preserving formatted overload.
                 throw new ProcessNodeExecutionExceptionIO(
                         e,
@@ -573,7 +576,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             throw new ProcessNodeExecutionExceptionIO(
                     e,
                     "%s",
-                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten. Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
+                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten. " + CHECK_BEFORE_REPETITION
             ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (InterruptedException | TimeoutException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -591,8 +594,20 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             );
         }
 
-        context.reportStep(ProcessTaskExecutionStep.ProcessingResponse);
-        var result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
+        ProcessNodeExecutionResult result;
+        try {
+            context.reportStep(ProcessTaskExecutionStep.ProcessingResponse);
+            result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
+        } catch (ProcessNodeExecutionException e) {
+            // With a client error, the target system says that it rejected the request.
+            if (response.getStatusCode().is4xxClientError() && !redirected.get()) throw e;
+            throw ProcessHistoryExecutionNotices.withAdvice(e, CHECK_BEFORE_REPETITION);
+        } catch (RuntimeException e) {
+            throw ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
+                    e,
+                    "Die Antwort der HTTP-Schnittstelle konnte nicht verarbeitet werden."
+            ), CHECK_BEFORE_REPETITION);
+        }
         // The history shows this address, so it leaves out the path, which can hold the credential of a webhook.
         result.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(result.getRuntimeData(),
                 Map.of("endpoint", safeUrl(origin(uri)))));
@@ -943,7 +958,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
                                 responseBytes
                         )
                 );
-            } catch (ResponseException e) {
+            } catch (ResponseException | RuntimeException e) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die als Datei empfangene HTTP-Antwort konnte nicht als Anlage zum Vorgang gespeichert werden."

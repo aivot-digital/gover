@@ -339,13 +339,13 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                     .filter(Objects::nonNull)
                     .map(problem -> "%s: %s (%s)".formatted(problem.getTitle(), problem.getDetail(), problem.getType()))
                     .collect(Collectors.joining("; "));
-            throw new ProcessNodeExecutionExceptionUnknown(
+            throw ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
                     new ExternalServiceResponseException(problems),
                     "FIT-Connect meldet für die Einreichung an den Zustellpunkt „%s“ in der Umgebung „%s“ den Status „%s“. Dieses Prozesselement setzt den Vorgang nur bei „Eingereicht (SUBMITTED)“ oder „Angenommen (ACCEPTED)“ fort.",
                     destinationId,
                     environmentName,
                     status.state()
-            );
+            ), "Der JSON-Datensatz wurde bereits übergeben. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.");
         }
 
         return ProcessNodeExecutionResultTaskCompleted
