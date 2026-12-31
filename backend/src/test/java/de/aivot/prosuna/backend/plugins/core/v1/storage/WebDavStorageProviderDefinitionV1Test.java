@@ -485,6 +485,27 @@ class WebDavStorageProviderDefinitionV1Test {
         assertNull(client.putUri);
     }
 
+    /** The file is at the target, so its details still belong into the result and the storage index. */
+    @Test
+    void readsWhatAnUploadHasCreatedAlthoughTheTaskHasEndedMeanwhile() throws Exception {
+        var client = new FakeWebDavClient();
+        client.propfindResponses.put("/", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/", true, 0L))));
+        client.propfindResponses.put("/akte.txt", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/akte.txt", false, 7L))));
+        var provider = createProvider(client, mock(KnownExtensionsService.class));
+        var config = createConfig();
+        config.baseUrl = "https://example.test/";
+        config.basePath = "/";
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (client.putUri != null) return false;
+            request.run();
+            return true;
+        })) {
+            assertEquals(7L, provider.storeDocument(config, "/akte.txt", new ByteArrayInputStream(new byte[7]), StorageItemMetadata.empty()).getSizeInBytes());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.retrieveDocument(config, "/akte.txt"));
+        }
+    }
+
     private static WebDavStorageProviderDefinitionV1.WebDavClient realClient() {
         return new WebDavStorageProviderDefinitionV1.WebDavClient("user", "password", httpProperties());
     }

@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -600,9 +601,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 } catch (ProcessNodeExecutionExceptionTaskConflict | RuntimeException e) {
                     // This file was not started, so without an earlier one nothing is at the target, not even a folder.
                     if (storagePaths.isEmpty()) throw e;
-                    if (e instanceof RuntimeException) throw storingFailed(row, file, e);
-                    var message = "Die Aufgabe wurde beendet, bevor alle Anlagen gespeichert waren. " + REMAINS_AT_TARGET;
-                    throw new ProcessNodeExecutionExceptionTaskConflict(message, message);
+                    if (e instanceof RuntimeException && !(e instanceof ExternalRequestGuard.RefusedException)) throw storingFailed(row, file, e);
+                    throw endedBeforeAllFilesWereStored();
                 }
 
                 storagePaths.add(storedDocument.getPathFromRoot());
@@ -654,6 +654,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
             );
         } catch (StorageService.StorageProviderChangedException e) {
             throw storageProviderChanged(row, file, e);
+        } catch (ExternalRequestGuard.RefusedException e) {
+            throw endedBeforeAllFilesWereStored();
         } catch (IOException | ResponseException | RuntimeException e) {
             throw storingFailed(row, file, e);
         }
@@ -668,6 +670,12 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 row.storageProviderId(),
                 REMAINS_AT_TARGET
         ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException endedBeforeAllFilesWereStored() {
+        var message = "Die Aufgabe wurde beendet, bevor alle Anlagen gespeichert waren. " + REMAINS_AT_TARGET;
+        return new ProcessNodeExecutionExceptionTaskConflict(message, message).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
     }
 
     /** Files that are stored together must not end up in different places. */
@@ -1245,6 +1253,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                 storageService.createFolder(storageProviderId, row.storageProvider().getLockVersion(), folderPath);
             } catch (StorageService.StorageProviderChangedException e) {
                 throw storageProviderChanged(row, file, e);
+            } catch (ExternalRequestGuard.RefusedException e) {
+                throw endedBeforeAllFilesWereStored();
             } catch (ResponseException | RuntimeException e) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,

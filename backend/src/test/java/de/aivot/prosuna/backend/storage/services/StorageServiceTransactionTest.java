@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.storage.services;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
@@ -38,9 +39,11 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 
@@ -248,6 +251,31 @@ class StorageServiceTransactionTest {
         var item = indexItems.findAll().getFirst();
         assertEquals(21L, item.getSizeInBytes());
         assertEquals(metadata("Erika"), item.getMetadata());
+    }
+
+    /** The file remains at the provider, so its entry must be correct even if nobody waits for the upload anymore. */
+    @Test
+    void theIndexIsCorrectedAlthoughTheTaskOfTheUploadHasEndedMeanwhile() throws Exception {
+        var ended = new AtomicBoolean();
+        afterUpload = size -> {
+            if (size != 7) return;
+            CompletableFuture.runAsync(() -> assertStores(21)).join();
+            ended.set(true);
+        };
+        doAnswer(call -> {
+            ExternalRequestGuard.beforeDispatch();
+            return Optional.of(stored.get());
+        }).when(definition).retrieveDocument(any(), anyString());
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (ended.get()) return false;
+            request.run();
+            return true;
+        })) {
+            service.storeDocument(1, "/report.pdf", new byte[7], StorageItemMetadata.empty());
+        }
+
+        assertEquals(21L, indexItems.findAll().getFirst().getSizeInBytes());
     }
 
     /** Another upload can replace the file again while its current state is read. */

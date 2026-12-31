@@ -629,7 +629,7 @@ public class StorageService {
             var indexedAt = findIndexedAt(provider, path);
             Optional<StorageDocument> storedDocument;
             try {
-                storedDocument = definition.retrieveDocument(config, path);
+                storedDocument = ExternalRequestGuard.followUp(() -> definition.retrieveDocument(config, path));
             } catch (StorageException e) {
                 throw wrapStorageException(e);
             }

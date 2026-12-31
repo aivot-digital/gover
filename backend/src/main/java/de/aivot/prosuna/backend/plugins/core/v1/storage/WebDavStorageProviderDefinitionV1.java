@@ -444,7 +444,7 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
 
         withWebDavPathContext(config, normalizedPath, () -> client(config).put(toWebDavUri(config, normalizedPath), data, mimeType));
 
-        return retrieveDocument(config, normalizedPath).orElseGet(() -> new StorageDocument(
+        return ExternalRequestGuard.followUp(() -> retrieveDocument(config, normalizedPath)).orElseGet(() -> new StorageDocument(
                 normalizedPath,
                 StringUtils.getLastPathSegment(normalizedPath),
                 0L,

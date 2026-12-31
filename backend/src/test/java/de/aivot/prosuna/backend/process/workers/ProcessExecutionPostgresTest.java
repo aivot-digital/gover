@@ -1155,6 +1155,27 @@ class ProcessExecutionPostgresTest {
     }
 
     /** The assignment of the manual mode is stored like before, and staff see the same data. */
+    /** Staff must know that the target can already hold folders and files, although a request was refused. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void historyNamesWhatRemainsAtTheTargetIfTheTaskEndsBeforeAnUpload(int uploadedFile) throws Exception {
+        runElement("storage", () -> {});
+        var id = instance(slowNodeId);
+        storeReceipts(id);
+        var read = new AtomicInteger();
+        when(definition.retrieveDocumentContent(any(), anyString())).thenAnswer(call -> {
+            if (read.incrementAndGet() == uploadedFile) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new ByteArrayInputStream(new byte[1]);
+        });
+        deliver(id);
+        finishCalls();
+
+        verify(definition).createFolder(any(), eq("/ablage/"));
+        assertEquals(uploadedFile == 1 ? List.of() : List.of("/ablage/1.pdf"), targetFiles);
+        assertEndedWithoutAResult(id, "Die Aufgabe wurde beendet, bevor alle Anlagen gespeichert waren. "
+                + "Bereits angelegte Ordner und gespeicherte Dateien bleiben am Ziel.");
+    }
+
     @Test
     void mailElementAssignsItsReviewWithoutSending() throws Exception {
         var sent = new AtomicInteger();

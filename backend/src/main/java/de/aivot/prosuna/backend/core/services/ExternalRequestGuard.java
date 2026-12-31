@@ -94,10 +94,21 @@ public final class ExternalRequestGuard {
 
     /** Runs a request that was checked under the lock this thread still holds. The gate would wait for that lock forever. */
     public static void withoutGate(@Nonnull Runnable request) {
+        followUp(() -> {
+            request.run();
+            return null;
+        });
+    }
+
+    /**
+     * Sends a request that only finishes one that was already sent, e.g. reads what an upload has created. The end of the
+     * task cannot undo the first request, so its result must still be recorded.
+     */
+    public static <T, E extends Exception> T followUp(@Nonnull Request<T, E> request) throws E {
         var gate = gate();
         GATE.set(CHECKED);
         try {
-            request.run();
+            return request.send();
         } finally {
             GATE.set(gate);
         }
