@@ -126,7 +126,7 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
      * @return the earlier place of each item, or -1 for a new one
      */
     @Nonnull
-    private static int[] origins(@Nonnull List<Object> before, @Nonnull List<Object> after) {
+    static int[] origins(@Nonnull List<Object> before, @Nonnull List<Object> after) {
         var places = new HashMap<Object, TreeSet<Integer>>();
         for (var index = 0; index < before.size(); index++) {
             places.computeIfAbsent(before.get(index), item -> new TreeSet<>()).add(index);
@@ -186,7 +186,7 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
     }
 
     @Nonnull
-    private static List<Object> items(@Nullable Object value) {
+    static List<Object> items(@Nullable Object value) {
         return value instanceof List<?> list ? list.stream().map(DataReviewPart::item).toList() : List.of();
     }
 
@@ -197,7 +197,7 @@ record DataReviewPart(@Nullable String entry, @Nullable Integer index, @Nullable
     }
 
     @Nonnull
-    private static Map<?, ?> entries(@Nullable Object item) {
+    static Map<?, ?> entries(@Nullable Object item) {
         return item instanceof Map<?, ?> map ? map : Map.of();
     }
 
