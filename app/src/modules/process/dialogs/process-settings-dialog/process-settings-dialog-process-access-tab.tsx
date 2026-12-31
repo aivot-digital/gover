@@ -1,4 +1,5 @@
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
+import {Permission} from '../../../../data/permissions/permission';
 import {VDepartmentShadowedEntity} from '../../../departments/entities/v-department-shadowed-entity';
 import {ProcessEntity} from '../../entities/process-entity';
 import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
@@ -42,6 +43,7 @@ const relevantPermissions: string[] = [
     'process_definition.read',
     'process_definition.update',
     'process_definition.audit',
+    Permission.PROCESS_DEFINITION_STATISTICS,
     'process_definition.publish.test',
     'process_definition.publish.local',
     'process_definition.publish.marketplace',

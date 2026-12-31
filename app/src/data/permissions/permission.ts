@@ -66,6 +66,7 @@ export enum Permission {
     PROCESS_DEFINITION_PUBLISH_MARKETPLACE = "process_definition.publish.marketplace",
     PROCESS_DEFINITION_PUBLISH_TEST = "process_definition.publish.test",
     PROCESS_DEFINITION_READ = "process_definition.read",
+    PROCESS_DEFINITION_STATISTICS = "process_definition.statistics",
     PROCESS_DEFINITION_UPDATE = "process_definition.update",
     PROCESS_INSTANCE_COMMUNICATION_EXTERNAL = "process_instance.communication.external",
     PROCESS_INSTANCE_COMMUNICATION_INTERNAL = "process_instance.communication.internal",

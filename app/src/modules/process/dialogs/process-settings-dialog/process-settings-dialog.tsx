@@ -2,9 +2,10 @@ import {ProcessEntity} from '../../entities/process-entity';
 import {ProcessVersionEntity} from '../../entities/process-version-entity';
 import {Alert, Box, Button, Dialog, DialogActions, DialogContent, Tab, Tabs, Typography} from '@mui/material';
 import {Permission} from '../../../../data/permissions/permission';
+import {ProcessStatisticsPanel} from '../../components/process-statistics';
 import {useHasDepartmentPermission, useHasProcessPermission} from '../../../permissions/hooks/use-permissions';
 import {DialogTitleWithClose} from '../../../../components/dialog-title-with-close/dialog-title-with-close';
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 import {VDepartmentShadowedApiService} from '../../../departments/services/v-department-shadowed-api-service';
 import {VDepartmentShadowedEntity} from '../../../departments/entities/v-department-shadowed-entity';
 import {useAppDispatch} from '../../../../hooks/use-app-dispatch';
@@ -71,16 +72,19 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
     const renderVersion = useRetainedDialogValue(open, version);
     const canUpdateProcess = useHasProcessPermission(renderProcess.id, Permission.PROCESS_DEFINITION_UPDATE);
     const canDeleteProcess = useHasProcessPermission(renderProcess.id, Permission.PROCESS_DEFINITION_DELETE);
+    const canViewStatistics = useHasProcessPermission(renderProcess.id, Permission.PROCESS_DEFINITION_STATISTICS);
+    const statisticsHintId = useId();
+    const statisticsHint = 'Für den Tab „Vorgangsaktivität“ benötigen Sie die Berechtigung „Vorgangsaktivität auswerten“';
     // Delegated process grants do not count: only the managing department decides who has access to the process.
     const canManageProcessAccess = useHasDepartmentPermission(renderProcess.departmentId, Permission.PROCESS_DEFINITION_UPDATE);
     const missingUpdatePermissionTooltip = formatMissingPermissionTooltip(Permission.PROCESS_DEFINITION_UPDATE);
     // Only users with a delegated update grant reach this tab without canManageProcessAccess, so do not claim the permission is missing.
     const managingDepartmentRequiredTooltip = `Zum Ändern der Prozessberechtigungen benötigen Sie die Berechtigung „Prozess bearbeiten“ (${Permission.PROCESS_DEFINITION_UPDATE}) in der verwaltenden Organisationseinheit des Prozesses oder systemweit.`;
-    const accessTabDisabledSx = !canUpdateProcess ? {
+    const disabledTabSx = {
         color: 'text.disabled',
         cursor: 'not-allowed',
         '&:hover': {color: 'text.disabled'},
-    } : undefined;
+    };
     const renderOnProcessChange = useRetainedDialogValue(open, onProcessChange);
     const renderOnVersionChange = useRetainedDialogValue(open, onVersionChange);
     const isSavingSettings = isSavingGeneralSettings || isSavingVersionSettings || isSavingProcessAccess || isSavingProcessInstanceAccessPreset;
@@ -145,9 +149,11 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
     };
 
     const handleTabChange = async (newValue: number): Promise<void> => {
-        // Access tabs use aria-disabled to keep permission tooltips reachable on hover.
+        // Restricted tabs use aria-disabled to keep permission tooltips reachable on hover.
         // ARIA does not prevent activation, so reject unauthorized tab changes here.
-        if (newValue === currentTab || isSavingSettings || ((newValue === 2 || newValue === 3) && !canUpdateProcess)) {
+        if (newValue === currentTab || isSavingSettings
+            || ((newValue === 2 || newValue === 3) && !canUpdateProcess)
+            || (newValue === 5 && !canViewStatistics)) {
             return;
         }
 
@@ -197,6 +203,13 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
 
         clearUnsavedChangesForTab(currentTab);
     };
+
+    useEffect(() => {
+        // Restoring the permission must not reopen statistics over an unsaved draft.
+        if (currentTab === 5 && !canViewStatistics) {
+            setCurrentTab(0);
+        }
+    }, [currentTab, canViewStatistics]);
 
     useEffect(() => {
         if (open) {
@@ -283,6 +296,7 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
                         borderBottomColor: 'divider',
                         minWidth: 0,
                         maxWidth: '100%',
+                        '& .MuiTab-root': {px: 1.5},
                     }}
                     value={currentTab}
                     onChange={(_, newValue) => {
@@ -307,7 +321,7 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
                         )}
                         aria-disabled={!canUpdateProcess}
                         tabIndex={!canUpdateProcess ? -1 : undefined}
-                        sx={accessTabDisabledSx}
+                        sx={!canUpdateProcess ? disabledTabSx : undefined}
                     />
                     <Tab
                         value={3}
@@ -319,12 +333,25 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
                         )}
                         aria-disabled={!canUpdateProcess}
                         tabIndex={!canUpdateProcess ? -1 : undefined}
-                        sx={accessTabDisabledSx}
+                        sx={!canUpdateProcess ? disabledTabSx : undefined}
                     />
                     <Tab
                         value={4}
                         label="Testprofile"
                         disabled={true}
+                    />
+                    <Tab
+                        value={5}
+                        aria-label="Vorgangsaktivität"
+                        aria-describedby={!canViewStatistics ? statisticsHintId : undefined}
+                        label={(
+                            <DisabledTooltip disabled={!canViewStatistics} title={`${statisticsHint} (${Permission.PROCESS_DEFINITION_STATISTICS}).`}>
+                                Vorgangsaktivität
+                            </DisabledTooltip>
+                        )}
+                        aria-disabled={!canViewStatistics}
+                        tabIndex={!canViewStatistics ? -1 : undefined}
+                        sx={!canViewStatistics ? disabledTabSx : undefined}
                     />
                 </Tabs>
 
@@ -337,13 +364,17 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
                 >
                     {
                         // The tooltips only appear on hover; this alert gives keyboard and screen-reader users the same reason.
-                        !canUpdateProcess &&
+                        !canUpdateProcess && currentTab !== 5 &&
                         <Alert
                             severity="info"
                             sx={{mb: 2}}
                         >
                             Sie können die Einstellungen einsehen. Zum Bearbeiten benötigen Sie die Berechtigung „Prozess bearbeiten“. Prozessberechtigungen und Standardrechte für neue Vorgänge sind nur mit dieser Berechtigung verfügbar.
                         </Alert>
+                    }
+                    {
+                        currentTab === 5 && canViewStatistics &&
+                        <ProcessStatisticsPanel processId={renderProcess.id}/>
                     }
                     {
                         currentTab === 0 &&
@@ -488,7 +519,19 @@ export function ProcessSettingsDialog(props: ProcessSettingsDialogProps) {
                         Zurücksetzen
                     </Button>
                 }
-                <Box sx={{flexGrow: 1}}/>
+                <Box sx={{flexGrow: 1}}>
+                    {!canViewStatistics && (
+                        // MUI skips aria-disabled tabs during keyboard navigation.
+                        <Typography
+                            id={statisticsHintId}
+                            variant="body2"
+                            color="text.secondary"
+                            sx={{display: 'none', '.MuiDialog-paper:has([role="tab"]:focus-visible) &': {display: 'block'}}}
+                        >
+                            {statisticsHint}.
+                        </Typography>
+                    )}
+                </Box>
                 <Button
                     onClick={handleClose}
                     disabled={isSavingSettings}

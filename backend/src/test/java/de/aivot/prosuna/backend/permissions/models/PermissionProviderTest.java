@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.permissions.DepartmentPermissionProvider;
 import de.aivot.prosuna.backend.permissions.permissions.PermissionSetPermissionProvider;
 import de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider;
+import de.aivot.prosuna.backend.process.permissions.ProcessPermissionProvider;
 import de.aivot.prosuna.backend.teams.permissions.TeamPermissionProvider;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -37,6 +38,18 @@ class PermissionProviderTest {
                 .anyMatch(node -> TeamPermissionProvider.TEAM_CREATE.equals(node.asText())));
         assertNotNull(json.get("domainRoleAssignmentHint"));
         assertTrue(json.has("systemRoleAssignmentHint"));
+    }
+
+    @Test
+    void shouldExposeProcessStatisticsForDomainRoles() {
+        var json = objectMapper.valueToTree(new ProcessPermissionProvider());
+        assertTrue(json.get("supportsDomainRoleAssignment").asBoolean());
+        var statistics = StreamSupport.stream(json.get("permissions").spliterator(), false)
+                .filter(node -> ProcessPermissionProvider.PROCESS_DEFINITION_STATISTICS.equals(node.get("permission").asText()))
+                .findFirst().orElseThrow();
+        assertTrue(statistics.get("description").asText().contains("„Prozess anzeigen“"));
+        assertTrue(StreamSupport.stream(json.get("excludedFromDomainRoleAssignment").spliterator(), false)
+                .noneMatch(node -> ProcessPermissionProvider.PROCESS_DEFINITION_STATISTICS.equals(node.asText())));
     }
 
     @Test

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     presetProps: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock('../../../permissions/hooks/use-permissions', () => ({
-    useHasProcessPermission: (_id: number, permission: string) => mocks.permissions.has(permission),
+    useHasProcessPermission: (id: number, permission: string) => id === 7 && mocks.permissions.has(permission),
     useHasDepartmentPermission: (id: number, permission: string) => id === 3 && mocks.managingDepartmentPermissions.has(permission),
 }));
 vi.mock('../../../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
@@ -50,6 +50,9 @@ vi.mock('./process-settings-dialog-process-access-tab', () => ({
 vi.mock('./process-settings-dialog-version-tab', () => ({
     ProcessSettingsDialogVersionTab: () => null,
 }));
+vi.mock('../../components/process-statistics', () => ({
+    ProcessStatisticsPanel: ({processId}: {processId: number}) => <div>Statistics for {processId}</div>,
+}));
 vi.mock('./process-settings-dialog-process-instance-access-preset-tab', () => ({
     ProcessSettingsDialogProcessInstanceAccessPresetTab: (props: Record<string, unknown>) => {
         mocks.presetProps = props;
@@ -57,8 +60,8 @@ vi.mock('./process-settings-dialog-process-instance-access-preset-tab', () => ({
     },
 }));
 
-function renderDialog() {
-    render(
+function dialog() {
+    return (
         <ProcessSettingsDialog
             open={true}
             onClose={vi.fn()}
@@ -67,8 +70,12 @@ function renderDialog() {
             onProcessChange={vi.fn()}
             onVersionChange={vi.fn()}
             onDeleteProcess={vi.fn()}
-        />,
+        />
     );
+}
+
+function renderDialog() {
+    return render(dialog());
 }
 
 describe('ProcessSettingsDialog', () => {
@@ -80,8 +87,51 @@ describe('ProcessSettingsDialog', () => {
         mocks.presetProps = undefined;
     });
 
+    it('shows statistics across versions with a statistics grant and no update permission', async () => {
+        mocks.permissions.add(Permission.PROCESS_DEFINITION_STATISTICS);
+        renderDialog();
+        await userEvent.click(screen.getByRole('tab', {name: 'Vorgangsaktivität'}));
+        expect(await screen.findByText('Statistics for 7')).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Speichern'})).not.toBeInTheDocument();
+    });
+
+    it('explains and blocks the statistics tab even with update permission', async () => {
+        mocks.permissions.add(Permission.PROCESS_DEFINITION_UPDATE);
+        const user = userEvent.setup();
+        renderDialog();
+        const tab = screen.getByRole('tab', {name: 'Vorgangsaktivität'});
+        expect(tab).toHaveAttribute('aria-disabled', 'true');
+        expect(tab).toHaveAccessibleDescription(/Berechtigung „Vorgangsaktivität auswerten“/);
+        await user.hover(screen.getByText('Vorgangsaktivität'));
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(Permission.PROCESS_DEFINITION_STATISTICS);
+        await user.click(tab);
+        expect(screen.getByRole('tab', {name: 'Allgemeine Einstellungen'})).toHaveAttribute('aria-selected', 'true');
+        expect(screen.queryByText('Statistics for 7')).not.toBeInTheDocument();
+    });
+
+    it('keeps unsaved general settings active when a revoked statistics grant returns', async () => {
+        mocks.permissions.add(Permission.PROCESS_DEFINITION_UPDATE);
+        mocks.permissions.add(Permission.PROCESS_DEFINITION_STATISTICS);
+        const {rerender} = renderDialog();
+        await userEvent.click(screen.getByRole('tab', {name: 'Vorgangsaktivität'}));
+        expect(await screen.findByText('Statistics for 7')).toBeVisible();
+
+        mocks.permissions.delete(Permission.PROCESS_DEFINITION_STATISTICS);
+        rerender(dialog());
+        expect(screen.queryByText('Statistics for 7')).not.toBeInTheDocument();
+        expect(screen.getByRole('tab', {name: 'Allgemeine Einstellungen'})).toHaveAttribute('aria-selected', 'true');
+        act(() => (mocks.generalProps?.onUnsavedChangesChange as (changed: boolean) => void)(true));
+
+        mocks.permissions.add(Permission.PROCESS_DEFINITION_STATISTICS);
+        rerender(dialog());
+        expect(screen.getByRole('tab', {name: 'Allgemeine Einstellungen'})).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByRole('button', {name: 'Speichern'})).toBeEnabled();
+        expect(screen.queryByText('Statistics for 7')).not.toBeInTheDocument();
+    });
+
     it('is read-only and blocks the access tabs without the update permission', () => {
         renderDialog();
+        expect(screen.getByRole('tab', {name: 'Vorgangsaktivität'})).toHaveAttribute('aria-disabled', 'true');
 
         // Keyboard and screen-reader users cannot reach the hover tooltips, so the alert must explain the restriction.
         expect(screen.getByRole('alert')).toHaveTextContent('Zum Bearbeiten benötigen Sie die Berechtigung „Prozess bearbeiten“.');

@@ -8,10 +8,14 @@ import InfoOutlined from '@aivot/mui-material-symbols-400-n25-outlined/Info';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
 import {setShowAboutProsunaDialog} from '../../../slices/shell-slice';
 import {getAboutProsunaLabel} from '../../../utils/app-info-utils';
+import {Permission} from '../../../data/permissions/permission';
+import {useHasSystemPermission} from '../../permissions/hooks/use-permissions';
+import {ProcessStatisticsPanel} from '../../process/components/process-statistics';
 
 export function SystemStatusPage() {
     const dispatch = useAppDispatch();
     const aboutProsunaLabel = getAboutProsunaLabel();
+    const canViewStatistics = useHasSystemPermission(Permission.PROCESS_DEFINITION_STATISTICS);
 
     return (
         <PageWrapper
@@ -39,6 +43,11 @@ export function SystemStatusPage() {
             >
                 <SystemInformation />
             </Paper>
+            {canViewStatistics && (
+                <Paper sx={{mt: 2, p: 2}}>
+                    <ProcessStatisticsPanel/>
+                </Paper>
+            )}
         </PageWrapper>
     );
 }
