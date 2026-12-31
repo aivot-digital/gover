@@ -842,6 +842,19 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aConfigurationSavedBeforeTheChoiceKeepsItsIdentity() throws Exception {
+        var derived = derivationService.derive(new ElementDerivationRequest(configurationLayout(),
+                new AuthoredElementValues().putLiteral("participantIdentityId", IDENTITY_ID), new ElementDerivationOptions(), executionData()), InputModeEvaluationContext.Runtime);
+
+        for (var fieldId : List.of("recipientMode", "participantIdentityId", "recipientEmailAddress", "newIdentities")) {
+            assertNull(derived.getElementStates().get(fieldId).getError(), fieldId);
+        }
+        var saved = ElementPOJOMapper.mapToPOJO(derived.getEffectiveValues(), DataReviewActionNodeV1Config.class);
+        assertEquals("existing", saved.recipientMode);
+        assertEquals(IDENTITY_ID, saved.participantIdentityId);
+    }
+
+    @Test
     void announcesOnlyTheIdentityOfANewParticipant() {
         assertTrue(node.getMetadata(nodeEntity, configuration, ProcessNodeDefinitionMetadata.empty()).forwardedIdentities().isEmpty());
 

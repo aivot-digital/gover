@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.DomainAndUserSelectInputElement;
@@ -7,8 +8,11 @@ import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToA
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
@@ -22,6 +26,11 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputE
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
 import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
@@ -32,6 +41,7 @@ import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryServi
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
@@ -46,6 +56,7 @@ import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
+import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.plugins.core.v1.payment.models.GiroPayCallbackResponse;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
@@ -83,6 +94,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEvent
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.services.AssignmentContextAssigneeResolverService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1234,6 +1246,23 @@ class PaymentRequestActionNodeV1Test {
         instance.getIdentities().put("payer", recipientIdentity());
         view = node.getStaffTaskView(staffContext(configuration, new ProcessExecutionData(), instance, preparedTask));
         assertTrue(view.layout().findChild("recipientEmailAddress", TextInputElement.class).isEmpty());
+    }
+
+    @Test
+    void configurationSavedBeforeTheChoice_KeepsItsIdentity() throws Exception {
+        var derived = new ElementDerivationService(new JavascriptEngineFactoryService(List.of()),
+                new NoCodeEvaluationService(List.of(new CommonOperatorsV1(null, null, null))), new ElementDataTransformService(),
+                new CodeListElementOptionsService(null, null), new AuthoredInputValueService(JsonMapperTestUtils.createMapper()),
+                new InputVariableResolver(), new AssetSelectionValidationService(mock(AssetRepository.class))
+        ).derive(new ElementDerivationRequest(node.getConfigurationLayout(configurationLayoutContext()),
+                new AuthoredElementValues().putLiteral("recipientIdentityId", RECIPIENT_IDENTITY_ID),
+                new ElementDerivationOptions(), new ProcessExecutionData()), InputModeEvaluationContext.Runtime);
+
+        for (var fieldId : List.of("recipientMode", "recipientIdentityId", "recipientEmailAddress", "newIdentities")) {
+            assertNull(derived.getElementStates().get(fieldId).getError(), fieldId);
+        }
+        assertEquals("existing", derived.getEffectiveValues().get("recipientMode"));
+        assertEquals(RECIPIENT_IDENTITY_ID, derived.getEffectiveValues().get("recipientIdentityId"));
     }
 
     @Test
