@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.workers;
 
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import de.aivot.prosuna.backend.PostgresTestDatabase;
@@ -39,6 +40,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.HttpJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.javascript.XRepositoryCodelistJavascriptV1;
+import de.aivot.prosuna.backend.plugins.core.v1.storage.WebDavStorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceEventLogDTO;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessEdgeEntity;
@@ -94,6 +96,10 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskPaymentService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.services.StorageProviderConfigurationService;
+import de.aivot.prosuna.backend.storage.services.StorageProviderDefinitionService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
@@ -136,9 +142,13 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -553,6 +563,64 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of("Running https://example.org/1"), sent);
         assertEquals(0, slow.runs.get());
         assertEndedBeforeTheNextRequest(id);
+    }
+
+    /** The storage provider loads its password before it can send a request, which takes a while. */
+    @Test
+    void noAttachmentIsReadIfTheTaskEndsWhileTheStorageProviderPreparesItsRequest() throws Exception {
+        var id = instance(slowNodeId);
+        var sent = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            sent.add(instanceStatus(id) + " " + exchange.getRequestURI());
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var end = new AtomicBoolean();
+            var secret = new SecretEntity();
+            var secrets = mock(SecretService.class);
+            when(secrets.retrieve(any(UUID.class))).thenAnswer(call -> {
+                if (end.get()) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+                return Optional.of(secret);
+            });
+            when(secrets.decrypt(secret)).thenReturn("password");
+            var connection = new HttpServiceProperties();
+            connection.setConnectionTimeoutSeconds(1);
+            connection.setReadTimeoutSeconds(5);
+            var providers = mock(StorageProviderRepository.class);
+            var provider = new StorageProviderEntity().setStorageProviderDefinitionKey("webdav").setStorageProviderDefinitionVersion(1);
+            when(providers.findById(1)).thenReturn(Optional.of(provider));
+            var webDav = new WebDavStorageProviderDefinitionV1(secrets, null, providers, connection);
+            var definitions = mock(StorageProviderDefinitionService.class);
+            when(definitions.retrieveProviderDefinition("webdav", 1)).thenReturn(Optional.of(webDav));
+            var config = new WebDavStorageProviderDefinitionV1.Config();
+            config.baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            config.basePath = "/";
+            config.username = "user";
+            config.passwordSecret = UUID.randomUUID().toString();
+            var configurations = mock(StorageProviderConfigurationService.class);
+            when(configurations.mapToConfig(provider, webDav)).thenReturn(config);
+            var storage = new StorageService(providers, definitions, configurations, null, null, null, null, DataSize.ofMegabytes(1));
+            slow.beforeRecording = () -> {
+                try {
+                    storage.getDocumentContent(1, "/erste.txt").close();
+                    end.set(true);
+                    storage.getDocumentContent(1, "/zweite.txt").close();
+                } catch (IOException | ResponseException exception) {
+                    throw new AssertionError(exception);
+                }
+            };
+
+            consumer.consumeExecution(startRequest(id));
+
+            assertEquals(List.of("Running /erste.txt"), sent);
+            assertEquals(0, slow.calls.get());
+            assertEndedBeforeTheNextRequest(id);
+        } finally {
+            server.stop(0);
+        }
     }
 
     /** Every request to the PDF service sends the whole file again. */
