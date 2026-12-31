@@ -255,7 +255,9 @@ export function ViewDispatcherComponent<T extends AnyElement>(props: Props<T>) {
         <ViewComponent
             {...props}
             element={element}
-            value={viewValue}
+            // A new field has no value until the first derivation returns null. Fields would take that change for an update
+            // from outside and drop what was typed meanwhile.
+            value={viewValue ?? null}
             setValue={setViewValue}
             onBlur={blurViewValue}
             errors={suppressErrors ? undefined : resolvedErrors}
