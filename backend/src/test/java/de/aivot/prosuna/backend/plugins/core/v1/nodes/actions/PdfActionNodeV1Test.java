@@ -57,7 +57,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -427,8 +426,8 @@ class PdfActionNodeV1Test {
                         .setStorageProviderId(11)
                         .setStoragePathFromRoot("templates/standardbrief.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/standardbrief.html"))
-                .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/standardbrief.html"))
+                .thenReturn(html.getBytes(StandardCharsets.UTF_8));
 
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(assetContext(assetKey)));
 
@@ -445,7 +444,7 @@ class PdfActionNodeV1Test {
                 "templateSourceSha256", DigestUtils.sha256Hex(html)
         )), result.getRuntimeData());
         verify(assetService).retrieve(assetKey);
-        verify(storageService).getDocumentContent(11, "templates/standardbrief.html");
+        verify(storageService).readDocument(11, "templates/standardbrief.html");
     }
 
     @Test
@@ -495,8 +494,8 @@ class PdfActionNodeV1Test {
         when(assetService.retrieve(assetKey)).thenReturn(Optional.of(
                 new AssetEntity().setKey(assetKey).setStorageProviderId(11).setStoragePathFromRoot("templates/test.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/test.html"))
-                .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/test.html"))
+                .thenReturn(html.getBytes(StandardCharsets.UTF_8));
         var configuration = assetConfiguration(assetKey);
         configuration.contentHtmlTemplate.setSlots(Map.of("text", "{{ $.input }}", "richtext", "{{ $.input }}"));
         var data = new ProcessExecutionData()

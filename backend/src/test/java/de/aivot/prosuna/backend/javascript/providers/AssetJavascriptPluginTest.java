@@ -9,7 +9,6 @@ import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -40,8 +39,8 @@ class AssetJavascriptPluginTest {
         try (var jsService = new JavascriptEngine(new AssetJavascriptV1(assetService, storageService))) {
             when(assetService.retrieve(ASSET_KEY))
                     .thenReturn(Optional.of(asset()));
-            when(storageService.getDocumentContent(11, "assets/greeting.txt"))
-                    .thenAnswer(invocation -> new ByteArrayInputStream(ASSET_CONTENT));
+            when(storageService.readDocument(11, "assets/greeting.txt"))
+                    .thenReturn(ASSET_CONTENT);
 
             var result = jsService.evaluateCode(new JavascriptCode().setCode("""
                     [

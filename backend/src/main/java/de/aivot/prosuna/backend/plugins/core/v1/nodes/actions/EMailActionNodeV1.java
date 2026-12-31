@@ -841,17 +841,14 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         var mailAttachments = new ArrayList<MailAttachmentBytes>();
         for (var attachmentSetDataKey : attachmentSetDataKeys) {
             for (var attachment : resolveProcessAttachmentsBySetDataKey(processInstance, attachmentSetDataKey)) {
-                try (var attachmentContent = storageService.getDocumentContent(
-                        attachment.getStorageProviderId(),
-                        attachment.getStoragePathFromRoot()
-                )) {
+                try {
                     var contentType = MediaTypeFactory
                             .getMediaType(attachment.getFileName())
                             .orElse(MediaType.APPLICATION_OCTET_STREAM);
                     mailAttachments.add(new MailAttachmentBytes(
                             attachment.getFileName(),
                             contentType,
-                            attachmentContent.readAllBytes()
+                            storageService.readDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot())
                     ));
                 } catch (IOException | ResponseException exception) {
                     throw new ProcessNodeExecutionExceptionInvalidConfiguration(

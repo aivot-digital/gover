@@ -42,6 +42,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -50,6 +51,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class StorageService {
@@ -57,6 +62,8 @@ public class StorageService {
     public static final String UNKNOWN_MIME_TYPE = "application/octet-stream";
     // Every further attempt requires that another upload to the same path was indexed since the previous one.
     private static final int INDEX_ATTEMPTS = 10;
+    /** How long reading a whole file into memory may take. */
+    private final Duration readLimit = Duration.ofMinutes(10);
 
     private final StorageProviderRepository storageProviderRepository;
     private final StorageProviderDefinitionService storageProviderDefinitionService;
@@ -438,6 +445,41 @@ public class StorageService {
             return ExternalRequestGuard.send(() -> definition.retrieveDocumentContent(config, normalizedPath));
         } catch (StorageException e) {
             throw wrapStorageException(e);
+        }
+    }
+
+    /** Reads a whole file, see {@link #readDocument(Integer, String, int)}. */
+    @Nonnull
+    public byte[] readDocument(@Nonnull Integer providerId, @Nonnull String path) throws ResponseException, IOException {
+        return readDocument(providerId, path, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Reads a file into memory, but at most the given number of bytes. A provider can stall in the middle of a file, and
+     * the limit of its client can end with the start of the answer. The file is therefore read within a time limit, so a
+     * task does not occupy its place for execution forever.
+     *
+     * @throws IOException if the file cannot be read, also if the limit has expired or this thread was interrupted
+     */
+    @Nonnull
+    public byte[] readDocument(@Nonnull Integer providerId, @Nonnull String path, int maxBytes) throws ResponseException, IOException {
+        try (var content = getDocumentContent(providerId, path)) {
+            var bytes = new FutureTask<>(() -> content.readNBytes(maxBytes));
+            Thread.ofVirtual().name("document-read").start(bytes);
+            try {
+                return bytes.get(readLimit.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException exception) {
+                throw new IOException("Das Lesen der Datei wurde nach %d Minuten abgebrochen.".formatted(readLimit.toMinutes()), exception);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Das Lesen der Datei wurde unterbrochen.", exception);
+            } catch (ExecutionException exception) {
+                if (exception.getCause() instanceof IOException failure) throw failure;
+                throw new IOException(exception.getCause());
+            } finally {
+                // Ends a read that still waits. Closing the file afterwards ends the request as well.
+                bytes.cancel(true);
+            }
         }
     }
 

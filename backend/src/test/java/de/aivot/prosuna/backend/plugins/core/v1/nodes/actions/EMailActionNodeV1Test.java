@@ -85,9 +85,7 @@ import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -550,8 +548,8 @@ class EMailActionNodeV1Test {
                 "documents"
         )).thenReturn(List.of(attachmentSet));
         when(processInstanceAttachmentService.findAllByAttachmentSetId(11)).thenReturn(List.of(attachment));
-        when(storageService.getDocumentContent(12, "/process/notice.pdf"))
-                .thenReturn(new ByteArrayInputStream(bytes));
+        when(storageService.readDocument(12, "/process/notice.pdf"))
+                .thenReturn(bytes);
 
         var result = assertInstanceOf(
                 ProcessNodeExecutionResultTaskCompleted.class,
@@ -836,7 +834,7 @@ class EMailActionNodeV1Test {
                 .thenReturn(List.of(new ProcessInstanceAttachmentSetEntity().setId(11)));
         when(processInstanceAttachmentService.findAllByAttachmentSetId(11)).thenReturn(List.of(
                 new ProcessInstanceAttachmentEntity().setFileName("notice.pdf").setStorageProviderId(12).setStoragePathFromRoot("/notice.pdf")));
-        when(storageService.getDocumentContent(12, "/notice.pdf")).thenReturn(new ByteArrayInputStream(new byte[1]));
+        when(storageService.readDocument(12, "/notice.pdf")).thenReturn(new byte[1]);
         var events = new CopyOnWriteArrayList<String>();
         doAnswer(call -> events.add("send")).when(mailService).sendMail(
                 any(), anyString(), any(), any(), anyString(), any(), any(), any(), any(), any());
@@ -1121,12 +1119,7 @@ class EMailActionNodeV1Test {
                 new ProcessInstanceAttachmentEntity().setFileName("notice-100%.pdf")
                         .setStorageProviderId(12).setStoragePathFromRoot("internal-path")
         ));
-        when(storageService.getDocumentContent(12, "internal-path")).thenReturn(new InputStream() {
-            @Override
-            public int read() throws IOException {
-                throw cause;
-            }
-        });
+        when(storageService.readDocument(12, "internal-path")).thenThrow(cause);
 
         var exception = assertThrows(
                 ProcessNodeExecutionExceptionInvalidConfiguration.class,

@@ -33,7 +33,6 @@ import org.springframework.core.NestedExceptionUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -191,7 +190,7 @@ class HtmlTemplateInputElementResolverTest {
     void resolveReportsTechnicalStorageFailuresAsIoErrors() throws Exception {
         var value = template("<p>Brief</p>");
         var failure = ResponseException.internalServerError("Storage diagnostic");
-        doThrow(failure).when(storageService).getDocumentContent(11, "templates/test.html");
+        doThrow(failure).when(storageService).readDocument(11, "templates/test.html");
 
         var error = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> resolver.resolvePreview(value, new ProcessExecutionData()));
@@ -223,8 +222,8 @@ class HtmlTemplateInputElementResolverTest {
                         .setStorageProviderId(11)
                         .setStoragePathFromRoot("templates/template.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/template.html"))
-                .thenReturn(new ByteArrayInputStream(templateHtml.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/template.html"))
+                .thenReturn(templateHtml.getBytes(StandardCharsets.UTF_8));
         when(assetService.createUrl(imageAssetKey))
                 .thenReturn("/api/public/assets/" + imageAssetKey + "/");
 
@@ -556,8 +555,8 @@ class HtmlTemplateInputElementResolverTest {
         when(assetService.retrieve(assetKey)).thenReturn(Optional.of(
                 new AssetEntity().setKey(assetKey).setStorageProviderId(11).setStoragePathFromRoot("templates/test.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/test.html"))
-                .thenAnswer(ignored -> new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/test.html"))
+                .thenReturn(html.getBytes(StandardCharsets.UTF_8));
         return new HtmlTemplateInputElementValue().setAssetKey(assetKey.toString()).setSlots(Map.of());
     }
 

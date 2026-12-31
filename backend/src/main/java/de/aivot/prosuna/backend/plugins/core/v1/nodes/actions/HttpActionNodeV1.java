@@ -1350,11 +1350,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
 
         for (var attachment : resolveProcessAttachmentsBySetDataKey(context, attachmentSetDataKey)) {
-            try (var attachmentContent = storageService.getDocumentContent(
-                    attachment.getStorageProviderId(),
-                    attachment.getStoragePathFromRoot()
-            )) {
-                var content = attachmentContent.readAllBytes();
+            try {
+                var content = storageService.readDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
                 publisher.addPart(fieldName, attachment.getFileName(), content);
 
                 var sentAttachment = new LinkedHashMap<String, Object>();

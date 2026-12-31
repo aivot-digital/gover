@@ -34,21 +34,37 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -134,6 +150,63 @@ class StorageServiceTest {
         verify(storageProviderDefinition, never()).retrieveDocumentContent(any(), any());
 
         assertSame(content, storageService.getDocumentContent(1, "/report.txt"));
+    }
+
+    /** The request timeout of the HTTP client of the JDK ends with the start of the answer. */
+    @Test
+    void aFileThatStallsIsGivenUp() throws Exception {
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+        ReflectionTestUtils.setField(storageService, "readLimit", Duration.ofMillis(300));
+        var released = new CountDownLatch(1);
+        var disconnected = new CountDownLatch(1);
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             var client = HttpClient.newHttpClient()) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = server.accept()) {
+                    connection.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na".getBytes(StandardCharsets.US_ASCII));
+                    connection.getOutputStream().flush();
+                    // The remaining bytes of the request, then the end of the connection.
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                    disconnected.countDown();
+                    released.await();
+                } catch (IOException | InterruptedException exception) {
+                    disconnected.countDown();
+                }
+            });
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + server.getLocalPort())).timeout(Duration.ofMillis(200)).build();
+            when(storageProviderDefinition.retrieveDocumentContent(any(), eq("/report.txt")))
+                    .thenAnswer(call -> client.send(request, HttpResponse.BodyHandlers.ofInputStream()).body());
+
+            var failure = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(IOException.class, () -> storageService.readDocument(1, "/report.txt")));
+
+            assertEquals("Das Lesen der Datei wurde nach 0 Minuten abgebrochen.", failure.getMessage());
+            assertTrue(disconnected.await(5, TimeUnit.SECONDS));
+            released.countDown();
+        }
+    }
+
+    @Test
+    void aFileIsReadUpToTheGivenSize() throws Exception {
+        var provider = createWritableProvider();
+        var failure = new IOException("unavailable");
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+        when(storageProviderDefinition.retrieveDocumentContent(any(), eq("/report.txt"))).thenAnswer(call -> new ByteArrayInputStream(new byte[]{1, 2, 3}));
+        when(storageProviderDefinition.retrieveDocumentContent(any(), eq("/broken.txt"))).thenReturn(new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw failure;
+            }
+        });
+
+        assertArrayEquals(new byte[]{1, 2, 3}, storageService.readDocument(1, "/report.txt"));
+        assertArrayEquals(new byte[]{1, 2}, storageService.readDocument(1, "/report.txt", 2));
+        assertSame(failure, assertThrows(IOException.class, () -> storageService.readDocument(1, "/broken.txt")));
     }
 
     /** An element that runs without a transaction stores its files after its task may have ended. */

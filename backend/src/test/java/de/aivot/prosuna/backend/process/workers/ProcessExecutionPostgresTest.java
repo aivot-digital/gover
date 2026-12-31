@@ -4,8 +4,10 @@ import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import de.aivot.prosuna.backend.PostgresTestDatabase;
+import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.asset.services.AssetContentResolverService;
+import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.audit.models.AuditLogPayload;
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
@@ -30,6 +32,8 @@ import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.StoragePathSelectorInputElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
@@ -201,6 +205,8 @@ import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -237,12 +243,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -286,6 +295,12 @@ class ProcessExecutionPostgresTest {
     private final ProcessNodeService nodeService = mock(ProcessNodeService.class);
     private final ProcessTaskMailService mails = mock(ProcessTaskMailService.class);
     private final AssignmentContextAssigneeResolverService assignees = mock(AssignmentContextAssigneeResolverService.class);
+    private final AssetService assets = mock(AssetService.class);
+    private final StorageProviderRepository providers = mock(StorageProviderRepository.class);
+    private final StorageProviderDefinitionService definitions = mock(StorageProviderDefinitionService.class);
+    @SuppressWarnings("unchecked")
+    private final StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
+    private Duration readLimit = Duration.ofMinutes(10);
     private final AuthoredTargetHttpService templateHttp = mock(AuthoredTargetHttpService.class);
     private final String userId = UUID.randomUUID().toString();
     private final List<String> storedFiles = new CopyOnWriteArrayList<>();
@@ -613,7 +628,7 @@ class ProcessExecutionPostgresTest {
         when(attachments.findAllByAttachmentSetId(set.getId())).thenReturn(List.of(new ProcessInstanceAttachmentEntity()
                 .setProcessInstanceId(id).setKey(UUID.randomUUID()).setFileName("beleg.pdf").setStorageProviderId(1).setStoragePathFromRoot("beleg.pdf")));
         var storage = mock(StorageService.class);
-        when(storage.getDocumentContent(1, "beleg.pdf")).thenAnswer(call -> new ByteArrayInputStream("%PDF-".getBytes(StandardCharsets.UTF_8)));
+        when(storage.readDocument(eq(1), eq("beleg.pdf"), anyInt())).thenReturn("%PDF-".getBytes(StandardCharsets.UTF_8));
         var sent = new CopyOnWriteArrayList<String>();
         var pdf = mock(HttpService.class);
         when(pdf.postMultipart(any(), any())).thenAnswer(call -> {
@@ -913,6 +928,61 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, pendingTransitions(id));
     }
 
+    /** The limit of the storage client ends with the first byte of a file. */
+    @ParameterizedTest
+    @CsvSource({"mail, Die Anlage „1.pdf“ konnte für den E-Mail-Versand nicht geladen werden.",
+            "pdf, Der Inhalt der HTML-Dokumentvorlage „3891538b-9058-4c3f-bb5b-0e318c77c70f“ konnte nicht geladen werden."})
+    void elementGivesUpAStalledFileAndSendsNothing(String element, String message) throws Exception {
+        readLimit = Duration.ofMillis(300);
+        var sent = new AtomicInteger();
+        var config = runElement(element, sent::incrementAndGet);
+        var id = instance(slowNodeId);
+        storeReceipts(id);
+        if (config instanceof EMailActionNodeV1.EMailActionNodeConfig mail) {
+            mail.attachmentSetDataKeys = List.of("belege");
+        } else if (config instanceof PdfActionNodeV1Config pdf) {
+            var key = UUID.fromString("3891538b-9058-4c3f-bb5b-0e318c77c70f");
+            when(assets.retrieve(key)).thenReturn(Optional.of(new AssetEntity().setKey(key).setStorageProviderId(2).setStoragePathFromRoot("/vorlage.html")));
+            pdf.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_ASSET_KEY;
+            pdf.contentHtmlTemplate = new HtmlTemplateInputElementValue().setAssetKey(key.toString());
+        }
+        var closed = new CountDownLatch(1);
+        when(definition.retrieveDocumentContent(any(), anyString())).thenReturn(new InputStream() {
+            private boolean started;
+
+            @Override
+            public int read() throws IOException {
+                if (!started) {
+                    started = true;
+                    return '<';
+                }
+                // As the HTTP client, this ignores the interruption and only ends once it is closed.
+                while (true) {
+                    try {
+                        closed.await();
+                        throw new IOException("closed");
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+
+            @Override
+            public void close() {
+                closed.countDown();
+            }
+        });
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> consumer.consumeExecution(startRequest(id)));
+
+        assertEquals(0, closed.getCount());
+        assertEquals(0, sent.get());
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(message, sql.queryForObject(
+                "select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
+        assertEquals("Das Lesen der Datei wurde nach 0 Minuten abgebrochen.", sql.queryForObject(
+                "select details ->> 'causeMessage' from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
+    }
+
     /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
     @Test
     void mailReviewGoesToThePersonWhoIsResponsibleForTheInstanceByThen() throws Exception {
@@ -1025,7 +1095,8 @@ class ProcessExecutionPostgresTest {
                 gotenberg.setHost("pdf.example");
                 gotenberg.setPort("3000");
                 slow.delegate = new PdfActionNodeV1(new PdfService(gotenberg, null, null, null, null, null, null, prosuna,
-                        null, null, null, null, http, null, null, new SimpleMeterRegistry()), templates, storedAttachments, sets, null, new HttpServiceProperties());
+                        null, null, null, null, http, null, null, new SimpleMeterRegistry()), templates, storedAttachments, sets,
+                        new HtmlTemplateInputElementResolver(assets, files(), templates), new HttpServiceProperties());
                 var pdf = new PdfActionNodeV1Config();
                 pdf.fileName = "Bescheid";
                 pdf.contentHtmlSource = PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE;
@@ -1053,7 +1124,7 @@ class ProcessExecutionPostgresTest {
                 when(departments.retrieve(1)).thenReturn(Optional.of(new VDepartmentShadowedEntity().setId(1).setName("Bürgerbüro")));
                 var system = mock(SystemService.class);
                 when(system.retrieveDefaultTheme()).thenReturn(new ThemeEntity());
-                slow.delegate = new EMailActionNodeV1(mailService, attachments, sets, null, assignees, processes, departments, null, system);
+                slow.delegate = new EMailActionNodeV1(mailService, attachments, sets, files(), assignees, processes, departments, null, system);
                 var mail = new EMailActionNodeV1.EMailActionNodeConfig();
                 mail.to = "erika@example.org";
                 mail.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
@@ -1064,7 +1135,7 @@ class ProcessExecutionPostgresTest {
                 yield mail;
             }
             default -> {
-                @SuppressWarnings("unchecked") StorageProviderDefinition<Object> definition = mock(StorageProviderDefinition.class);
+                var files = files();
                 when(definition.retrieveDocumentContent(any(), anyString())).thenAnswer(call -> new ByteArrayInputStream(new byte[1]));
                 when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
                 when(definition.createFolder(any(), anyString())).thenAnswer(call -> new StorageFolder(call.getArgument(1), "", List.of(), List.of(), false));
@@ -1074,20 +1145,7 @@ class ProcessExecutionPostgresTest {
                     storedFiles.add(path);
                     return new StorageDocument(path, path.substring(path.lastIndexOf('/') + 1), 1L, StorageItemMetadata.empty());
                 });
-                var provider = new StorageProviderEntity().setId(2).setName("Ablage").setStorageProviderDefinitionKey("test")
-                        .setStorageProviderDefinitionVersion(1).setType(StorageProviderType.External).setReadOnlyStorage(false)
-                        .setMaxFileSizeInBytes(0L).setMetadataAttributes(List.of());
-                var providers = mock(StorageProviderRepository.class);
-                when(providers.findById(2)).thenReturn(Optional.of(provider));
-                var definitions = mock(StorageProviderDefinitionService.class);
-                when(definitions.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
-                var configurations = mock(StorageProviderConfigurationService.class);
-                when(configurations.mapToConfig(provider, definition)).thenReturn(new Object());
-                var index = mock(StorageIndexItemRepository.class);
-                when(index.insertIfAbsent(any())).thenReturn(1);
-                slow.delegate = new WriteExternalStorageActionNodeV1(templates, attachments, sets, new StorageService(providers, definitions,
-                        configurations, index, mock(AssetRepository.class), mock(KnownExtensionsService.class),
-                        mock(AVService.class), transactions, DataSize.ofMegabytes(1)), providers, definitions);
+                slow.delegate = new WriteExternalStorageActionNodeV1(templates, attachments, sets, files, providers, definitions);
                 var row = new WriteExternalStorageActionNodeV1.WriteExternalStorageConfig();
                 row.attachmentSetDataKeys = List.of("belege");
                 row.storagePath = new StoragePathSelectorInputElementValue().setStorageProviderId(2).setPath("/ablage/");
@@ -1102,6 +1160,23 @@ class ProcessExecutionPostgresTest {
                 List.of(new ProcessNodePort("default", "Weiter", ""), new ProcessNodePort("output", "Weiter", "")), List.of(),
                 config instanceof EMailActionNodeV1.EMailActionNodeConfig mail ? ((EMailActionNodeV1) slow.delegate).getDeadlines(mail) : List.of()));
         return config;
+    }
+
+    /** The service of the storage provider with the ID 2. */
+    private StorageService files() throws Exception {
+        var provider = new StorageProviderEntity().setId(2).setName("Ablage").setStorageProviderDefinitionKey("test")
+                .setStorageProviderDefinitionVersion(1).setType(StorageProviderType.External).setReadOnlyStorage(false)
+                .setMaxFileSizeInBytes(0L).setMetadataAttributes(List.of());
+        when(providers.findById(2)).thenReturn(Optional.of(provider));
+        when(definitions.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
+        var configurations = mock(StorageProviderConfigurationService.class);
+        when(configurations.mapToConfig(provider, definition)).thenReturn(new Object());
+        var index = mock(StorageIndexItemRepository.class);
+        when(index.insertIfAbsent(any())).thenReturn(1);
+        var files = new StorageService(providers, definitions, configurations, index, mock(AssetRepository.class),
+                mock(KnownExtensionsService.class), mock(AVService.class), transactions, DataSize.ofMegabytes(1));
+        ReflectionTestUtils.setField(files, "readLimit", readLimit);
+        return files;
     }
 
     private void storeReceipts(long instanceId) {

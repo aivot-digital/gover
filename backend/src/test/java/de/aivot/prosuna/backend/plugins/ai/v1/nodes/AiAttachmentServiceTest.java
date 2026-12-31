@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -34,6 +35,8 @@ import java.util.zip.CRC32;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class AiAttachmentServiceTest {
@@ -59,7 +62,7 @@ class AiAttachmentServiceTest {
         var path = "private/path/" + name;
         var file = new ProcessInstanceAttachmentEntity().setProcessInstanceId(99L).setKey(UUID.randomUUID())
                 .setFileName(name).setStorageProviderId(2).setStoragePathFromRoot(path);
-        when(f.storage.getDocumentContent(2, path)).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
+        when(f.storage.readDocument(eq(2), eq(path), anyInt())).thenAnswer(call -> Arrays.copyOf(bytes, Math.min(bytes.length, call.<Integer>getArgument(2))));
         return file;
     }
 
