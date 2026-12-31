@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
+import de.aivot.prosuna.backend.payment.filters.PaymentTransactionFilter;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.PaymentTransactionChangeListener;
@@ -49,8 +50,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -211,6 +214,32 @@ class PaymentTransactionPostgresTest {
         var stored = repository.findById(transaction.getKey()).orElseThrow();
         assertEquals(XBezahldienstStatus.PAYED, stored.getStatus());
         assertEquals("Abfrage fehlgeschlagen", stored.getPaymentError());
+    }
+
+    /** Staff have to look for such a payment at the provider, but polling its status would only fail. */
+    @Test
+    void listsAPaymentWithoutAnAnswerAsInitialButDoesNotPollIt() throws Exception {
+        var unanswered = storedPayment().getKey();
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.INITIAL));
+        var initial = service.initiate(provider, storedPayment()).getKey();
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.PAYED));
+        var paid = service.initiate(provider, storedPayment()).getKey();
+
+        assertEquals(Set.of(unanswered, initial), keysWithStatus(XBezahldienstStatus.INITIAL));
+        assertEquals(Set.of(paid), keysWithStatus(XBezahldienstStatus.PAYED));
+        assertEquals(Set.of(unanswered, initial, paid), keysWithStatus(null));
+
+        when(definition.onPaymentResultPull(any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.CANCELED));
+        service.poll();
+        verify(definition).onPaymentResultPull(any(), any(), any());
+        assertEquals(Set.of(unanswered), keysWithStatus(XBezahldienstStatus.INITIAL));
+        assertEquals(Set.of(initial), keysWithStatus(XBezahldienstStatus.CANCELED));
+        assertNull(repository.findById(unanswered).orElseThrow().getPaymentError());
+    }
+
+    private Set<String> keysWithStatus(XBezahldienstStatus status) {
+        return repository.findAll(PaymentTransactionFilter.create().setPaymentProviderKey(provider.getKey()).setStatus(status).build())
+                .stream().map(PaymentTransactionEntity::getKey).collect(Collectors.toSet());
     }
 
     private PaymentTransactionEntity storedPayment() throws PaymentException {

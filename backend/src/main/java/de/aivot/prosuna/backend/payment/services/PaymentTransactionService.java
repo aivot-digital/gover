@@ -417,7 +417,9 @@ public class PaymentTransactionService implements
                 .create()
                 .setStatus(XBezahldienstStatus.INITIAL)
                 .setHasError(false)
-                .build();
+                .build()
+                // Without payment information, it is not known whether the provider has created the payment.
+                .and((root, query, builder) -> builder.isNotNull(root.get("paymentInformation")));
 
         var pendingTransactions = paymentTransactionRepository
                 .findAll(spec);
