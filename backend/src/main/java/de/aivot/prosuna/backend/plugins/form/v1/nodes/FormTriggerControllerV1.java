@@ -30,6 +30,8 @@ import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.services.IdentityService;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
 import de.aivot.prosuna.backend.identity.utils.IdentityCookieUtils;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
@@ -516,12 +518,11 @@ public class FormTriggerControllerV1 {
                         paymentProvider.getPaymentProviderDefinitionVersion()
                 ));
 
-        var options = new ElementDerivationOptions()
+        var options = ElementDerivationOptions.forCustomer()
                 .setSkipValuesForElementIds(List.of())
                 .setSkipOverridesForElementIds(List.of())
                 .setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS))
-                .setSkipVisibilitiesForElementIds(List.of())
-                .setIgnoreAuthoredValuesOfNonEditableInputs(true);
+                .setSkipVisibilitiesForElementIds(List.of());
 
         var request = new ElementDerivationRequest(
                 config.formLayout,
@@ -543,7 +544,9 @@ public class FormTriggerControllerV1 {
         execData.addProcessData(payloadInstanceData);
 
         Optional<PaymentPayload> paymentRequest;
-        try {
+        // The element calculates the payment again after the submission, where its scripts can only read data. A script that
+        // is rejected there must already fail here, before the form is submitted.
+        try (var ignored = ScriptChangeGuard.readOnly()) {
             paymentRequest = paymentRequestCreationService.createRequest(
                     paymentConfig,
                     derivedElementData,
@@ -552,7 +555,9 @@ public class FormTriggerControllerV1 {
         } catch (PaymentException e) {
             throw ResponseException.internalServerErrorWithDetails(
                     new PaymentException(e, "Failed to calculate costs for form %s/%s", processSlug, formSlug),
-                    "Die Kosten für das Formular konnten nicht berechnet werden.",
+                    // Only people who test the form can do something about the script.
+                    "Die Kosten für das Formular konnten nicht berechnet werden."
+                            + (testClaimAccessKey != null && ScriptChangeRejectedException.isCauseOf(e) ? " " + ScriptChangeRejectedException.MESSAGE : ""),
                     null
             );
         }
@@ -571,7 +576,8 @@ public class FormTriggerControllerV1 {
             summary = "Derive element data based on input for a form",
             description = "Derive the element data for a form based on the provided input data. " +
                     "This process evaluates the form's logic, visibility rules, and calculations to produce the derived data. " +
-                    "Options are available to skip certain derivation aspects for specific elements."
+                    "Options are available to skip certain derivation aspects for specific elements. " +
+                    "The public form returns no diagnostic log entries, including for authenticated requests."
     )
     public ElementDerivationResponse derive(@Nullable @AuthenticationPrincipal Jwt jwt,
                                             @Nonnull @PathVariable String processSlug,
@@ -591,12 +597,11 @@ public class FormTriggerControllerV1 {
         var config = getConfigurationDetails(node, provider, execUser);
         requireVisibleFormContent(node, identitySessionId, config);
 
-        var options = new ElementDerivationOptions()
+        var options = ElementDerivationOptions.forCustomer()
                 .setSkipValuesForElementIds(skipValuesFor)
                 .setSkipOverridesForElementIds(skipOverridesFor)
                 .setSkipErrorsForElementIds(skipErrorsFor)
-                .setSkipVisibilitiesForElementIds(skipVisibilitiesFor)
-                .setIgnoreAuthoredValuesOfNonEditableInputs(true);
+                .setSkipVisibilitiesForElementIds(skipVisibilitiesFor);
 
         var request = new ElementDerivationRequest(
                 config.configuration().formLayout,
@@ -611,8 +616,7 @@ public class FormTriggerControllerV1 {
         var derivedElementData = elementDerivationService
                 .derive(request, identities, derivationLogger);
 
-        return ElementDerivationResponse
-                .from(derivedElementData, derivationLogger, jwt != null);
+        return ElementDerivationResponse.forCustomer(derivedElementData);
     }
 
     @PostMapping("submit/")
@@ -663,15 +667,12 @@ public class FormTriggerControllerV1 {
         var derivationRequest = new ElementDerivationRequest(
                 config.configuration().formLayout,
                 inputs,
-                new ElementDerivationOptions()
-                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                ElementDerivationOptions.forCustomer()
         );
         var derivedRuntimeElementData = elementDerivationService
                 .derive(derivationRequest, identities, logger);
 
-        if (derivedRuntimeElementData.hasAnyError()) {
-            throw ResponseException.badRequest(derivedRuntimeElementData);
-        }
+        ElementDerivationResponse.requireValidCustomerForm(derivedRuntimeElementData);
 
         var effectiveValues = derivedRuntimeElementData.getEffectiveValues();
 
@@ -799,18 +800,16 @@ public class FormTriggerControllerV1 {
                     new ElementDerivationRequest(
                             form,
                             normalizedInputs,
-                            new ElementDerivationOptions()
-                                    .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                            ElementDerivationOptions.forCustomer()
                     ),
                     identities,
                     new ElementDerivationLogger()
             );
 
-            if (normalizedDerivedRuntimeElementData.hasAnyError()) {
-                throw ResponseException.badRequest(normalizedDerivedRuntimeElementData);
-            }
+            ElementDerivationResponse.requireValidCustomerForm(normalizedDerivedRuntimeElementData);
 
             var normalizedEffectiveValues = normalizedDerivedRuntimeElementData.getEffectiveValues();
+            FileUploadMultipartInputService.requireStoredFiles(normalizedDerivedRuntimeElementData);
             var attachments = normalizationResult.createdAttachments();
 
             var initialPayload = new HashMap<String, Object>();

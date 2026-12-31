@@ -100,6 +100,18 @@ describe('ReplicatingContainerView', () => {
         expect(screen.queryByRole('button', {name: /verschieben$/})).not.toBeInTheDocument();
     });
 
+    it('offers no change of the data sets while the server keeps them fixed, but keeps their fields editable', () => {
+        renderView({
+            element: {...element, sortable: true},
+            value: threeAddresses,
+            derivedData: createDerivedRuntimeElementData({elementStates: {addresses: {rowsFixed: true}}}),
+        }, DragAndDropProvider);
+
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        expect(screen.getAllByRole('textbox', {name: 'Straße'})).toHaveLength(3);
+        screen.getAllByRole('textbox', {name: 'Straße'}).forEach((field) => expect(field).toBeEnabled());
+    });
+
     it('places each handle directly after its row label when a second data set is added', () => {
         const {props, rerender} = renderView({element: {...element, sortable: true}}, DragAndDropProvider);
         expect(screen.queryByRole('button', {name: 'Adresse 1 verschieben'})).not.toBeInTheDocument();
@@ -212,6 +224,20 @@ describe('ReplicatingContainerView', () => {
         });
 
         expect(screen.queryAllByRole('button', {name: 'Datensatz löschen'})).toHaveLength(removable ? entries : 0);
+    });
+
+    it.each([
+        ['the list is disabled', {element: {...element, disabled: true}}],
+        ['the list is inside a locked list', {isBusy: true}],
+    ])('keeps its fieldset enabled while %s, so that files inside stay downloadable', (_, overrides) => {
+        renderView(overrides);
+
+        const group = screen.getByRole('group', {name: 'Adressen – optional'});
+        expect(group).toBeEnabled();
+        expect(group).toHaveAttribute('aria-readonly', 'true');
+        expect(screen.getByRole('textbox', {name: 'Straße'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: 'Datensatz löschen'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: 'Datensatz hinzufügen'})).toBeDisabled();
     });
 
     it('explains that an optional minimum applies only when entries are provided', () => {

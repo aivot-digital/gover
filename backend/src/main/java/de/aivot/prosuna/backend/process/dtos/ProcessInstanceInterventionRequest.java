@@ -19,8 +19,11 @@ public record ProcessInstanceInterventionRequest(
 ) {
     public enum Strategy { Keep, Extend, Recalculate, Set }
 
-    /** A null task ID identifies the instance's soft deadline. */
-    public record DeadlineChange(@Nullable Long taskId, @Nonnull Strategy strategy, @Nullable Instant date,
+    /**
+     * A null task ID identifies the instance's soft deadline. The previous deadline is the one that staff decided on: a
+     * task can enter its next phase, which has its own deadline, while the dialog is open.
+     */
+    public record DeadlineChange(@Nullable Long taskId, @Nonnull Instant previous, @Nonnull Strategy strategy, @Nullable Instant date,
                                  boolean confirmExpiry) {
     }
 }

@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionRequest;
 import de.aivot.prosuna.backend.process.dtos.ProcessInstanceInterventionResult;
@@ -105,7 +106,7 @@ public class ProcessInstanceLifecycleService {
             // Reject stale decisions before writing evidence to external storage. The instance lock
             // prevents a payment confirmation or a new payment request until this action commits.
             var allTasks = tasks.findAllByProcessInstanceId(id);
-            Map<Long, String> paid = action == ProcessInstanceIntervention.InstanceUnlocked
+            Map<Long, PaymentTransactionEntity> paid = action == ProcessInstanceIntervention.InstanceUnlocked
                     ? Map.of() : checkedPayments(allTasks, request);
             var details = new LinkedHashMap<>(ProcessHistoryInterventions.details());
             details.put("previousStatus", previous);
@@ -156,6 +157,12 @@ public class ProcessInstanceLifecycleService {
         return ResponseException.conflict("Der Vorgangsstatus hat sich geändert. Aktualisieren Sie den Vorgang und prüfen Sie die Angaben erneut.");
     }
 
+    /** A running call may finish during the lock and thereby add, replace or remove the deadline of its task. */
+    @Nonnull
+    private static ResponseException deadlinesChanged() {
+        return ResponseException.conflict("Die Fristen haben sich geändert. Aktualisieren Sie den Vorgang und prüfen Sie die Angaben erneut.");
+    }
+
     @Nonnull
     ProcessInstanceEventEntity currentLock(@Nonnull Long id) throws ResponseException {
         return events.findFirstByProcessInstanceIdAndEventTypeOrderByTimestampDescIdDesc(id, ProcessInstanceEventType.InstanceLocked)
@@ -180,7 +187,7 @@ public class ProcessInstanceLifecycleService {
     }
 
     private void terminate(@Nonnull ProcessInstanceEntity instance, @Nonnull UserEntity actor,
-                           @Nonnull List<ProcessInstanceTaskEntity> allTasks, @Nonnull Map<Long, String> paid,
+                           @Nonnull List<ProcessInstanceTaskEntity> allTasks, @Nonnull Map<Long, PaymentTransactionEntity> paid,
                            @Nonnull Instant now, @Nonnull Map<String, Object> details) throws ResponseException {
         var version = version(instance);
         var value = version.getRetentionTimeValue();
@@ -194,9 +201,9 @@ public class ProcessInstanceLifecycleService {
                     .setEventType(ProcessInstanceEventType.PaymentReviewRequired)
                     .setLevel(ProcessNodeExecutionLogLevel.Warn).setHistoryRelevant(true).setTimestamp(now)
                     .setTriggeringUserId(actor.getId()).setTitle("Bestätigte Zahlung bei manueller Beendigung")
-                    .setMessage("Die Zahlung „%s“ wurde bereits bestätigt. Prüfen Sie, ob eine Erstattung erforderlich ist."
-                            .formatted(entry.getValue()))
-                    .setDetails(Map.of("transactionKey", entry.getValue())));
+                    .setMessage("Die Zahlung mit der Request-ID „%s“ wurde bereits bestätigt. Prüfen Sie, ob eine Erstattung erforderlich ist."
+                            .formatted(entry.getValue().getPaymentRequest().getRequestId()))
+                    .setDetails(Map.of("transactionKey", entry.getValue().getKey())));
         }
         instance.setStatus(ProcessInstanceStatus.Aborted).setStatusOverride(null).setFinished(now).setKeepUntil(keepUntil);
         var ended = new ArrayList<Long>();
@@ -212,7 +219,7 @@ public class ProcessInstanceLifecycleService {
     }
 
     @Nonnull
-    private Map<Long, String> checkedPayments(@Nonnull List<ProcessInstanceTaskEntity> allTasks,
+    private Map<Long, PaymentTransactionEntity> checkedPayments(@Nonnull List<ProcessInstanceTaskEntity> allTasks,
                                                @Nonnull ProcessInstanceInterventionRequest request) throws ResponseException {
         var review = payments.review(allTasks);
         var paid = review.paid();
@@ -252,8 +259,9 @@ public class ProcessInstanceLifecycleService {
             tasks.save(task.setDeadline(deadline).setUpdated(now));
             if (task.getDeadlineStrict() && !deadline.isAfter(now)) expired.add(task);
         }
-        if (!byTask.isEmpty()) throw changed();
-        if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment)) {
+        if (!byTask.isEmpty()) throw deadlinesChanged();
+        if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment
+                || task.getStatus() == ProcessTaskStatus.Executing)) {
             checkedPayments(allTasks, request);
         }
         details.put("lockedAt", lock.getTimestamp());
@@ -264,7 +272,7 @@ public class ProcessInstanceLifecycleService {
         var heldRequests = requests.findIdsByProcessInstanceId(instance.getId());
         instance.setStatus(ProcessInstanceStatus.Running);
         for (var task : expired) {
-            deadlines.expireIfDue(instance, task);
+            deadlines.expireConfirmed(instance, task);
         }
         // An execution rollback can be reported after the manual lock won the race for the instance row.
         // Leave the failed request for an explicit restart, as we would without the intervening lock.
@@ -288,7 +296,7 @@ public class ProcessInstanceLifecycleService {
     private Instant resolve(@Nullable DeadlineChange decision, @Nonnull Instant previous, boolean strict, @Nullable Integer days,
                             @Nonnull Duration duration, @Nonnull Instant now, @Nonnull List<Map<String, Object>> changes)
             throws ResponseException {
-        if (decision == null) throw ResponseException.badRequest("Wählen Sie für jede Frist eine Option aus.");
+        if (decision == null || !previous.equals(decision.previous())) throw deadlinesChanged();
         var result = switch (decision.strategy()) {
             case Keep -> previous;
             case Extend -> previous.plus(duration);

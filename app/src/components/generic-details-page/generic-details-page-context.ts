@@ -10,7 +10,8 @@ export interface GenericDetailsPageContextType<ItemType, AdditionalData, Events 
     setAdditionalData: (additionalData: AdditionalData) => void;
     isBusy: boolean;
     setIsBusy: (isBusy: boolean) => void;
-    refresh: () => void;
+    /** A background refresh keeps the page mounted if it fails and tries again. */
+    refresh: (options?: {background?: boolean}) => void;
     /** Subscribes to future events and returns an unsubscribe function. */
     subscribeEvent: GenericDetailsPageSubscribeEvent<Events>;
     isEditable: boolean;

@@ -49,9 +49,21 @@ public class ProcessTaskDeadlineService {
 
     /** Called only after acquiring the owning instance's transaction lock. */
     public void expireIfDue(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task) {
+        if (EXPIRABLE_STATUSES.contains(task.getStatus())) expire(instance, task);
+    }
+
+    /**
+     * Staff have confirmed the end of the task, so this also ends a task whose external call is still running. Its result
+     * is discarded when it arrives. Requires the owning instance's transaction lock, too.
+     */
+    void expireConfirmed(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task) {
+        if (task.getStatus() == ProcessTaskStatus.Executing) expire(instance, task);
+        else expireIfDue(instance, task);
+    }
+
+    private void expire(@Nonnull ProcessInstanceEntity instance, @Nonnull ProcessInstanceTaskEntity task) {
         var now = time.now();
-        if (instance.getStatus() != ProcessInstanceStatus.Running || !EXPIRABLE_STATUSES.contains(task.getStatus())
-                || task.getDeadline() == null || task.getDeadlineKey() == null || !task.getDeadlineStrict()
+        if (instance.getStatus() != ProcessInstanceStatus.Running || task.getDeadline() == null || task.getDeadlineKey() == null || !task.getDeadlineStrict()
                 || now.isBefore(task.getDeadline())) {
             return;
         }

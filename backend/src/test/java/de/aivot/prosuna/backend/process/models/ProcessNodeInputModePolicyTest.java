@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CommunicationMessa
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.ExportProcessInstanceActionNodeV1Config;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.FileNumberAssignmentActionNodeV1Config;
@@ -86,17 +87,19 @@ class ProcessNodeInputModePolicyTest {
     @Test
     void runtimeValueFields_ShouldExposeAllInputModesAndVariableSources() throws Exception {
         assertDynamicFields(ApprovalActionNodeV1Config.class, "criteria", "customContent", "assignmentContext_selection");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, "reviewGoal", "assignmentContext_selection", "recipientEmailAddress");
+        assertDynamicFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc", "manual_assignment_selection");
         assertDynamicFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);
         assertDynamicFields(CommunicationMessageActionNodeV1.Configuration.class, "manual_assignment_selection");
         assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(FormRequestActionNodeV1.NodeConfig.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(SimpleSignatureActionNodeV1Config.class, "assignmentContext_selection");
         assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, "manual_assignment_selection");
+        assertDynamicFields(SimpleSignatureRequestActionNodeV1Config.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
-        assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection");
+        assertDynamicFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "manual_assignment_selection", "recipientEmailAddress");
         assertDynamicFields(InstanceAssignmentActionNodeV1.Config.class, "automaticAssignmentContext_selection", "manualAssignmentContext_selection");
         assertDynamicFields(ManualActionNodeV1Config.class, "task_description", "assignment_context_selection");
         assertDynamicFields(DataChangeActionNodeV1Config.class, "assignment_context_selection");
@@ -118,6 +121,8 @@ class ProcessNodeInputModePolicyTest {
     void structuralAndSecurityFields_ShouldRemainLiteralOnly() throws Exception {
         // These values influence editor structure, metadata, credentials, assignments or durable data destinations.
         assertLiteralOnlyFields(ApprovalActionNodeV1Config.class, "contentMode", "dataContent", "assignmentContext_general_preference", "assignmentContext_repeat_preference", "previousNodes");
+        assertLiteralOnlyFields(DataReviewActionNodeV1Config.class, "assignmentContext_general_preference", "assignmentContext_repeat_preference",
+                "dataDefinition", "internalInformation", "recipientMode", "participantIdentityId", "newIdentities", "editableFields", "staffCorrections", "execution_type");
         assertLiteralOnlyFields(
                 AttachMediaFilesActionNodeV1Config.class,
                 AttachMediaFilesActionNodeV1Config.SET_NAME_FIELD_ID,
@@ -149,9 +154,9 @@ class ProcessNodeInputModePolicyTest {
         assertLiteralOnlyFields(ManualActionNodeV1Config.class, "ui_definition", "assignment_context_general_preference", "assignment_context_repeat_preference");
         assertLiteralOnlyFields(SimpleSignatureActionNodeV1Config.class, "attachmentSetDataKeys",
                 "assignmentContext_general_preference", "assignmentContext_repeat_preference");
-        assertLiteralOnlyFields(SimpleSignatureRequestActionNodeV1Config.class, "attachmentSetDataKeys", "identityId",
+        assertLiteralOnlyFields(SimpleSignatureRequestActionNodeV1Config.class, "attachmentSetDataKeys", "recipientMode", "identityId", "newIdentities",
                 "successHint", "execution_type", "manual_assignment_general_preference", "manual_assignment_repeat_preference");
-        assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientIdentityId");
+        assertLiteralOnlyFields(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig.class, "payment", "recipientMode", "recipientIdentityId", "newIdentities");
         assertLiteralOnlyFields(CounterActionNodeV1Config.class, "variable");
         assertLiteralOnlyFields(ExportProcessInstanceActionNodeV1Config.class, "scope", "firstDataKey");
         assertLiteralOnlyFields(FileNumberAssignmentActionNodeV1Config.class, "mode", "generation", "template",
@@ -255,6 +260,8 @@ class ProcessNodeInputModePolicyTest {
     @Test
     void textTemplates_ShouldExposeDynamicTextIndependentlyFromInputModes() throws Exception {
         assertDynamicTextFields(ApprovalActionNodeV1Config.class, "criteria", "customContent");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, "reviewGoal");
+        assertDynamicTextFields(DataReviewActionNodeV1Config.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, "to", "bcc");
         assertDynamicTextFields(EMailActionNodeV1.EMailActionNodeConfig.class, SHARED_MESSAGE_FIELDS);
         assertDynamicTextFields(CommunicationMessageActionNodeV1.Configuration.class, SHARED_MESSAGE_FIELDS);

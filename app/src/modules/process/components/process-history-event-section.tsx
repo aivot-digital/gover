@@ -1,5 +1,6 @@
 import {useEffect, useId, useState} from 'react';
 import {Alert, AlertTitle, Box, Button, Paper, Skeleton, Stack, Typography} from '@mui/material';
+import DataObject from '@aivot/mui-material-symbols-400-n25-outlined/DataObject';
 import Person from '@aivot/mui-material-symbols-400-n25-outlined/Person';
 import {type Page} from '../../../models/dtos/page';
 import {type ProcessInstanceHistoryEvent} from '../entities/process-instance-event-entity';
@@ -10,14 +11,24 @@ import {getHistoryEventActor} from '../utils/process-history-events';
 import {formatDateTimeWithRelative} from './process-detail-values';
 import {ProcessHistoryPagination} from './process-history-pagination';
 
+const titles = {
+    [ProcessHistoryEventScope.ManualInterventions]: 'Manuelle Eingriffe',
+    [ProcessHistoryEventScope.PaymentWarnings]: 'Hinweise zu Zahlungen',
+    [ProcessHistoryEventScope.InstanceErrors]: 'Fehler auf Vorgangsebene',
+    [ProcessHistoryEventScope.ExecutionNotices]: 'Hinweise zu früheren Ausführungsversuchen',
+};
+
 export function ProcessHistoryEventSection({
                                                instanceId,
                                                scope,
                                                refreshCounter,
+                                               onShowAttempt,
                                            }: {
     instanceId: number;
-    scope: ProcessHistoryEventScope.ManualInterventions | ProcessHistoryEventScope.InstanceErrors | ProcessHistoryEventScope.PaymentWarnings;
+    scope: Exclude<ProcessHistoryEventScope, ProcessHistoryEventScope.Task>;
     refreshCounter: number;
+    /** Offers the element data of the attempt that the event belongs to. */
+    onShowAttempt?: (event: ProcessInstanceHistoryEvent) => void;
 }) {
     const id = useId();
     const [page, setPage] = useState(0);
@@ -27,8 +38,7 @@ export function ProcessHistoryEventSection({
     const [retry, setRetry] = useState(0);
     const [selectedEvent, setSelectedEvent] = useState<ProcessInstanceHistoryEvent>();
     const manual = scope === ProcessHistoryEventScope.ManualInterventions;
-    const payments = scope === ProcessHistoryEventScope.PaymentWarnings;
-    const title = manual ? 'Manuelle Eingriffe' : payments ? 'Hinweise zu Zahlungen' : 'Fehler auf Vorgangsebene';
+    const title = titles[scope];
 
     useEffect(() => {
         let active = true;
@@ -75,9 +85,7 @@ export function ProcessHistoryEventSection({
                           action={<Button color="inherit"
                                           onClick={() => setRetry(value => value + 1)}
                                           loading={loading}>Erneut versuchen</Button>}>
-            {manual ? 'Die manuellen Eingriffe konnten nicht geladen werden.'
-                : payments ? 'Die Hinweise zu Zahlungen konnten nicht geladen werden.'
-                    : 'Die Fehler auf Vorgangsebene konnten nicht geladen werden.'}
+            {`Die ${manual ? 'manuellen Eingriffe' : title} konnten nicht geladen werden.`}
         </Alert>}
         {result == null && loading && <Skeleton variant="rounded"
                                                 height={64}/>}
@@ -138,12 +146,15 @@ export function ProcessHistoryEventSection({
             </Paper>
         ) : <Stack spacing={1}>
             {result.content.map(event => <Alert key={event.id}
-                                                severity={payments ? 'warning' : 'error'}
+                                                severity={scope === ProcessHistoryEventScope.InstanceErrors ? 'error' : 'warning'}
                                                 action={<Button color="inherit"
                                                                 size="small"
                                                                 onClick={() => setSelectedEvent(event)}>Details
                                                                                                         anzeigen</Button>}>
                 <AlertTitle>{event.title}</AlertTitle>
+                {scope === ProcessHistoryEventScope.ExecutionNotices && <Typography variant="caption">
+                    {[event.processNodeName, `Aufgabe #${event.processInstanceTaskId}`].filter(Boolean).join(' · ')}
+                </Typography>}
                 <Typography sx={{
                     whiteSpace: 'pre-wrap',
                     overflowWrap: 'anywhere',
@@ -155,6 +166,12 @@ export function ProcessHistoryEventSection({
                                 display: 'block',
                                 mt: 0.5,
                             }}>{formatDateTimeWithRelative(event.timestamp)}</Typography>
+                {onShowAttempt != null && <Button color="inherit"
+                                                  size="small"
+                                                  startIcon={<DataObject/>}
+                                                  sx={{mt: 0.5}}
+                                                  onClick={() => onShowAttempt(event)}>Elementdaten dieses Versuchs
+                                                                                       anzeigen</Button>}
             </Alert>)}
         </Stack>)}
         {result != null && <ProcessHistoryPagination page={result.page}

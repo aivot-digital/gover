@@ -1,11 +1,13 @@
 package de.aivot.prosuna.backend.utils;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -45,6 +47,16 @@ class HttpClientUtilsTest {
             assertTimeoutPreemptively(Duration.ofSeconds(10), () ->
                     assertThrows(HttpTimeoutException.class, () -> HttpClientUtils.sendWithDeadline(client(), request(server))));
             assertTrue(connectionClosed.await(5, TimeUnit.SECONDS), "The stalled request was not aborted");
+        }
+    }
+
+    @Test
+    void sendsNothingAfterTheTaskHasEnded() throws Exception {
+        try (var server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> HttpClientUtils.sendWithDeadline(client(), request(server)));
+            server.setSoTimeout(200);
+            assertThrows(SocketTimeoutException.class, server::accept);
         }
     }
 

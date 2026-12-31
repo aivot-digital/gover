@@ -24,6 +24,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +35,8 @@ import java.util.zip.CRC32;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class AiAttachmentServiceTest {
@@ -58,7 +61,7 @@ class AiAttachmentServiceTest {
         var path = "private/path/" + name;
         var file = new ProcessInstanceAttachmentEntity().setProcessInstanceId(99L).setKey(UUID.randomUUID())
                 .setFileName(name).setStorageProviderId(2).setStoragePathFromRoot(path);
-        when(f.storage.getDocumentContent(2, path)).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
+        when(f.storage.readDocument(eq(2), eq(path), anyInt())).thenAnswer(call -> Arrays.copyOf(bytes, Math.min(bytes.length, call.<Integer>getArgument(2))));
         return file;
     }
 
@@ -158,6 +161,28 @@ class AiAttachmentServiceTest {
 
     private void noSubmission() throws Exception {
         verifyNoInteractions(f.http);
+    }
+
+    @Test
+    void reportsEachAttachmentTheWaitingTimeAndTheProcessingOfTheAnswer() throws Exception {
+        select(file("a.txt", "A".getBytes(UTF_8)), file("b.txt", "B".getBytes(UTF_8)));
+        f.reply("OK");
+        node.init(f.context(config));
+        assertEquals(List.of("PreparingAttachments 1/2", "PreparingAttachments 2/2", "WaitingForAiProvider", "ProcessingResponse"), f.steps);
+    }
+
+    /** Reporting a step waits for the instance lock, so staff may terminate the instance meanwhile. */
+    @Test
+    void sendsNothingIfTheTaskEndsWhileAStepIsReported() throws Exception {
+        select(file("a.txt", "A".getBytes(UTF_8)));
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, (nodeData, call) -> {
+            if (!f.steps.isEmpty()) throw ended;
+            call.run();
+        }))));
+        assertEquals(List.of("PreparingAttachments 1/1"), f.steps);
+        verify(f.http, never()).sendAsync(any(), any());
     }
 
     @Test

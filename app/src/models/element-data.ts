@@ -81,6 +81,8 @@ export enum ComputedElementValueSource {
 export interface ComputedElementState {
     visible?: boolean | null;
     disabled?: boolean | null;
+    /** The rows of a replicating container cannot be added, removed or moved, although their contents can be edited. */
+    rowsFixed?: boolean | null;
     error?: string | null;
     errorDetails?: Record<string, any> | null;
     /** The error comes from deriving the element, not from validation, and every derivation reports it again. */
@@ -97,13 +99,18 @@ export interface ComputedElementSubState {
     states?: ComputedElementStates | null;
 }
 
-export type ComputedElementError = Pick<ComputedElementState, 'error' | 'errorDetails' | 'subStates'>;
+export type ComputedElementError = Pick<ComputedElementState, 'error' | 'errorDetails' | 'derivationFailed' | 'subStates'>;
 
 export type ComputedElementErrors = Partial<Record<string, ComputedElementError>>;
 
 export interface DerivedRuntimeElementData {
     effectiveValues: EffectiveElementValues;
     elementStates: ComputedElementStates;
+    /**
+     * Inputs that the server replaced before it derived the data, with `null` for the ones that it removed. The form
+     * takes them over.
+     */
+    replacedInputs?: Record<string, AuthoredInputValue<unknown> | null>;
 }
 
 export function createDerivedRuntimeElementData(data?: Partial<DerivedRuntimeElementData>): DerivedRuntimeElementData {
@@ -291,6 +298,8 @@ export function applyComputedErrors(computedErrors: ComputedElementErrors, compu
 
         if (Object.prototype.hasOwnProperty.call(computedError, 'error')) {
             nextState.error = computedError.error ?? null;
+            // Submission errors replace the previous error and its origin together.
+            nextState.derivationFailed = computedError.derivationFailed;
         }
 
         if (Object.prototype.hasOwnProperty.call(computedError, 'errorDetails')) {

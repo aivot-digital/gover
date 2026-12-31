@@ -14,7 +14,7 @@ public record PaymentTransactionResponseDTO(
         @Nonnull String key,
         @Nonnull UUID paymentProviderKey,
         @Nonnull XBezahldienstePaymentRequest paymentRequest,
-        @Nonnull XBezahldienstePaymentInformation paymentInformation,
+        @Nullable XBezahldienstePaymentInformation paymentInformation,
         @Nullable String paymentError,
         @Nonnull Boolean hasError,
         @Nonnull XBezahldienstStatus status,

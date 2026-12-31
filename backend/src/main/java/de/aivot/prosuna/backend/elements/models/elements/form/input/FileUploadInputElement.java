@@ -12,10 +12,14 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import tools.jackson.core.JacksonException;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class FileUploadInputElement extends BaseInputElement<List<FileUploadInputElementItem>> implements PrintableElement<List<FileUploadInputElementItem>> {
     @Nullable
@@ -58,10 +62,64 @@ public class FileUploadInputElement extends BaseInputElement<List<FileUploadInpu
         return errors;
     }
 
+    /** New files already get the name under which they will be stored, so that rules decide the same before and after that. */
     @Nullable
     @Override
     public List<FileUploadInputElementItem> formatValue(@Nullable Object value) {
-        return _formatValue(value);
+        var items = _formatValue(value);
+        if (items == null || StringUtils.toNullableTrimmedString(submittedFileName) == null) {
+            return items;
+        }
+
+        var usedFileNames = items.stream()
+                .filter(item -> !item.requiresUpload())
+                .map(FileUploadInputElementItem::getName)
+                .collect(Collectors.toCollection(HashSet::new));
+        var formattedItems = new ArrayList<>(items);
+        for (var index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            // The validation reports missing names.
+            if (!item.requiresUpload() || StringUtils.toNullableTrimmedString(item.getName()) == null) {
+                continue;
+            }
+            var originalFileName = Objects.requireNonNull(item.resolveSelectedFileName());
+            var storedFileName = resolveStoredFileName(originalFileName, index + 1, usedFileNames);
+            usedFileNames.add(storedFileName);
+            formattedItems.set(index, new FileUploadInputElementItem()
+                    .setName(storedFileName)
+                    .setOriginalFileName(originalFileName)
+                    .setUri(item.getUri())
+                    .setSize(item.getSize()));
+        }
+        return formattedItems;
+    }
+
+    /**
+     * The name under which a new file is stored: the configured name with the extension of the file and, if the field
+     * takes several files, a number.
+     *
+     * @param position      the position of the file in the field, starting at 1
+     * @param usedFileNames the names of the other files in the field
+     */
+    @Nonnull
+    public String resolveStoredFileName(@Nonnull String originalFileName, int position, @Nonnull Set<String> usedFileNames) {
+        var configuredName = Objects.requireNonNull(StringUtils.toNullableTrimmedString(submittedFileName));
+        var lastDotIndex = configuredName.lastIndexOf('.');
+        var baseName = lastDotIndex <= 0 ? configuredName : configuredName.substring(0, lastDotIndex);
+        var extension = StringUtils.extractExtensionFromFileName(originalFileName).map(value -> "." + value).orElse("");
+        if (!Boolean.TRUE.equals(isMultifile)) {
+            return baseName + extension;
+        }
+
+        // Stored uploads keep their names, so after a removal the number of the position can already be taken.
+        // Nobody could tell two files with the same name apart.
+        var number = position;
+        String storedFileName;
+        do {
+            storedFileName = (baseName.contains("#") ? baseName.replace("#", String.valueOf(number)) : baseName + "-" + number) + extension;
+            number++;
+        } while (usedFileNames.contains(storedFileName));
+        return storedFileName;
     }
 
     @Nonnull

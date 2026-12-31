@@ -1,21 +1,19 @@
-export async function delayPromise<T>(promise: Promise<T>, delay?: number): Promise<T> {
-    const _delay = delay ?? 500;
-    const start = new Date().getMilliseconds();
-    const res: T = await promise;
+export async function delayPromise<T>(promise: Promise<T>, delay = 500, options?: {delayOnError?: boolean}): Promise<T> {
+    const start = performance.now();
+    const waitForMinimum = async () => {
+        const remaining = delay - (performance.now() - start);
+        if (remaining > 0) {
+            await new Promise<void>(resolve => setTimeout(resolve, Math.ceil(remaining)));
+        }
+    };
 
-    const deltaTime = new Date().getMilliseconds() - start;
-    if (deltaTime > _delay) {
-        return res;
+    if (options?.delayOnError) {
+        return promise.finally(waitForMinimum);
     }
-    const remainingDelay = _delay - deltaTime;
 
-    await new Promise<void>((resolve) => {
-        setTimeout(() => {
-            resolve();
-        }, remainingDelay);
-    });
-
-    return res;
+    const result = await promise;
+    await waitForMinimum();
+    return result;
 }
 
 export const withDelay = delayPromise;

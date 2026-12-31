@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.process.models.executionResult;
 
-import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerReceipt;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -63,28 +62,30 @@ public class ProcessNodeExecutionResultTaskAssignedCustomer extends ProcessNodeE
         return this;
     }
 
-    /** Assigns the task and includes its public link in the message to the assignee. */
+    /**
+     * Assigns the task to the recipient of the message and includes the public task link in it. A message to an email
+     * address leaves the task without an identity until the invited person has given one.
+     */
     @Nonnull
-    public static ProcessNodeExecutionResultTaskAssignedCustomer invite(@Nonnull String identityId, @Nonnull CommunicationMessage message,
+    public static ProcessNodeExecutionResultTaskAssignedCustomer invite(@Nonnull ProcessNodeExecutionResultCommunicationRequest request,
                                                                       @Nonnull String taskLinkLabel) {
-        return invitation(identityId, message, taskLinkLabel, null);
+        return invitation(request, taskLinkLabel, null);
     }
 
-    /** Transfers an active customer task to another identity. The runtime replaces the previous recipient's link. */
+    /** Transfers an active customer task to the recipient of the message. The runtime replaces the previous recipient's link. */
     @Nonnull
-    public static ProcessNodeExecutionResultTaskAssignedCustomer handOffTo(@Nonnull String identityId, @Nonnull CommunicationMessage message,
+    public static ProcessNodeExecutionResultTaskAssignedCustomer handOffTo(@Nonnull ProcessNodeExecutionResultCommunicationRequest request,
                                                                           @Nonnull String taskLinkLabel, @Nonnull ProcessNodeCustomerReceipt receipt) {
-        return invitation(identityId, message, taskLinkLabel, Objects.requireNonNull(receipt));
+        return invitation(request, taskLinkLabel, Objects.requireNonNull(receipt));
     }
 
     @Nonnull
-    private static ProcessNodeExecutionResultTaskAssignedCustomer invitation(@Nonnull String identityId, @Nonnull CommunicationMessage message,
+    private static ProcessNodeExecutionResultTaskAssignedCustomer invitation(@Nonnull ProcessNodeExecutionResultCommunicationRequest request,
                                                                             @Nonnull String taskLinkLabel, @Nullable ProcessNodeCustomerReceipt handoffReceipt) {
         var linkLabel = StringUtils.toNullableTrimmedString(taskLinkLabel);
         if (linkLabel == null) {
             throw new IllegalArgumentException("Der Aufgabenlink benötigt eine Beschriftung.");
         }
-        var request = new ProcessNodeExecutionResultCommunicationRequest(identityId, message);
         var result = new ProcessNodeExecutionResultTaskAssignedCustomer(request.recipientIdentityId(), linkLabel, handoffReceipt);
         result.setCommunicationRequest(request);
         return result;

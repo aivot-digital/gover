@@ -98,6 +98,8 @@ const prefixMap: Record<ElementType, string> = {
     [ElementType.PaymentConfigElement]: 'pc',
     [ElementType.LinkButton]: 'lb',
     [ElementType.ProcessExecutionSummary]: 'pes',
+    [ElementType.UiStructureReference]: 'ur',
+    [ElementType.ReviewFrame]: 'rf',
 };
 
 export function generateElementIdForType(type: ElementType): string {

@@ -6,7 +6,6 @@ import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Optional;
@@ -54,7 +53,7 @@ class PdfTemplateAssetServiceTest {
     @Test
     void loadTemplateContentOmitsTemplateWhenStorageReadFails() throws Exception {
         var fixture = createFixture(false, false, "<p>Vorlage</p>");
-        when(fixture.storageService().getDocumentContent(1, TEMPLATE_PATH))
+        when(fixture.storageService().readDocument(1, TEMPLATE_PATH))
                 .thenThrow(new IllegalStateException("Storage unavailable"));
 
         var result = fixture.service().loadTemplateContent(fixture.assetKey());
@@ -104,8 +103,8 @@ class PdfTemplateAssetServiceTest {
         var storageService = mock(StorageService.class);
         when(repository.findByAssetKey(assetKey)).thenReturn(Optional.of(asset));
         try {
-            when(storageService.getDocumentContent(1, TEMPLATE_PATH))
-                    .thenReturn(new ByteArrayInputStream(source));
+            when(storageService.readDocument(1, TEMPLATE_PATH))
+                    .thenReturn(source);
         } catch (Exception exception) {
             throw new RuntimeException(exception);
         }

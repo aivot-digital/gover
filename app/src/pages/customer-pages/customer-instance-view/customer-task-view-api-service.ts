@@ -29,6 +29,7 @@ export interface ProcessInstanceTaskStatusResponse {
     accessKey: string;
     status: ProcessTaskStatus;
     paymentConfirmationAvailable?: boolean;
+    submissionCopyAvailable?: boolean;
     statusOverride: string;
 }
 
@@ -45,6 +46,19 @@ export function getActiveCustomerTasks(
         task.status === ProcessTaskStatus.AwaitingCustomer ||
         task.status === ProcessTaskStatus.AwaitingPayment
     ));
+}
+
+/**
+ * Returns the paid earlier attempt if the latest attempt still waits for its own payment. Both payments have to be
+ * reconciled, and whoever follows the new payment link would pay twice.
+ */
+export function getPaidAttemptToReconcile(
+    tasks: ProcessInstanceTaskStatusResponse[] | null | undefined,
+): ProcessInstanceTaskStatusResponse | undefined {
+    const [latest, ...others] = getCustomerTasks(tasks);
+    return latest?.status === ProcessTaskStatus.AwaitingPayment && !latest.paymentConfirmationAvailable
+        ? others.find((task) => task.status === ProcessTaskStatus.Restarted && task.paymentConfirmationAvailable)
+        : undefined;
 }
 
 export function buildCustomerInstancePath(instanceAccessKey: string): string {
@@ -125,7 +139,8 @@ export class CustomerTaskViewApiService extends BaseApiService {
 
     /**
      * The status only lists the task of the passed access key and, for the browser that submitted the instance, its
-     * first task. The tasks of other participants of the instance are never listed.
+     * first task. If that task was restarted, its latest attempt comes first, followed by earlier attempts with a
+     * payment confirmation. The tasks of other participants of the instance are never listed.
      */
     public async getInstanceStatus(instanceAccessKey: string, taskAccessKey?: string): Promise<ProcessInstanceStatusResponse> {
         return await this.get<ProcessInstanceStatusResponse>(`/api/public/processes/${instanceAccessKey}/`, {
@@ -150,9 +165,11 @@ export class CustomerTaskViewApiService extends BaseApiService {
         );
     }
 
-    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string, download = true): Promise<Blob> {
-        return await this.getBlob(
+    /** @param values the current inputs, because an edit can display a file that the saved task view does not contain */
+    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string, values: AuthoredElementValues, download = true): Promise<Blob> {
+        return await this.postBlob(
             `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/attachments/${encodeURIComponent(attachmentKey)}/file/?download=${download}`,
+            values,
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     }

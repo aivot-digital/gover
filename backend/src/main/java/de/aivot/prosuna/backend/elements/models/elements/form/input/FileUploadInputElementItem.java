@@ -23,6 +23,17 @@ public class FileUploadInputElementItem implements Serializable {
         return name;
     }
 
+    /** Whether the file was only selected in a browser so far and has to be stored. */
+    public boolean requiresUpload() {
+        return uri != null && uri.startsWith("blob:");
+    }
+
+    /** The name under which somebody selected the file, because derived items have the name of the stored file. */
+    @Nullable
+    public String resolveSelectedFileName() {
+        return originalFileName == null || originalFileName.isBlank() ? name : originalFileName;
+    }
+
     // region Hash & Equals
 
     @Override

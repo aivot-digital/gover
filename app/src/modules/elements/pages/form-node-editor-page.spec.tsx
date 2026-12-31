@@ -529,6 +529,18 @@ describe('FormNodeEditorPage', () => {
         await act(async () => { await router.navigate('/form/2'); });
         expect(await screen.findByRole('textbox', {name: 'Formulartitel'})).toHaveAttribute('readonly');
         expect(formSaveButton()).toBeDisabled();
+        const data = {
+            effectiveValues: {},
+            elementStates: {field: {
+                error: 'Prüfen Sie die Einstellungen unter „Sichtbarkeit“.',
+                derivationFailed: true,
+                errorDetails: {derivation: {step: 'Visibility', message: 'Invalid expression'}},
+            }},
+        };
+        vi.mocked(ProcessNodeApiService.prototype.deriveUiDefinition).mockResolvedValueOnce(data);
+        const options = createDerivationOptions();
+        expect(await mocks.onDerive?.({}, options)).toEqual(data);
+        expect(ProcessNodeApiService.prototype.deriveUiDefinition).toHaveBeenCalledWith(2, 'formLayout', null, {}, options, undefined);
         expect(load).toHaveBeenCalledTimes(1);
         expect(remove).not.toHaveBeenCalled();
         expect(save).not.toHaveBeenCalled();
@@ -1317,6 +1329,22 @@ describe('FormNodeEditorPage', () => {
         expect(FormTriggerApiService.prototype.calculateCosts).not.toHaveBeenCalled();
         expect(FormTriggerApiService.prototype.submitForm).not.toHaveBeenCalled();
         expectActionTypeNotDispatched('shell/setLoadingMessage');
+    });
+
+    it('sends a test attachment with its original name if the field stores it under another one', async () => {
+        vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(createFormLayout([{id: 'attachment', type: ElementType.FileUpload}])));
+        mocks.submitValues = {
+            attachment: literalAuthoredValue([{name: 'Kopie.pdf', originalFileName: 'scan.pdf', size: 100, uri: 'blob:attachment'}]),
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['content']))));
+        await renderLoadedEditor();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Testformular absenden'}));
+
+        await waitFor(() => expect(FormTriggerApiService.prototype.submitForm).toHaveBeenCalledOnce());
+        const formData = vi.mocked(FormTriggerApiService.prototype.submitForm).mock.lastCall?.[2] as FormData;
+        expect(formData.getAll('files').map((file) => (file as File).name)).toEqual(['scan.pdf']);
+        expect(formData.getAll('fileUris')).toEqual(['blob:attachment']);
     });
 
     it('reports attachment preparation failures without starting submission loading', async () => {

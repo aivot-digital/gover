@@ -1,5 +1,5 @@
 import React from 'react';
-import {render, screen, within} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 import {
     buildProcessInstanceAttachmentSetItems,
     buildTaskProcessInstanceAttachmentSetItems,
@@ -10,7 +10,7 @@ import type {ProcessInstanceAttachmentEntity} from '../entities/process-instance
 import type {ProcessInstanceAttachmentSetEntity} from '../entities/process-instance-attachment-set-entity';
 import {ProcessInstanceApiService} from '../services/process-instance-api-service';
 import {ProcessInstanceTaskApiService} from '../services/process-instance-task-api-service';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 
 describe('ProcessInstanceAttachmentSetList', () => {
     it('credits the intervention actor and keeps the node labels for trigger and task uploads', () => {
@@ -112,6 +112,22 @@ describe('ProcessInstanceAttachmentSetList', () => {
 
         expect(within(group).getByText('dog.pdf')).toBeInTheDocument();
         expect(screen.getByText('root.pdf').closest('[role="group"]')).toBeNull();
+    });
+
+    it('should offer replaced attachments separately from the current ones', () => {
+        const onDownload = vi.fn();
+        const replaced = createAttachment('1', 'replaced.pdf');
+        render(
+            <ProcessInstanceAttachmentSetList
+                items={[{...createItem([createAttachment('2', 'current.pdf')]), replacedAttachments: [replaced]}]}
+                onDownload={onDownload}
+            />,
+        );
+
+        const group = screen.getByRole('group', {name: 'Frühere Stände'});
+        expect(within(group).queryByText('current.pdf')).not.toBeInTheDocument();
+        fireEvent.click(within(group).getByRole('button', {name: 'replaced.pdf herunterladen'}));
+        expect(onDownload).toHaveBeenCalledWith(replaced);
     });
 });
 

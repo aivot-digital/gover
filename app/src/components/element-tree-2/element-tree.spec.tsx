@@ -11,6 +11,7 @@ import {type GroupLayout} from '../../models/elements/form/layout/group-layout';
 import {type StepperLayoutElement} from '../../models/elements/form/layout/stepper-layout-element';
 import {type AnyFormElement} from '../../models/elements/form/any-form-element';
 import {type StepElement} from '../../models/elements/steps/step-element';
+import {flattenElementsWithParents} from '../../utils/flatten-elements';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
 import {DragAndDropProvider} from '../../providers/drag-and-drop-provider';
 import {ElementTree} from './element-tree';
@@ -311,6 +312,44 @@ describe('ElementTree drag and drop', () => {
         await dragToSlot('Überschrift', 'group', 2);
         expect(onChange).toHaveBeenCalledTimes(1);
     });
+
+    it.each([ElementDisplayContext.CustomerFacing, ElementDisplayContext.StaffFacing])(
+        'moves UI structure references into groups, but not into the rows of a list in %s',
+        async (displayContext) => {
+            const user = userEvent.setup();
+            const onChange = vi.fn();
+            const reference = {...generateElementWithDefaultValues(ElementType.UiStructureReference), id: 'reference', name: 'Verweis'};
+            const tree = createGroup('root', [
+                reference,
+                createGroup('groupWithReference', [{...reference, id: 'nestedReference', name: 'Enthaltener Verweis'}]),
+                createGroup('groupWithField', [createField('field', 'Feld')]),
+                createGroup('target', []),
+                {...generateElementWithDefaultValues(ElementType.ReplicatingContainer), id: 'rows', label: 'Zeilen', children: [
+                    createGroup('rowGroup', []),
+                ]},
+            ]);
+            render(<TestTree value={tree} onChange={onChange} displayContext={displayContext}/>, {wrapper: TreeTestWrapper});
+            await user.click(screen.getByRole('button', {name: 'Alle Elemente ausklappen'}));
+
+            for (const label of ['Verweis', 'groupWithReference']) {
+                await dragToSlot(label, 'root.rows', 0);
+                await dragToSlot(label, 'root.rows.rowGroup', 0);
+            }
+            expect(onChange).not.toHaveBeenCalled();
+
+            for (const [label, id, parentId] of [
+                ['Verweis', 'reference', 'root.target'],
+                ['groupWithReference', 'groupWithReference', 'root.target'],
+                ['groupWithField', 'groupWithField', 'root.rows.rowGroup'],
+            ]) {
+                onChange.mockClear();
+                await dragToSlot(label, parentId, 0);
+                expect(onChange).toHaveBeenCalledTimes(1);
+                const moved = flattenElementsWithParents(onChange.mock.calls[0][0], []).find(({element}) => element.id === id);
+                expect(moved?.parents.map((parent) => parent.id).join('.')).toBe(parentId);
+            }
+        },
+    );
 });
 
 function TreeTestWrapper({children}: PropsWithChildren) {

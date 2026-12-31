@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.payment.services;
 
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -29,6 +30,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -36,6 +38,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 @Service
 @EnableScheduling
@@ -54,6 +57,7 @@ public class PaymentTransactionService implements
     private final PaymentProviderRepository paymentProviderRepository;
     private final PaymentProviderConfigurationService paymentProviderConfigurationService;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate updateTransaction;
     private final MeterRegistry meterRegistry;
 
     @Autowired
@@ -76,38 +80,28 @@ public class PaymentTransactionService implements
         this.paymentProviderRepository = paymentProviderRepository;
         this.paymentProviderConfigurationService = paymentProviderConfigurationService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.updateTransaction = new TransactionTemplate(transactionManager);
+        // Under REPEATABLE READ, waiting for a concurrent change of the locked row would end in a serialization failure.
+        this.updateTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     /**
-     * Create a new payment transaction.
-     * A payment transaction is only saved, when the payment request was successfully created and the payment process was successfully initiated.
-     * Otherwise, a PaymentException is logged and thrown.
+     * Prepares a payment without storing it. {@link #store} must follow before {@link #initiate} asks the provider to
+     * create the payment.
      *
      * @param paymentProviderEntity The payment provider the transaction should be created for
-     * @param purpose               The purpose of the payment
-     * @param description           The description of the payment
+     * @param payload               The purpose, description, items and requestor of the payment
      * @param finalRedirectUrl      The URL to redirect to after the payment has been processed
-     * @param paymentItems          The items to be paid
-     * @return The created payment transaction
-     * @throws PaymentException If an error occurs during the payment process
+     * @return The payment transaction, which is not stored yet
+     * @throws PaymentException If the payment request cannot be created
      */
     @Nonnull
-    public PaymentTransactionEntity create(
+    public PaymentTransactionEntity prepare(
             @Nonnull PaymentProviderEntity paymentProviderEntity,
             @Nonnull PaymentPayload payload,
             @Nonnull String finalRedirectUrl
     ) throws PaymentException {
-        // Fetch corresponding payment provider definition
-        var paymentProviderDefinition = paymentProviderDefinitionsService
-                .getProviderDefinition(
-                        paymentProviderEntity.getPaymentProviderDefinitionKey(),
-                        paymentProviderEntity.getPaymentProviderDefinitionVersion()
-                )
-                .orElseThrow(() -> new PaymentException(
-                        "Für den Zahlungsdienstleister %s in Version %d wurde keine Definition gefunden.",
-                        paymentProviderEntity.getPaymentProviderDefinitionKey(),
-                        paymentProviderEntity.getPaymentProviderDefinitionVersion()
-                ));
+        var paymentProviderDefinition = requireProviderDefinition(paymentProviderEntity);
 
         // Prepare transaction entity
         var transactionEntity = new PaymentTransactionEntity();
@@ -146,38 +140,72 @@ public class PaymentTransactionService implements
                     .setMetadata(metadata).log();
             throw e;
         }
-        transactionEntity.setPaymentRequest(paymentRequest);
+        return transactionEntity.setPaymentRequest(paymentRequest);
+    }
 
-        // Initiate and set payment
+    /**
+     * Stores a prepared payment before its provider is asked to create it, so an interrupted request stays traceable. The
+     * payment has no payment information until {@link #initiate} has stored the answer of the provider.
+     */
+    public void store(@Nonnull PaymentTransactionEntity prepared) {
+        paymentTransactionRepository.save(prepared);
+    }
+
+    /**
+     * Creates a stored payment at its provider and stores the answer. Every call can create another payment at the
+     * provider, so it must not be repeated. If it fails, the payment stays stored together with the error.
+     *
+     * @param paymentProviderEntity The payment provider the payment was prepared for
+     * @param prepared              The payment transaction passed to {@link #store}
+     * @return The current payment transaction including its payment information
+     * @throws PaymentException If the provider reports an error or its answer is missing or unusable
+     */
+    @Nonnull
+    public PaymentTransactionEntity initiate(
+            @Nonnull PaymentProviderEntity paymentProviderEntity,
+            @Nonnull PaymentTransactionEntity prepared
+    ) throws PaymentException {
+        var paymentProviderDefinition = requireProviderDefinition(paymentProviderEntity);
+        var derivedConfiguration = derivePaymentProviderConfiguration(paymentProviderEntity, paymentProviderDefinition);
+        var paymentRequest = prepared.getPaymentRequest();
+
         XBezahldienstePaymentTransaction xBezahldienstePaymentTransaction;
         try {
-            xBezahldienstePaymentTransaction = paymentProviderDefinition.initiatePayment(
+            xBezahldienstePaymentTransaction = ExternalRequestGuard.send(() -> paymentProviderDefinition.initiatePayment(
                     paymentProviderEntity,
                     derivedConfiguration,
-                    transactionEntity.getPaymentRequest()
-            );
+                    paymentRequest
+            ));
         } catch (PaymentException e) {
             // Log exception and rethrow
-            var metadata = new HashMap<String, Object>(Map.of(
-                    "paymentProviderKey", paymentProviderEntity.getKey(),
-                    "purpose", payload.getPurpose(),
-                    "description", payload.getDescription(),
-                    "paymentItems", payload.getPaymentItems()
-            ));
+            var metadata = new HashMap<String, Object>();
+            metadata.put("transactionKey", prepared.getKey());
+            metadata.put("paymentProviderKey", paymentProviderEntity.getKey());
+            metadata.put("purpose", paymentRequest.getPurpose());
+            metadata.put("description", paymentRequest.getDescription());
+            metadata.put("paymentItems", paymentRequest.getItems());
             metadata.put("exceptionType", e.getClass().getName());
             auditService.create()
                     .setTriggerType("Exception")
                     .setMessage("Die Zahlung konnte beim Zahlungsdienstleister nicht initialisiert werden.")
                     .setMetadata(metadata).log();
+            storeError(prepared, e);
             throw e;
         }
         var paymentInformation = xBezahldienstePaymentTransaction.getPaymentInformation();
         paymentInformation.setTransactionTimestamp(
                 paymentProviderDefinition.fixTransactionTimestamp(paymentInformation.getTransactionTimestamp())
         );
-        transactionEntity.setPaymentInformation(paymentInformation);
 
-        return paymentTransactionRepository.save(transactionEntity);
+        return updateStored(prepared.getKey(), stored -> {
+            // Anything stored meanwhile is newer than the answer to the first request.
+            if (stored.getPaymentInformation() == null) {
+                stored.setPaymentInformation(paymentInformation);
+            }
+        }).orElseThrow(() -> new PaymentException(
+                "Die Zahlung %s wurde gelöscht, während sie beim Zahlungsdienstleister angelegt wurde.",
+                prepared.getKey()
+        ));
     }
 
     @Nonnull
@@ -246,14 +274,20 @@ public class PaymentTransactionService implements
             @Nonnull PaymentTransactionEntity transaction,
             @Nullable Map<String, Object> callbackData
     ) throws PaymentException {
+        // The answer of the provider is not stored yet or was lost. Storing an error here would end the status queries
+        // for this payment. GiroCheckout, which cannot be queried, repeats a notification until it is answered with
+        // 200 or 400.
+        if (transaction.getPaymentInformation() == null) {
+            throw new PaymentException("Für die Zahlung %s liegen noch keine Zahlungsinformationen vor.", transaction.getKey());
+        }
+
         // Fetch corresponding payment provider entity. If not found, set error and throw exception
         var provider = paymentProviderRepository
                 .findById(transaction.getPaymentProviderKey())
                 .orElse(null);
         if (provider == null) {
             var error = new PaymentException("Der referenzierte Zahlungsdienstleister \"%s\" konnte nicht gefunden werden.", transaction.getPaymentProviderKey());
-            transaction.setPaymentError(error.getMessage());
-            paymentTransactionRepository.save(transaction);
+            storeError(transaction, error);
             throw error;
         }
 
@@ -271,8 +305,7 @@ public class PaymentTransactionService implements
                     provider.getPaymentProviderDefinitionVersion(),
                     provider.getKey()
             );
-            transaction.setPaymentError(error.getMessage());
-            paymentTransactionRepository.save(transaction);
+            storeError(transaction, error);
             throw error;
         }
 
@@ -301,8 +334,7 @@ public class PaymentTransactionService implements
                                     xBezahldiensteTransaction
                             );
         } catch (PaymentException e) {
-            transaction.setPaymentError(e.getMessage());
-            paymentTransactionRepository.save(transaction);
+            storeError(transaction, e);
             throw e;
         }
 
@@ -323,6 +355,25 @@ public class PaymentTransactionService implements
                 meterRegistry.counter("prosuna.payments", "status", String.valueOf(updatedPaymentStatus)).increment();
             }
         }
+    }
+
+    private void storeError(@Nonnull PaymentTransactionEntity transaction, @Nonnull PaymentException error) {
+        transaction.setPaymentError(error.getMessage());
+        updateStored(transaction.getKey(), stored -> stored.setPaymentError(error.getMessage()));
+    }
+
+    /**
+     * Changes the current state of a payment. The entity has no version, so saving a copy that was read before a
+     * provider call could undo a confirmation stored meanwhile.
+     */
+    @Nonnull
+    private Optional<PaymentTransactionEntity> updateStored(@Nonnull String key, @Nonnull Consumer<PaymentTransactionEntity> change) {
+        return Objects.requireNonNull(updateTransaction.execute(status -> paymentTransactionRepository
+                .findForUpdateByKey(key)
+                .map(stored -> {
+                    change.accept(stored);
+                    return paymentTransactionRepository.save(stored);
+                })));
     }
 
     private boolean persistCallback(@Nonnull String key, @Nonnull XBezahldienstStatus previous,
@@ -366,7 +417,9 @@ public class PaymentTransactionService implements
                 .create()
                 .setStatus(XBezahldienstStatus.INITIAL)
                 .setHasError(false)
-                .build();
+                .build()
+                // Without payment information, it is not known whether the provider has created the payment.
+                .and((root, query, builder) -> builder.isNotNull(root.get("paymentInformation")));
 
         var pendingTransactions = paymentTransactionRepository
                 .findAll(spec);
@@ -390,6 +443,20 @@ public class PaymentTransactionService implements
                 // TODO: Set error flag on transaction
             }
         }
+    }
+
+    @Nonnull
+    private PaymentProviderDefinition requireProviderDefinition(@Nonnull PaymentProviderEntity paymentProviderEntity) throws PaymentException {
+        return paymentProviderDefinitionsService
+                .getProviderDefinition(
+                        paymentProviderEntity.getPaymentProviderDefinitionKey(),
+                        paymentProviderEntity.getPaymentProviderDefinitionVersion()
+                )
+                .orElseThrow(() -> new PaymentException(
+                        "Für den Zahlungsdienstleister %s in Version %d wurde keine Definition gefunden.",
+                        paymentProviderEntity.getPaymentProviderDefinitionKey(),
+                        paymentProviderEntity.getPaymentProviderDefinitionVersion()
+                ));
     }
 
     @Nonnull

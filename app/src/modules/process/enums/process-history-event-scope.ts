@@ -3,4 +3,5 @@ export enum ProcessHistoryEventScope {
     ManualInterventions = 'ManualInterventions',
     PaymentWarnings = 'PaymentWarnings',
     InstanceErrors = 'InstanceErrors',
+    ExecutionNotices = 'ExecutionNotices',
 }

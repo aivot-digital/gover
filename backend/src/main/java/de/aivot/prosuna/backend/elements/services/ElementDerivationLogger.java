@@ -12,6 +12,7 @@ import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public class ElementDerivationLogger {
     private final List<ElementDerivationLogItem> items = new ArrayList<>();
@@ -50,8 +51,8 @@ public class ElementDerivationLogger {
         error(e.baseElement, e);
     }
 
-    public void error(@Nonnull BaseElement baseElement, Throwable e) {
-        error(baseElement, e.getMessage(), Map.of("stackTrace", e.getStackTrace()));
+    public void error(@Nonnull BaseElement baseElement, @Nonnull Throwable e) {
+        error(baseElement, Objects.requireNonNullElse(e.getMessage(), e.getClass().getName()), Map.of("stackTrace", e.getStackTrace()));
     }
 
     public void error(@Nonnull BaseElement baseElement, @Nonnull String message) {

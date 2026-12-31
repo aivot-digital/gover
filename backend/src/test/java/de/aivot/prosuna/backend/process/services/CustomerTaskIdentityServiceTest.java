@@ -17,8 +17,6 @@ import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.models.ProcessNodeCustomerView;
-import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
-import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskUpdated;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -317,7 +315,7 @@ class CustomerTaskIdentityServiceTest {
 
     @ParameterizedTest
     @EnumSource(IdentityType.class)
-    void getAdditionalIdentitiesForCompletion_CapturesTitleOnlyForNewIdentityOnCompletion(IdentityType type) throws ResponseException {
+    void getNewIdentity_CapturesTheTitleOnlyForTheNewIdentity(IdentityType type) throws ResponseException {
         var slot = new IdentityConfigElementSlot().setId("representative");
         var identity = type == IdentityType.Email
                 ? emailIdentity("representative")
@@ -341,17 +339,8 @@ class CustomerTaskIdentityServiceTest {
                 "current-session"
         );
 
-        assertTrue(service.getAdditionalIdentitiesForCompletion(
-                state,
-                new ProcessNodeExecutionResultTaskUpdated()
-        ).isEmpty());
-        assertEquals(
-                Map.of(identity.identityId(), identity.withTitle("Vertretung")),
-                service.getAdditionalIdentitiesForCompletion(
-                        state,
-                        new ProcessNodeExecutionResultInstanceCompleted()
-                )
-        );
+        assertEquals(identity.withTitle("Vertretung"), service.getNewIdentity(state));
+        assertNull(service.getNewIdentity(CustomerTaskIdentityService.CustomerTaskIdentityState.readyWithoutRequirements()));
         assertNull(identity.title());
         assertSame(existingIdentity, storedIdentities.get(REQUIRED_IDENTITY_ID));
         assertNull(storedIdentities.get(REQUIRED_IDENTITY_ID).title());

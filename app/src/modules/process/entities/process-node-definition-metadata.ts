@@ -1,6 +1,7 @@
 import {type UiDefinitionInputFieldElementItem} from '../../../models/elements/form/input/ui-definition-input-field-element';
 import {type ProcessNodeWrite} from './process-node-entity';
 import {type InputVariableSuggestion} from '../../../models/input-mode';
+import {type ElementDisplayContext} from '../../../data/element-type/element-child-options';
 import {type CodeListValueMode} from '../../code-lists/enums/code-list-value-mode';
 
 export interface ProcessNodeDefinitionMetadata {
@@ -17,6 +18,10 @@ export interface ProcessNodeDefinitionMetadataReusableUiDefinition {
     uiDefinition: UiDefinitionInputFieldElementItem;
     origin: ProcessNodeWrite;
     kind: ProcessNodeDefinitionMetadataReusableUiDefinitionKind;
+    /** Configuration field of the origin with the UI definition. Without it, the definition cannot be referenced. */
+    fieldId?: string | null;
+    /** Audience of the configuration field. */
+    displayContext?: ElementDisplayContext | null;
 }
 
 export enum ProcessNodeDefinitionMetadataReusableUiDefinitionKind {

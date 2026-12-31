@@ -27,13 +27,14 @@ Nothing else. No views, no deadlines, no assignment context.
    4. For external calls, map failures to `ProcessNodeExecutionExceptionIO` or `…Timeout` with a German message. The history can also store exception causes. Keep credentials, raw responses and sensitive input out of both the message and the cause.
    5. Build `nodeData` from the output constants.
    6. Write process data only to the configured destination.
-   7. Return `new ProcessNodeExecutionResultTaskCompleted().setViaPort(PORT_OUTPUT).setProcessData(execData.getProcessData()).setNodeData(nodeData)`.
+   7. Return `new ProcessNodeExecutionResultTaskCompleted().setViaPort(PORT_OUTPUT).setProcessData(execData.getProcessData()).setNodeData(nodeData)`. A node that returns `true` from `runsOutsideTransaction()` leaves out `setProcessData(…)`.
 4. **Previous runs of the same node** (counters, loops): look up the last *completed* task, as in `CounterActionNodeV1#getLastCounterValueFromPreviousInstantiation`. The current task is already saved as running.
 5. **Summary:** one sentence with the outcome and the most relevant values.
 
 ## Pitfalls
 
 - External calls run inside the worker. Respect timeouts, and never log or store secrets in `nodeData` or the summary.
+- A node that waits for an external service returns `true` from `runsOutsideTransaction()`, so it holds neither the instance lock nor a database connection. Read „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md) for the contract. `HttpActionNodeV1` is the example for a client that blocks until the answer arrives, `AiCompletionActionNodeV1` for one that only starts the request.
 - Do not create a staff task "just in case". If a person must confirm, use the staff-task recipe.
 
 ## Tests

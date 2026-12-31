@@ -285,7 +285,9 @@ export function FileUploadFieldLayout(props: FileUploadFieldLayoutProps) {
                     role={!props.showInput ? 'group' : undefined}
                     aria-labelledby={!props.showInput ? fieldContext.labelId : undefined}
                     aria-describedby={!props.showInput ? fieldContext.ariaProps['aria-describedby'] : undefined}
-                    aria-disabled={!props.showInput ? fieldContext.ariaProps['aria-disabled'] : undefined}
+                    // Disabling the group would also announce available downloads as disabled.
+                    aria-disabled={!props.showInput && !props.items.some(item => item.actions.some(action => !action.disabled))
+                        ? fieldContext.ariaProps['aria-disabled'] : undefined}
                     aria-busy={!props.showInput ? fieldContext.ariaProps['aria-busy'] : undefined}
                     aria-invalid={!props.showInput ? fieldContext.ariaProps['aria-invalid'] : undefined}
                     sx={props.controlSx}

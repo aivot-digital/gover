@@ -188,6 +188,18 @@ export const displayElementDescriptions: Partial<Record<ElementType, ReactNode>>
             ]}/>
         </ElementDescriptionContent>
     ),
+    [ElementType.UiStructureReference]: (
+        <ElementDescriptionContent
+            key={ElementType.UiStructureReference}
+            usage="Binden Sie die UI-Definition eines vorherigen Prozesselements ein, um zum Beispiel Angaben aus einem Formular in einer Aufgabe zu prüfen. Spätere Änderungen an der Quelle werden automatisch übernommen."
+            settings={[
+                '- **„Quelle“:** Wählen Sie das vorherige Prozesselement aus, dessen UI-Definition Sie einbinden möchten.',
+                '- **„Element“:** Wählen Sie bei Bedarf einen Abschnitt oder ein einzelnes Element aus. Ohne Auswahl wird die gesamte UI-Definition eingebunden.',
+            ].join('\n')}
+            notes="Die eingebundenen Elemente können Sie nur in der Quelle bearbeiten. Jedes Element darf in einer UI-Definition nur einmal enthalten sein. In einer **„Zusammenfassung“** erscheinen nur die Angaben, nicht aber Inhalte wie Überschriften, Hinweise oder Bilder. Für eine unabhängig bearbeitbare Kopie wählen Sie im Reiter **„UI-Definitionen“** die Aktion **„Kopieren und einfügen“**."
+            technicalDetails="Das Element verweist auf den Datenschlüssel des Prozesselements. Wenn Sie diesen Datenschlüssel ändern, müssen Sie die Quelle neu auswählen. Formularabschnitte werden als Gruppierungen eingebunden. Aus **„Allgemeine Informationen“** werden nur selbst hinzugefügte Formularelemente eingebunden. Die Bestätigung der Datenschutzhinweise bleibt im ursprünglichen Formular. Das Element erzeugt keinen eigenen Eingabewert."
+        />
+    ),
     [ElementType.Step]: (
         <ElementDescriptionContent
             key={ElementType.Step}

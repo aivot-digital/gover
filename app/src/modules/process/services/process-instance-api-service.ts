@@ -25,6 +25,8 @@ export enum DeadlineStrategy {
 
 export interface DeadlineChange {
     taskId: number | null;
+    /** The deadline that staff decided on. The backend rejects the decision if it has changed since then. */
+    previous: string;
     strategy: DeadlineStrategy;
     date: string | null;
     confirmExpiry: boolean;

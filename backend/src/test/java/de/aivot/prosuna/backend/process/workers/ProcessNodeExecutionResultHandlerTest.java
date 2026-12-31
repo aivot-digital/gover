@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -56,6 +58,7 @@ import de.aivot.prosuna.backend.process.models.ProcessNodeOutput;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultCommunicationRequest;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceAssigned;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultInstanceCompleted;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
@@ -511,7 +514,8 @@ class ProcessNodeExecutionResultHandlerTest {
         var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
 
         applyCustomerAssignment(handler, instance, task,
-                ProcessNodeExecutionResultTaskAssignedCustomer.invite(recipient.identityId(), invitationMessage(), "Aufgabe öffnen"));
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite(
+                        new ProcessNodeExecutionResultCommunicationRequest(recipient.identityId(), invitationMessage()), "Aufgabe öffnen"));
 
         var sent = ArgumentCaptor.forClass(CommunicationMessage.class);
         verify(communication).sendMessage(eq(recipient), sent.capture());
@@ -533,7 +537,8 @@ class ProcessNodeExecutionResultHandlerTest {
 
         handler.handleResult(logger, staff, new TestProcessNodeDefinition("Signatur anfordern"), new AuthoredElementValues(),
                 processNode("Signatur anfordern"), instance, task, null,
-                ProcessNodeExecutionResultTaskAssignedCustomer.invite(recipient.identityId(), invitationMessage(), "Aufgabe öffnen"));
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite(
+                        new ProcessNodeExecutionResultCommunicationRequest(recipient.identityId(), invitationMessage()), "Aufgabe öffnen"));
 
         var assignment = logger.events.getLast();
         assertEquals("Aufgabe neu zugewiesen", assignment.title());
@@ -587,7 +592,7 @@ class ProcessNodeExecutionResultHandlerTest {
         var communication = mock(CommunicationService.class);
         var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
         var task = waitingCustomerTask().setAssignedCustomerIdentityId(recipient.identityId());
-        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), task.getAccessKey(), "Aufgabe öffnen",
+        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), null, task.getAccessKey(), "Aufgabe öffnen",
                 "communicationResult", "Einladung", "Text", "Text", List.of(), Instant.EPOCH, List.of(),
                 null, -1, null, null);
         var logger = new RecordingProcessNodeExecutionLogger();
@@ -608,7 +613,7 @@ class ProcessNodeExecutionResultHandlerTest {
         var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), communication);
         var submittedData = Map.<String, Object>of("result", "signed");
         var task = waitingCustomerTask().setAssignedCustomerIdentityId(recipient.identityId()).setNodeData(submittedData);
-        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), task.getAccessKey(), "Aufgabe öffnen",
+        var invitation = new ProcessTaskHandoffInvitation(recipient.identityId(), null, task.getAccessKey(), "Aufgabe öffnen",
                 "communicationResult", "Einladung", "Text", "Text", List.of(), Instant.EPOCH, List.of(),
                 null, 23, 23, null);
 
@@ -651,7 +656,8 @@ class ProcessNodeExecutionResultHandlerTest {
         wrongRecipient.setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest("previous", invitationMessage()));
 
         for (var invalid : List.of(
-                ProcessNodeExecutionResultTaskAssignedCustomer.invite("next", invitationMessage(), "Aufgabe öffnen"),
+                ProcessNodeExecutionResultTaskAssignedCustomer.invite(
+                        new ProcessNodeExecutionResultCommunicationRequest("next", invitationMessage()), "Aufgabe öffnen"),
                 handoffTo("previous"),
                 handoffTo("missing"),
                 wrongRecipient
@@ -676,7 +682,8 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     private static ProcessNodeExecutionResultTaskAssignedCustomer handoffTo(String recipientId) {
-        return ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(recipientId, invitationMessage(), "Aufgabe öffnen",
+        return ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
+                new ProcessNodeExecutionResultCommunicationRequest(recipientId, invitationMessage()), "Aufgabe öffnen",
                 new ProcessNodeCustomerReceipt("Prüfung erfasst", "Ihre Prüfung wurde gespeichert."));
     }
 
@@ -790,7 +797,7 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(newIdentity, processInstance.getIdentities().get(newIdentity.identityId()));
         assertEquals(ProcessInstanceStatus.Completed, processInstance.getStatus());
         assertEquals(ProcessTaskStatus.Completed, task.getStatus());
-        assertEquals(List.of(processInstance), savedInstances);
+        assertEquals(processInstance, savedInstances.getLast());
         assertEquals(List.of(task), savedTasks);
     }
 
@@ -922,29 +929,75 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
-    void handleResultWithAdditionalIdentities_RejectsIdentityBeforeTaskCompletion() {
-        var handler = createHandler(
-                new ArrayList<>(),
-                Map.of(),
-                new RecordingProcessTaskMailService()
-        );
+    void handleResultWithAdditionalIdentities_StoresTheIdentityWhileTheTaskStaysOpen() throws Exception {
+        var savedInstances = new ArrayList<ProcessInstanceEntity>();
+        var handler = createHandler(new ArrayList<>(), Map.of(), new RecordingProcessTaskMailService(), null, savedInstances);
         var processInstance = processInstance();
+        var task = processInstanceTask(null).setStatus(ProcessTaskStatus.AwaitingPayment);
         var newIdentity = identity("representative");
 
-        assertThrows(ProcessNodeExecutionException.class, () -> handler.handleResultWithAdditionalIdentities(
-                new RecordingProcessNodeExecutionLogger(),
-                null,
-                new TestProcessNodeDefinition("Update task"),
-                new AuthoredElementValues(),
-                processNode("Update task"),
-                processInstance,
-                processInstanceTask(null),
-                null,
-                new ProcessNodeExecutionResultTaskUpdated(),
-                Map.of(newIdentity.identityId(), newIdentity)
-        ));
+        applyCustomerAction(handler, processInstance, task, new ProcessNodeExecutionResultTaskUpdated(), newIdentity);
 
-        assertFalse(processInstance.getIdentities().containsKey(newIdentity.identityId()));
+        assertEquals(newIdentity, processInstance.getIdentities().get("representative"));
+        assertEquals(List.of(processInstance), savedInstances);
+        assertEquals("representative", task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingPayment, task.getStatus());
+
+        // The identity belongs to the participant who gave it first; nobody may replace it with a later action.
+        var other = identity("representative").withTitle("Andere Person");
+        assertThrows(ProcessNodeExecutionException.class, () -> applyCustomerAction(
+                handler, processInstance, task, new ProcessNodeExecutionResultTaskUpdated(), other));
+        assertEquals(newIdentity, processInstance.getIdentities().get("representative"));
+    }
+
+    @Test
+    void handoffBetweenNewRecipientsStoresTheFirstIdentityAndInvitesTheNextPersonByEmail() throws Exception {
+        var instance = processInstance();
+        var task = waitingCustomerTask().setAssignedCustomerIdentityId(null);
+        var logger = new RecordingProcessNodeExecutionLogger();
+        var communication = mock(CommunicationService.class);
+        when(communication.sendMessageToEmail(eq("next@example.test"), any(CommunicationMessage.class))).thenReturn(Map.of("sent", true));
+        var workRequests = mock(ProcessWorkRequestService.class);
+        var handler = createHandler(new ArrayList<>(), new TestUserService(Map.of()), new RecordingProcessTaskMailService(), communication,
+                new ArrayList<>(), new TestProcessService(Optional.of(process())), new TestDepartmentService(department()),
+                mock(ProcessVersionRepository.class), mock(ProcessInstanceAttachmentService.class), workRequests);
+        var signer = identity("first_signer");
+
+        handler.handleResultWithAdditionalIdentities(logger, null, new TestProcessNodeDefinition("Signatur anfordern"),
+                new AuthoredElementValues(), processNode("Signatur anfordern"), instance, task, null,
+                ProcessNodeExecutionResultTaskAssignedCustomer.handOffTo(
+                        ProcessNodeExecutionResultCommunicationRequest.toEmail("next@example.test", invitationMessage()), "Aufgabe öffnen",
+                        new ProcessNodeCustomerReceipt("Prüfung erfasst", "Ihre Prüfung wurde gespeichert.")),
+                Map.of(signer.identityId(), signer));
+
+        assertEquals(signer, instance.getIdentities().get("first_signer"));
+        // The next person has no identity yet, so the task must not stay with the previous one.
+        assertNull(task.getAssignedCustomerIdentityId());
+        assertEquals(ProcessTaskStatus.AwaitingCustomer, task.getStatus());
+        assertFalse("previous-access".equals(task.getAccessKey()));
+        var pending = ArgumentCaptor.forClass(ProcessTaskHandoffInvitation.class);
+        verify(workRequests).enqueueHandoffInvitation(eq(instance.getId()), eq(task.getId()), pending.capture());
+        assertTrue(pending.getValue().matches(task));
+        assertFalse(pending.getValue().matches(waitingCustomerTask().setAccessKey(task.getAccessKey())));
+        var handoff = logger.events.stream().filter(event -> event.title().equals("Aufgabe weitergegeben")).findFirst().orElseThrow();
+        assertEquals("Die Aufgabe wurde an die E-Mail-Adresse „next@example.test“ weitergegeben.", handoff.message());
+        assertEquals("first_signer", handoff.details().get("previousIdentityId"));
+
+        assertNull(handler.deliverHandoffInvitation(logger, instance, task, pending.getValue()));
+        var sent = ArgumentCaptor.forClass(CommunicationMessage.class);
+        verify(communication).sendMessageToEmail(eq("next@example.test"), sent.capture());
+        verify(communication, never()).sendMessage(any(), any());
+        assertEquals("https://example.test/process/" + instance.getAccessKey() + "/tasks/" + task.getAccessKey(),
+                sent.getValue().callToActions().getFirst().link());
+        assertEquals(Map.of("sent", true), task.getNodeData().get("communicationResult"));
+    }
+
+    private static void applyCustomerAction(ProcessNodeExecutionResultHandler handler, ProcessInstanceEntity instance,
+                                            ProcessInstanceTaskEntity task, ProcessNodeExecutionResult result,
+                                            IdentityData newIdentity) throws ProcessNodeExecutionException {
+        handler.handleResultWithAdditionalIdentities(new RecordingProcessNodeExecutionLogger(), null,
+                new TestProcessNodeDefinition("Zahlung anfordern"), new AuthoredElementValues(), processNode("Zahlung anfordern"),
+                instance, task, null, result, Map.of(newIdentity.identityId(), newIdentity));
     }
 
     @ParameterizedTest
@@ -1086,6 +1139,23 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(sendResult, event.details().get("sendResult"));
     }
 
+    /** Without staff, nobody would run the call after the commit, and the task would stay in execution. */
+    @Test
+    void handleResult_RejectsAnExternalCallThatNobodyTriggered() {
+        var savedTasks = new ArrayList<ProcessInstanceTaskEntity>();
+        var handler = createHandler(savedTasks, Map.of(), new RecordingProcessTaskMailService());
+        var task = processInstanceTask(null);
+
+        var error = assertThrows(ProcessNodeExecutionExceptionBrokenImplementation.class, () -> handler.handleResult(
+                new RecordingProcessNodeExecutionLogger(), null, new TestProcessNodeDefinition("Payment"), new AuthoredElementValues(),
+                processNode("Payment"), processInstance(), task, null,
+                new ProcessNodeExecutionResultExternalCall(context -> null)));
+
+        assertTrue(error.getMessage().contains("nur nach einer Aktion von Mitarbeitenden"), error.getMessage());
+        assertEquals(ProcessTaskStatus.Running, task.getStatus());
+        assertTrue(savedTasks.isEmpty());
+    }
+
     @Test
     void handleResult_AppliesPaymentRequestedOnlyAfterCommunicationSucceeds() throws Exception {
         var communicationService = mock(CommunicationService.class);
@@ -1119,7 +1189,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 task,
                 null,
                 new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider")
-                        .setRuntimeData(Map.of("transactionKey", "transaction-1"))
+                        .setRuntimeData(Map.of("transactionKey", "transaction-1", PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, "request-1"))
                         .setCommunicationRequest(new ProcessNodeExecutionResultCommunicationRequest(
                                 identity.identityId(),
                                 message,
@@ -1166,8 +1236,9 @@ class ProcessNodeExecutionResultHandlerTest {
         assertFalse(waitingEvent.technical());
         assertTrue(waitingEvent.auditable());
         assertTrue(waitingEvent.historyRelevant());
-        assertEquals("Die Zahlung wurde beim Zahlungsanbieter „Provider“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: „transaction-1“.",
+        assertEquals("Die Zahlung mit der Request-ID „request-1“ wurde beim Zahlungsanbieter „Provider“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
                 waitingEvent.message());
+        assertEquals(Map.of("transactionKey", "transaction-1"), waitingEvent.details());
         assertTrue(logger.events.indexOf(communicationEvent) < logger.events.indexOf(waitingEvent));
     }
 
@@ -1180,13 +1251,14 @@ class ProcessNodeExecutionResultHandlerTest {
 
         handler.handleResult(logger, null, new TestProcessNodeDefinition("Formular"), new AuthoredElementValues(),
                 processNode("Formular"), processInstance(), task, null,
-                new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider 50 %"));
+                new ProcessNodeExecutionResultPaymentRequested("transaction-1", "Provider 50 %")
+                        .setRuntimeData(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, "request-1")));
 
         assertEquals(ProcessTaskStatus.AwaitingPayment, task.getStatus());
         var waitingEvent = logger.events.stream()
                 .filter(event -> event.title().equals("Zahlung angefordert"))
                 .findFirst().orElseThrow();
-        assertEquals("Die Zahlung wurde beim Zahlungsanbieter „Provider 50 %“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung. Transaktionsschlüssel: „transaction-1“.",
+        assertEquals("Die Zahlung mit der Request-ID „request-1“ wurde beim Zahlungsanbieter „Provider 50 %“ bereitgestellt. Die Aufgabe wartet auf die Zahlungsbestätigung.",
                 waitingEvent.message());
         assertTrue(waitingEvent.historyRelevant());
         assertFalse(waitingEvent.technical());
@@ -1759,6 +1831,30 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
+    void handleResult_NotifiesTheUnchangedAssigneeWhenAParticipantReturnsTheTask() throws ProcessNodeExecutionException {
+        var assignedUser = user("user-2", "Assigned User");
+        var mailService = new RecordingProcessTaskMailService();
+        var handler = createHandler(new ArrayList<>(), Map.of(assignedUser.getId(), assignedUser), mailService);
+
+        handler.handleResult(
+                new RecordingProcessNodeExecutionLogger(),
+                null,
+                new TestProcessNodeDefinition("Fallback task"),
+                new AuthoredElementValues(),
+                processNode("Prüfung"),
+                processInstance(),
+                processInstanceTask(assignedUser.getId()).setStatus(ProcessTaskStatus.AwaitingCustomer),
+                null,
+                ProcessNodeExecutionResultTaskAssigned.of(assignedUser.getId())
+        );
+
+        assertEquals(1, mailService.sendCount);
+        assertEquals(assignedUser.getId(), mailService.lastAssignedUserId);
+        assertFalse(mailService.lastReassignment);
+        assertEquals(0, mailService.unassignedSendCount);
+    }
+
+    @Test
     void handleResult_NotifiesBothRecipientsOnTaskReassignment() throws ProcessNodeExecutionException {
         var triggeringUser = user("user-1", "Trigger User");
         var previousUser = user("user-2", "Previous User");
@@ -1856,7 +1952,7 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
-    void handleResult_KeepsTaskReassignmentWhenRemovalMailFails() throws ProcessNodeExecutionException {
+    void handleResult_KeepsTaskReassignmentWhenRemovalMailFails() throws Exception {
         var previousUser = user("user-1", "Previous User");
         var assignedUser = user("user-2", "Assigned User");
         var mailService = new RecordingProcessTaskMailService();
@@ -1876,12 +1972,12 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
         assertEquals(1, mailService.unassignedSendCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Previous User");
         assertEquals(1, logger.exceptionCount);
-        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Previous User");
     }
 
     @Test
-    void handleResult_DoesNotFail_WhenAssignmentMailFails() {
+    void handleResult_DoesNotFail_WhenAssignmentMailFails() throws Exception {
         var triggeringUser = user("user-1", "Trigger User");
         var assignedUser = user("user-2", "Assigned User");
         var mailService = new RecordingProcessTaskMailService();
@@ -1910,8 +2006,8 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(1, savedTasks.size());
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Assigned User");
         assertEquals(1, logger.exceptionCount);
-        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Assigned User");
     }
 
     private static void assertNamedOnlyInTheHistory(ProcessNodeExecutionException exception, String name) {
@@ -2031,7 +2127,8 @@ class ProcessNodeExecutionResultHandlerTest {
                 attachmentService,
                 mock(UserDeputyService.class),
                 prosunaConfig,
-                mock(VDepartmentShadowedService.class)
+                mock(VDepartmentShadowedService.class), null,
+                mock(PaymentTransactionRepository.class)
         );
     }
 
@@ -2404,6 +2501,11 @@ class ProcessNodeExecutionResultHandlerTest {
         @Override
         public void logException(Exception exception) {
             exceptionCount++;
+        }
+
+        @Override
+        public void logNotificationFailure(ProcessNodeExecutionException exception) {
+            logException(exception);
         }
     }
 

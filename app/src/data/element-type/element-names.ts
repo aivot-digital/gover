@@ -63,6 +63,8 @@ const ElementNames: Record<ElementType, string> = {
     [ElementType.PaymentConfigElement]: 'Zahlungskonfiguration',
     [ElementType.LinkButton]: 'Schaltfläche (Button)',
     [ElementType.ProcessExecutionSummary]: 'Zusammenfassung der Ausführung',
+    [ElementType.UiStructureReference]: 'UI-Definition einbinden',
+    [ElementType.ReviewFrame]: 'Prüfrahmen',
 };
 
 export function getElementName(element: AnyElement): string {

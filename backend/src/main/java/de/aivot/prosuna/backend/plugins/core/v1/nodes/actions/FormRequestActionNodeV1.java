@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessage;
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
-import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
@@ -12,16 +11,11 @@ import de.aivot.prosuna.backend.elements.exceptions.ElementDataConversionExcepti
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
-import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
-import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementOption;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
-import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
@@ -29,19 +23,14 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.uiPresets.AssignmentContextPreset;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.elements.utils.ElementPOJOMapper;
-import de.aivot.prosuna.backend.elements.enums.InputMode;
-import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.markdown.utils.MarkdownRenderer;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
-import de.aivot.prosuna.backend.plugins.core.v1.operators.common.NoCodeEqualsOperator;
-import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
-import de.aivot.prosuna.backend.nocode.models.NoCodeReference;
-import de.aivot.prosuna.backend.nocode.models.NoCodeStaticValue;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -75,7 +64,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.*;
-import java.util.regex.Pattern;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
 
@@ -89,9 +77,6 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                     "Der Vorgang wird hier fortgesetzt, wenn die Übermittlungsfrist überschritten und die Aufgabe automatisch beendet wurde."));
 
     public static final String NODE_KEY = "form_request";
-    private static final String RECIPIENT_MODE_EXISTING = "existing";
-    private static final String RECIPIENT_MODE_NEW = "new";
-    private static final Pattern NEW_IDENTITY_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{1,32}$");
 
     private static final String PORT_SUBMITTED = "submitted";
 
@@ -252,7 +237,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     @Nonnull
     @Override
     public AuthoredElementValues getInitialConfiguration() {
-        return new AuthoredElementValues().putLiteral(NodeConfig.RECIPIENT_MODE_FIELD_ID, RECIPIENT_MODE_EXISTING);
+        return new AuthoredElementValues().putLiteral(RecipientIdentityConfig.MODE_FIELD_ID, RecipientIdentityConfig.MODE_EXISTING);
     }
 
     @Nonnull
@@ -267,27 +252,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
             throw ResponseException.internalServerError(e, "Die Konfiguration des Prozesselements konnte nicht geladen werden.");
         }
 
-        layout.findChild(NodeConfig.RECIPIENT_MODE_FIELD_ID, SelectInputElement.class)
-                .ifPresent(field -> {
-                    field.setOptions(List.of(
-                            SelectInputElementOption.of(RECIPIENT_MODE_EXISTING, "Vorhandene Identität"),
-                            SelectInputElementOption.of(RECIPIENT_MODE_NEW, "Neue Person oder Organisation")
-                    ));
-                    field.setValue(new ElementValueFunctions()
-                            .setType(ValueFunctionType.NoCode)
-                            .setNoCode(NoCodeStaticValue.of(RECIPIENT_MODE_EXISTING)));
-                });
-        layout.findChild(NodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID, de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessIdentityIdInputElement.class)
-                .ifPresent(field -> field.setVisibility(recipientModeVisibility(RECIPIENT_MODE_EXISTING)));
-        layout.findChild(NodeConfig.NEW_IDENTITIES_FIELD_ID, de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElement.class)
-                .ifPresent(field -> field.setVisibility(recipientModeVisibility(RECIPIENT_MODE_NEW)));
-        layout.findChild(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID, TextInputElement.class)
-                .ifPresent(field -> {
-                    field.setVisibility(recipientModeVisibility(RECIPIENT_MODE_NEW));
-                    field.setMaxCharacters(254);
-                    // validateConfiguration uses the transport rules, including local and internationalized domains.
-                    // An additional Internet-only regex here would reject valid recipients before that check runs.
-                });
+        RecipientIdentityConfig.initConfigurationLayout(layout, NodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID);
 
         layout.findChild(SemiAutomaticMessageConfig.GROUP_ID, GroupLayoutElement.class)
                 .ifPresent(group -> {
@@ -369,30 +334,8 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
             @Nonnull ProcessNodeConfigurationValidationContext<NodeConfig> context
     ) {
         var configuration = context.configuration();
-        var errors = new LinkedHashMap<String, List<String>>();
-        var mode = StringUtils.toNullableTrimmedString(configuration.recipientMode);
-        if (mode != null && !RECIPIENT_MODE_EXISTING.equals(mode) && !RECIPIENT_MODE_NEW.equals(mode)) {
-            errors.put(NodeConfig.RECIPIENT_MODE_FIELD_ID, List.of("Wählen Sie eine vorhandene Identität oder eine neue Person oder Organisation aus."));
-        }
-        if (!RECIPIENT_MODE_NEW.equals(mode)) {
-            return errors.isEmpty() ? null : errors;
-        }
-
-        var identities = configuration.newIdentities;
-        if (identities == null || identities.size() != 1 || identities.getFirst() == null) {
-            errors.put(NodeConfig.NEW_IDENTITIES_FIELD_ID, List.of("Konfigurieren Sie genau eine verpflichtende Identität für die eingeladenen Beteiligten."));
-        } else {
-            var slot = identities.getFirst();
-            if (!isValidNewIdentityId(slot.getId()) || StringUtils.isNullOrEmpty(slot.getTitle())
-                    || Boolean.TRUE.equals(slot.getIsOptional())) {
-                errors.put(NodeConfig.NEW_IDENTITIES_FIELD_ID, List.of("Vergeben Sie einen Schlüssel mit 1 bis 32 Zeichen aus A–Z, a–z, 0–9 und Unterstrichen sowie einen Titel. Die Identität muss verpflichtend sein."));
-            }
-        }
-
-        if (!context.isDeferred(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID)
-                && !EmailAddressUtils.isValidTransportAddress(configuration.recipientEmailAddress)) {
-            errors.put(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID, List.of("Geben Sie eine gültige E-Mail-Adresse für die Einladung an."));
-        }
+        var errors = RecipientIdentityConfig.validate(configuration.recipientMode, configuration.newRecipient,
+                context.isDeferred(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID));
         return errors.isEmpty() ? null : errors;
     }
 
@@ -403,36 +346,21 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         var metadata = ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.uiDefinition, processNodeEntity);
+                .withLayout(configuration.uiDefinition, processNodeEntity, NodeConfig.UI_DEFINITION_FIELD_ID);
 
-        if (!RECIPIENT_MODE_NEW.equals(configuration.recipientMode)
-                || configuration.newIdentities == null
-                || configuration.newIdentities.size() != 1) {
-            return metadata;
-        }
-        var identity = configuration.newIdentities.getFirst();
-        if (identity == null || !isValidNewIdentityId(identity.getId()) || StringUtils.isNullOrEmpty(identity.getTitle())) {
-            return metadata;
-        }
-        return metadata.addForwardedIdentity(
-                identity.getId(),
-                identity.getTitle().trim(),
-                identity.getDescription(),
-                Optional.ofNullable(identity.getOptions()).orElse(List.of()).stream()
-                        .filter(Objects::nonNull)
-                        .map(IdentityConfigElementOption::getIdentityProviderKey)
-                        .filter(Objects::nonNull)
-                        .distinct()
-                        .toList(),
-                processNodeEntity
-        );
+        RecipientIdentityConfig.addForwardedIdentity(metadata, configuration.recipientMode, configuration.newRecipient, processNodeEntity);
+        return metadata;
     }
 
     @Override
     public ProcessNodeExecutionResult init(@Nonnull ProcessNodeExecutionInitContext<NodeConfig> context) throws ProcessNodeExecutionException {
         var configuration = context.getConfigurationOfExecutingNode();
-        if (RECIPIENT_MODE_NEW.equals(requireRecipientMode(configuration.recipientMode))) {
-            requireNewRecipientConfiguration(configuration, context.getThisProcessInstance());
+        if (RecipientIdentityConfig.isNew(configuration.recipientMode)) {
+            // Manual preparation must not start with an invitation that can never be sent.
+            var recipient = resolveRecipient(configuration, context.getThisProcessInstance());
+            if (recipient.isNew()) {
+                recipient.requireEmailAddress();
+            }
         }
 
         if (SemiAutomaticMessageConfig.isAutomatic(configuration.messageConfig)) {
@@ -537,16 +465,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         taskViewData.putLiteral(STAFF_TASK_SUBJECT_FIELD_ID, manualContent.subject.trim());
         taskViewData.putLiteral(STAFF_TASK_CONTENT_FIELD_ID, manualContent.content.trim());
 
-        if (RECIPIENT_MODE_NEW.equals(configuration.recipientMode)) {
+        if (RecipientIdentityConfig.isNew(configuration.recipientMode)) {
             try {
-                var recipientId = requireNewIdentitySlot(configuration).getId();
-                if (!hasIdentity(context.getThisProcessInstance(), recipientId)) {
-                    var recipientField = new TextInputElement();
-                    recipientField.setId(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID);
-                    recipientField.setLabel("E-Mail-Adresse für die Einladung");
-                    recipientField.setDisabled(true);
-                    root.getChildren().addFirst(recipientField);
-                    taskViewData.putLiteral(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID, requireInvitationEmailForStaffView(configuration));
+                var recipient = resolveRecipient(configuration, context.getThisProcessInstance());
+                if (recipient.isNew()) {
+                    root.getChildren().addFirst(RecipientIdentityConfig.createEmailAddressField(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID));
+                    taskViewData.putLiteral(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID, recipient.requireEmailAddress());
                 }
             } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
                 throw ResponseException.internalServerError(e, e.getMessage());
@@ -611,13 +535,10 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                                       @Nonnull NodeConfig configuration,
                                       @Nonnull ProcessNodeExecutionResultCommunicationRequest request,
                                       @Nullable UserEntity triggeringUser) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var recipientId = request.recipientIdentityId() != null
-                ? request.recipientIdentityId()
-                : requireNewIdentitySlot(configuration).getId();
-        var recipientTitle = resolveRecipientIdentityTitle(processInstance, configuration, recipientId);
+        var recipient = resolveRecipient(configuration, processInstance);
         var recipientDescription = request.recipientEmailAddress() != null
                 ? "die E-Mail-Adresse " + StringUtils.quote(request.recipientEmailAddress())
-                : "die Identität " + StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientId, recipientTitle));
+                : "die Identität " + StringUtils.quote(ProcessHistoryLabels.nameOrId(recipient.identityId(), recipient.title()));
 
         logger.logf(
                 ProcessNodeExecutionLogLevel.Info,
@@ -625,8 +546,8 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 true,
                 true,
                 triggeringUser != null ? triggeringUser.getId() : null,
-                recipientId,
-                recipientTitle,
+                recipient.identityId(),
+                recipient.title(),
                 "Versand vorbereitet",
                 Map.of(),
                 "Der Versand der Nachricht mit dem Betreff %s an %s wurde %s vorbereitet.",
@@ -636,31 +557,12 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         );
     }
 
-    @Nullable
-    private String resolveRecipientIdentityTitle(@Nonnull ProcessInstanceEntity processInstance,
-                                                  @Nonnull NodeConfig configuration,
-                                                  @Nonnull String recipientId) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var identity = processInstance.getIdentities() == null ? null : processInstance.getIdentities().get(recipientId);
-        if (identity != null) {
-            return StringUtils.toNullableTrimmedString(identity.title());
-        }
-        // New invitees are only persisted after submission; use the configured slot title until then.
-        if (RECIPIENT_MODE_NEW.equals(requireRecipientMode(configuration.recipientMode))) {
-            return StringUtils.toNullableTrimmedString(requireNewIdentitySlot(configuration).getTitle());
-        }
-        return null;
-    }
-
     private ProcessNodeExecutionResult createCustomerAssignmentResult(ProcessInstanceEntity processInstance,
                                                                       ProcessInstanceTaskEntity task,
                                                                       NodeConfig configuration,
                                                                       String subject,
                                                                       String content) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var newRecipientMode = RECIPIENT_MODE_NEW.equals(requireRecipientMode(configuration.recipientMode));
-        var recipientId = newRecipientMode
-                ? requireNewRecipientConfiguration(configuration, processInstance).getId()
-                : requireRecipientIdentity(configuration.recipientIdentityId);
-        var newRecipient = newRecipientMode && !hasIdentity(processInstance, recipientId);
+        var recipient = resolveRecipient(configuration, processInstance);
 
         var customerLink = prosunaConfig
                 .createUrl("/process/", processInstance.getAccessKey(), "tasks", task.getAccessKey());
@@ -676,14 +578,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 ))
                 .build();
 
-        var communicationRequest = newRecipient
-                ? ProcessNodeExecutionResultCommunicationRequest.toEmail(requireInvitationEmail(configuration.recipientEmailAddress), message)
-                : new ProcessNodeExecutionResultCommunicationRequest(recipientId, message);
-
-        var assignmentResult = newRecipient
-                ? ProcessNodeExecutionResultTaskAssignedCustomer.withoutIdentity()
-                : ProcessNodeExecutionResultTaskAssignedCustomer.of(recipientId);
-        return assignmentResult.setCommunicationRequest(communicationRequest)
+        return recipient.assignTask(message)
                 .setNewDeadlineKey(FORM_SUBMISSION_DEADLINE.key());
     }
 
@@ -691,36 +586,13 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     @Override
     public ProcessNodeCustomerView getCustomerTaskView(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) throws ResponseException {
         var configuration = context.getConfigurationOfExecutingNode();
-        final String existingIdentityId;
-        final IdentityConfigElementSlot newIdentitySlot;
-        if (RECIPIENT_MODE_NEW.equals(configuration.recipientMode)) {
-            try {
-                var slot = requireNewIdentitySlot(configuration);
-                if (hasIdentity(context.getThisProcessInstance(), slot.getId())) {
-                    existingIdentityId = slot.getId();
-                    newIdentitySlot = null;
-                } else {
-                    existingIdentityId = null;
-                    newIdentitySlot = slot;
-                }
-            } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
-                throw ResponseException.internalServerError(e, e.getMessage());
-            }
-        } else {
-            existingIdentityId = configuration.recipientIdentityId;
-            newIdentitySlot = null;
+        final RecipientIdentityConfig.Recipient recipient;
+        try {
+            recipient = resolveRecipient(configuration, context.getThisProcessInstance());
+        } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
+            throw ResponseException.internalServerError(e, e.getMessage());
         }
-        var effectiveValues = elementDataTransformService.buildEffectiveValues(
-                configuration.uiDefinition,
-                context.getThisTask().getProcessData()
-        );
-        var initialData = authoredInputValueService.toLiteralAuthoredElementValues(
-                configuration.uiDefinition,
-                effectiveValues
-        );
-        // The values of disabled and technical inputs in rows are taken from this data by row ID on submission, so
-        // the rows need the same IDs each time the view is built.
-        authoredInputValueService.assignPositionalRowIds(configuration.uiDefinition, initialData);
+        var initialData = prefilledValues(context);
         var canSubmit = context.getThisTask().getStatus() == ProcessTaskStatus.AwaitingCustomer;
         var headline = new HeadlineContentElement();
         headline.setId("form-request-headline-" + context.getThisTask().getId());
@@ -741,9 +613,27 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 layout,
                 canSubmit ? List.of(new TaskViewEvent("Angaben übermitteln", CUSTOMER_TASK_SUBMIT_EVENT)) : List.of(),
                 initialData,
-                existingIdentityId,
-                newIdentitySlot
+                recipient.existingIdentityId(),
+                recipient.newIdentitySlot()
         );
+    }
+
+    /**
+     * Rows have the same IDs each time. The values of their disabled and technical inputs are taken from this data by row
+     * ID on submission, and submitted rows are matched with the process data by it.
+     */
+    @Nonnull
+    private AuthoredElementValues prefilledValues(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context) {
+        var uiDefinition = context.getConfigurationOfExecutingNode().uiDefinition;
+        return authoredInputValueService.toPrefilledValues(uiDefinition,
+                elementDataTransformService.buildEffectiveValues(uiDefinition, context.getThisTask().getProcessData()));
+    }
+
+    @Override
+    public void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                  @Nonnull AuthoredElementValues inputs,
+                                                  @Nonnull ElementDerivationOptions options) {
+        options.setPrefilledValues(options.getTrustedAuthoredValues());
     }
 
     @Nonnull
@@ -779,15 +669,14 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 derived.getElementStates()
         );
         var updatedProcessData = elementDataTransformService.buildUpdatedProcessData(
-                configuration.uiDefinition,
+                List.of(configuration.uiDefinition),
                 derived,
-                context.getThisTask().getProcessData()
+                context.getThisTask().getProcessData(),
+                prefilledValues(context)
         );
-        var recipientId = RECIPIENT_MODE_NEW.equals(requireRecipientMode(configuration.recipientMode))
-                ? requireNewIdentitySlot(configuration).getId()
-                : requireRecipientIdentity(configuration.recipientIdentityId);
+        var recipient = resolveRecipient(configuration, context.getThisProcessInstance());
         var nodeData = new LinkedHashMap<String, Object>();
-        nodeData.put(OUTPUT_RECIPIENT_IDENTITY_ID, recipientId);
+        nodeData.put(OUTPUT_RECIPIENT_IDENTITY_ID, recipient.identityId());
         nodeData.put(OUTPUT_PAYLOAD, payload);
         nodeData.put(OUTPUT_UNMAPPED, effectiveValues);
         nodeData.put(OUTPUT_ATTACHMENTS, resolveSubmittedAttachments(context, effectiveValues));
@@ -798,19 +687,18 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                 .setNodeData(nodeData)
                 .setProcessData(updatedProcessData);
 
-        var recipientTitle = resolveRecipientIdentityTitle(context.getThisProcessInstance(), configuration, recipientId);
         context.getLogger().logf(
                 ProcessNodeExecutionLogLevel.Info,
                 false,
                 true,
                 true,
                 null,
-                recipientId,
-                recipientTitle,
+                recipient.identityId(),
+                recipient.title(),
                 "Angaben übermittelt",
                 Map.of(),
                 "Die angeforderten Angaben wurden durch die Identität %s übermittelt.",
-                StringUtils.quote(ProcessHistoryLabels.nameOrId(recipientId, recipientTitle))
+                StringUtils.quote(ProcessHistoryLabels.nameOrId(recipient.identityId(), recipient.title()))
         );
 
         return Optional.of(result);
@@ -911,8 +799,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     @Override
     public AuthoredElementValues cleanConfigurationForExport(@Nonnull AuthoredElementValues configuration) {
         configuration.remove(NodeConfig.RECIPIENT_IDENTITY_ID_FIELD_ID);
-        configuration.remove(NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID);
-        configuration.remove(NodeConfig.NEW_IDENTITIES_FIELD_ID);
+        RecipientIdentityConfig.removeForExport(configuration);
         AssignmentContextPreset.removeForExport(configuration, SemiAutomaticMessageConfig.ManualContent.ASSIGNMENT_FIELD_ID);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_1);
         configuration.remove(SemiAutomaticMessageConfig.LayoutConfig.SIGNATURE_DEPARTMENT_FIELD_ID_2);
@@ -920,101 +807,16 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
     }
 
     @Nonnull
-    private String requireRecipientIdentity(@Nullable String recipientIdentity) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var normalizedIdentity = StringUtils.toNullableTrimmedString(recipientIdentity);
-        if (normalizedIdentity == null) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration("Wählen Sie die empfangende Identität aus.");
-        }
-        return normalizedIdentity;
-    }
-
-    @Nonnull
-    private static String requireRecipientMode(@Nullable String configuredMode)
-            throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var mode = StringUtils.toNullableTrimmedString(configuredMode);
-        if (mode == null || RECIPIENT_MODE_EXISTING.equals(mode)) {
-            return RECIPIENT_MODE_EXISTING;
-        }
-        if (RECIPIENT_MODE_NEW.equals(mode)) {
-            return RECIPIENT_MODE_NEW;
-        }
-        throw new ProcessNodeExecutionExceptionInvalidConfiguration("Wählen Sie eine vorhandene Identität oder eine neue Person oder Organisation aus.");
-    }
-
-    @Nonnull
-    private static IdentityConfigElementSlot requireNewIdentitySlot(@Nonnull NodeConfig configuration)
-            throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        if (configuration.newIdentities == null || configuration.newIdentities.size() != 1
-                || configuration.newIdentities.getFirst() == null) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Konfigurieren Sie genau eine verpflichtende Identität für die eingeladenen Beteiligten."
-            );
-        }
-        var slot = configuration.newIdentities.getFirst();
-        if (!isValidNewIdentityId(slot.getId()) || StringUtils.isNullOrEmpty(slot.getTitle())
-                || Boolean.TRUE.equals(slot.getIsOptional())) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Vergeben Sie einen Schlüssel mit 1 bis 32 Zeichen aus A–Z, a–z, 0–9 und Unterstrichen sowie einen Titel. Die Identität muss verpflichtend sein."
-            );
-        }
-        var hasProvider = Optional.ofNullable(slot.getOptions()).orElse(List.of()).stream()
-                .anyMatch(option -> option != null && option.getIdentityProviderKey() != null);
-        if (!Boolean.TRUE.equals(slot.getAllowsMail()) && !hasProvider) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Aktivieren Sie für die erforderliche Identität mindestens einen Identitätsanbieter oder die direkte E-Mail-Eingabe."
-            );
-        }
-        return slot;
-    }
-
-    @Nonnull
-    private static String requireInvitationEmail(@Nullable String emailAddress)
-            throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        try {
-            return EmailAddressUtils.normalizeTransportAddress(emailAddress);
-        } catch (IllegalArgumentException e) {
-            throw new ProcessNodeExecutionExceptionInvalidConfiguration(
-                    "Geben Sie eine gültige E-Mail-Adresse für die Einladung an."
-            );
-        }
-    }
-
-    @Nonnull
-    private static String requireInvitationEmailForStaffView(@Nonnull NodeConfig configuration) throws ResponseException {
-        try {
-            return requireInvitationEmail(configuration.recipientEmailAddress);
-        } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
-            throw ResponseException.internalServerError(e, e.getMessage());
-        }
-    }
-
-    @Nonnull
-    private static IdentityConfigElementSlot requireNewRecipientConfiguration(
+    private static RecipientIdentityConfig.Recipient resolveRecipient(
             @Nonnull NodeConfig configuration,
             @Nonnull ProcessInstanceEntity processInstance
     ) throws ProcessNodeExecutionExceptionInvalidConfiguration {
-        var slot = requireNewIdentitySlot(configuration);
-        if (!hasIdentity(processInstance, slot.getId())) {
-            requireInvitationEmail(configuration.recipientEmailAddress);
-        }
-        return slot;
-    }
-
-    private static boolean hasIdentity(@Nonnull ProcessInstanceEntity processInstance, @Nonnull String identityId) {
-        return processInstance.getIdentities() != null && processInstance.getIdentities().containsKey(identityId);
-    }
-
-    private static boolean isValidNewIdentityId(@Nullable String identityId) {
-        return identityId != null && NEW_IDENTITY_ID_PATTERN.matcher(identityId).matches();
-    }
-
-    @Nonnull
-    private static ElementVisibilityFunctions recipientModeVisibility(@Nonnull String expectedMode) {
-        return ElementVisibilityFunctions.of(NoCodeExpression.of(
-                NoCodeEqualsOperator.OPERATOR_ID,
-                NoCodeReference.of(NodeConfig.RECIPIENT_MODE_FIELD_ID),
-                NoCodeStaticValue.of(expectedMode)
-        )).recalculateReferencedIds();
+        return RecipientIdentityConfig.resolve(
+                configuration.recipientMode,
+                configuration.recipientIdentityId,
+                configuration.newRecipient,
+                processInstance
+        );
     }
 
     @Nonnull
@@ -1081,16 +883,13 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
      */
     @LayoutElementPOJOBinding(id = NODE_KEY, type = ElementType.ConfigLayout)
     public static class NodeConfig {
-        public static final String RECIPIENT_MODE_FIELD_ID = "recipientMode";
         public static final String RECIPIENT_IDENTITY_ID_FIELD_ID = "recipientIdentityId";
-        public static final String RECIPIENT_EMAIL_ADDRESS_FIELD_ID = "recipientEmailAddress";
-        public static final String NEW_IDENTITIES_FIELD_ID = "newIdentities";
         public static final String UI_DEFINITION_FIELD_ID = "uiDefinition";
 
         /**
          * Missing mode in older process definitions retains the existing-identity behavior.
          */
-        @InputElementPOJOBinding(id = RECIPIENT_MODE_FIELD_ID, type = ElementType.Select, properties = {
+        @InputElementPOJOBinding(id = RecipientIdentityConfig.MODE_FIELD_ID, type = ElementType.Select, properties = {
                 @ElementPOJOBindingProperty(key = "presentation", strValue = "radio"),
                 @ElementPOJOBindingProperty(key = "label", strValue = "Empfangende Person oder Organisation"),
                 @ElementPOJOBindingProperty(key = "hint", strValue = "Wählen Sie eine im Vorgang vorhandene Identität oder laden Sie eine neue Person oder Organisation per E-Mail ein."),
@@ -1110,30 +909,8 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
         })
         public String recipientIdentityId;
 
-        /**
-         * Delivery address used only until the configured identity exists; it is never stored as a process identity.
-         */
-        @InputElementPOJOBinding(id = RECIPIENT_EMAIL_ADDRESS_FIELD_ID, type = ElementType.Text,
-                dynamicText = true,
-                allowedInputModes = {InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode},
-                properties = {
-                        @ElementPOJOBindingProperty(key = "label", strValue = "E-Mail-Adresse für die Einladung"),
-                        @ElementPOJOBindingProperty(key = "hint", strValue = "An diese Adresse wird die Einladung mit dem Link zur Aufgabe gesendet. Die erforderliche Identität wird anschließend beim Aufrufen der Aufgabe angegeben."),
-                        @ElementPOJOBindingProperty(key = "required", boolValue = true)
-                })
-        public String recipientEmailAddress;
-
-        /**
-         * Exactly one required identity is collected before the first submission and reused on later executions.
-         */
-        @InputElementPOJOBinding(id = NEW_IDENTITIES_FIELD_ID, type = ElementType.IdentityConfig, properties = {
-                @ElementPOJOBindingProperty(key = "label", strValue = "Erforderliche Identität"),
-                @ElementPOJOBindingProperty(key = "hint", strValue = "Legen Sie fest, welche Identität vor der Bearbeitung angegeben werden muss. Konfigurieren Sie genau eine verpflichtende Identität. Ist sie bei einer späteren Ausführung bereits im Vorgang vorhanden, wird sie erneut verwendet."),
-                @ElementPOJOBindingProperty(key = "required", boolValue = true),
-                @ElementPOJOBindingProperty(key = "maxSlots", intValue = 1),
-                @ElementPOJOBindingProperty(key = "optionalSlotsAllowed", falseValue = true)
-        })
-        public List<IdentityConfigElementSlot> newIdentities;
+        /** Used in the mode for a new person or organization. */
+        public RecipientIdentityConfig.NewRecipient newRecipient;
 
         /**
          * UI-Definition for the form request. This is a required field and must be a valid UI definition element.

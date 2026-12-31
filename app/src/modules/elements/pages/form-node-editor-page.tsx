@@ -104,7 +104,7 @@ import {RootComponentFooter} from '../../../components/form/root-component-foote
 import {SUBMIT_EVENT} from '../../../components/form/root.component.view';
 import {ProcessTestClaimApiService} from '../../process/services/process-test-claim-api-service';
 import {walkAuthoredElementValues} from '../../../utils/element-data-utils';
-import {FileUploadElementItem, isFileUploadElementItem} from '../../../models/elements/form/input/file-upload-element';
+import {appendSelectedFile, FileUploadElementItem, isFileUploadElementItem} from '../../../models/elements/form/input/file-upload-element';
 import {Submitted} from '../../../components/submitted/submitted';
 import {setCurrentStep} from '../../../slices/stepper-slice';
 import {createCustomerPath} from '../../../utils/url-path-utils';
@@ -1515,8 +1515,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                     throw new Error(`Failed to load attachment ${file.name}`);
                 }
                 const blob = await response.blob();
-                formData.append('files', blob, file.name);
-                formData.append('fileUris', file.uri);
+                appendSelectedFile(formData, file, blob);
             }
 
             signal.throwIfAborted();

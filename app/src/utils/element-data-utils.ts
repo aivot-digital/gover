@@ -17,16 +17,19 @@ import {
     resolveComputedElementSubState,
     resolveComputedElementSubStateStates,
     type ReplicatingContainerElementValue,
+    toLiteralAuthoredElementValues,
     updateReplicatingContainerElementValues,
 } from '../models/element-data';
 import {AnyElement} from '../models/elements/any-element';
 import {isAnyElementWithChildren} from '../models/elements/any-element-with-children';
 import {isAnyInputElement} from '../models/elements/form/input/any-input-element';
 import {type FileUploadElementItem, isFileUploadElementItem} from '../models/elements/form/input/file-upload-element';
-import {isReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
+import {isReplicatingContainerLayout, type ReplicatingContainerLayout} from '../models/elements/form/layout/replicating-container-layout';
+import {isReviewFrameLayout} from '../models/elements/form/layout/review-frame-layout';
 import {IdentityCustomerInputKey} from '../modules/identity/constants/identity-customer-input-key';
 import {ElementType} from '../data/element-type/element-type';
 import {deepEquals} from './equality-utils';
+import {flattenElements} from './flatten-elements';
 import {getLiteralAuthoredValue} from '../models/element-data';
 
 export function resolveElementState(element: AnyElement, derivedData: DerivedRuntimeElementData): ComputedElementState | undefined {
@@ -60,8 +63,13 @@ export function resolveValueForResolvedOverride(
         return effectiveValue;
     }
 
-    if (elementState?.valueSource === ComputedElementValueSource.Identity) {
+    // The server ignores what was entered in an input that it has locked in the meantime.
+    if (elementState?.disabled || elementState?.valueSource === ComputedElementValueSource.Identity) {
         return effectiveValue;
+    }
+
+    if (elementState?.rowsFixed && isReplicatingContainerLayout(element)) {
+        return resolveFixedRows(element, effectiveValue, getLiteralAuthoredValue(authoredValue));
     }
 
     if (hasAuthoredValue) {
@@ -75,6 +83,22 @@ export function resolveValueForResolvedOverride(
     }
 
     return effectiveValue;
+}
+
+/**
+ * The rows that the server keeps fixed, with what was entered in them. Rows that were added before are left out, and
+ * rows that were removed before are shown again with their values from the server.
+ */
+export function resolveFixedRows(
+    element: ReplicatingContainerLayout,
+    fixedRows: unknown,
+    authoredRows: unknown,
+): ReplicatingContainerElementValue[] {
+    const entered: ReplicatingContainerElementValue[] = Array.isArray(authoredRows) ? authoredRows : [];
+    return (Array.isArray(fixedRows) ? fixedRows : []).map((fixedRow) => (
+        entered.find((row) => row.id != null && row.id === fixedRow.id) ??
+        {id: fixedRow.id, values: toLiteralAuthoredElementValues(fixedRow.values ?? {}, element.children ?? [])}
+    ));
 }
 
 export function resolveDisabled(element: AnyElement, derivedData: DerivedRuntimeElementData): boolean {
@@ -122,6 +146,14 @@ export function resolveReplicatingContainerItemDerivedData(
         effectiveValues: rowValues != null ? rowValues as EffectiveElementValues : {},
         elementStates: resolveComputedElementSubStateStates(rowSubState),
     });
+}
+
+/** Takes over the inputs that the server replaced, see {@link DerivedRuntimeElementData.replacedInputs}. */
+export function applyReplacedInputs(
+    values: AuthoredElementValues,
+    replacedInputs: DerivedRuntimeElementData['replacedInputs'],
+): AuthoredElementValues {
+    return Object.fromEntries(Object.entries({...values, ...replacedInputs}).filter(([, value]) => value != null)) as AuthoredElementValues;
 }
 
 /**
@@ -228,30 +260,46 @@ export interface ElementErrorSuppressionTarget {
     parentRows: ElementErrorSuppressionRow[];
 }
 
+/**
+ * @param displayedData the derived data of the form before the change, because a dynamic structure can contain other
+ *     children than the definition, also in each row, and because the previous values lack the rows that only the server
+ *     computed so far
+ * @param includeNewRows whether all values of rows that the form did not have before count as changed, e.g. because the
+ *     server restored and changed a removed row
+ */
 export function collectChangedElementErrorSuppressionTargets(
     rootElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    displayedData: DerivedRuntimeElementData = createDerivedRuntimeElementData(),
+    includeNewRows: boolean = false,
 ): ElementErrorSuppressionTarget[] {
     return collectChangedElementErrorSuppressionTargetsRecursively(
         rootElement,
         previousAuthoredElementValues,
         nextAuthoredElementValues,
+        displayedData,
         [],
+        includeNewRows,
     );
 }
 
 function collectChangedElementErrorSuppressionTargetsRecursively(
-    currentElement: AnyElement,
+    definedElement: AnyElement,
     previousAuthoredElementValues: AuthoredElementValues,
     nextAuthoredElementValues: AuthoredElementValues,
+    displayedData: DerivedRuntimeElementData,
     parentRows: ElementErrorSuppressionRow[],
+    includeNewRows: boolean,
 ): ElementErrorSuppressionTarget[] {
+    const currentElement = resolveOverride(definedElement, displayedData);
     const previousValue = previousAuthoredElementValues[currentElement.id];
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
 
-    if (!deepEquals(previousValue, nextValue)) {
+    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out.
+    const isStillEmpty = [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
+    if (!isStillEmpty && !deepEquals(previousValue, nextValue)) {
         targets.push({
             elementId: currentElement.id,
             parentRows,
@@ -263,16 +311,20 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
         const nextLiteralValue = getLiteralAuthoredValue<unknown[]>(nextValue);
         const previousRows = Array.isArray(previousLiteralValue) ? previousLiteralValue : [];
         const nextRows = Array.isArray(nextLiteralValue) ? nextLiteralValue : [];
+        const displayedValue = displayedData.effectiveValues[currentElement.id];
+        const displayedRows = Array.isArray(displayedValue) ? displayedValue : [];
 
         for (let nextRowIndex = 0; nextRowIndex < nextRows.length; nextRowIndex++) {
             const nextRow = nextRows[nextRowIndex];
-            const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex);
+            const displayedRow = resolvePreviousReplicatingContainerRow(displayedRows, nextRow, nextRowIndex);
+            const previousRow = resolvePreviousReplicatingContainerRow(previousRows, nextRow, nextRowIndex) ??
+                displayedRow ?? (includeNewRows ? {} : undefined);
             if (previousRow === undefined) {
                 continue;
             }
 
-            const previousRowValues = resolveReplicatingContainerElementValues(previousRow);
-            const nextRowValues = resolveReplicatingContainerElementValues(nextRow);
+            const previousRowValues = resolveComparableRowValues(currentElement, previousRow);
+            const nextRowValues = resolveComparableRowValues(currentElement, nextRow);
             if (previousRowValues == null || nextRowValues == null) {
                 continue;
             }
@@ -287,12 +339,20 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
                 },
             ];
 
+            const displayedRowData = createDerivedRuntimeElementData({
+                effectiveValues: resolveReplicatingContainerElementValues(displayedRow) ?? {},
+                elementStates: resolveComputedElementSubStateStates(
+                    resolveComputedElementSubState(displayedData.elementStates[currentElement.id]?.subStates, rowId, nextRowIndex),
+                ),
+            });
             for (const child of currentElement.children ?? []) {
                 targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                     child,
                     previousRowValues,
                     nextRowValues,
+                    displayedRowData,
                     nextParentRows,
+                    includeNewRows,
                 ));
             }
         }
@@ -301,17 +361,39 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     if (isAnyElementWithChildren(currentElement)) {
+        const childTargets: ElementErrorSuppressionTarget[] = [];
         for (const child of currentElement.children ?? []) {
-            targets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
+            childTargets.push(...collectChangedElementErrorSuppressionTargetsRecursively(
                 child,
                 previousAuthoredElementValues,
                 nextAuthoredElementValues,
+                displayedData,
                 parentRows,
+                includeNewRows,
             ));
         }
+
+        // The error of a selected status can ask to change the framed value. A missing status stays an error.
+        if (isReviewFrameLayout(currentElement) && targets.length === 0 && childTargets.length > 0 &&
+            getLiteralAuthoredValue(nextValue) != null) {
+            targets.push({
+                elementId: currentElement.id,
+                parentRows,
+            });
+        }
+        targets.push(...childTargets);
     }
 
     return targets;
+}
+
+/** Rows that only the server computed so far contain plain values, also in the lists of a row, unlike entered ones. */
+function resolveComparableRowValues(container: ReplicatingContainerLayout, row: unknown): AuthoredElementValues | null {
+    const values = resolveAuthoredReplicatingContainerElementValues(row);
+    return values == null ? null : (container.children ?? []).reduce(
+        (rowValues, child) => normalizeReplicatingContainerValues(child, rowValues),
+        values,
+    );
 }
 
 function resolvePreviousReplicatingContainerRow(previousRows: any[], nextRow: any, nextRowIndex: number): any | undefined {
@@ -455,13 +537,52 @@ export function walkAuthoredElementValues(
     }
 }
 
+/** The rows of a table can have the same columns as a file item, so the URI must be one that upload fields store. */
+function isUploadedFileItem(item: unknown): boolean {
+    return isFileUploadElementItem(item) && /^(blob|process-instance-attachment):/.test(String(item.uri));
+}
+
+/**
+ * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
+ * the layout does not contain the upload fields that a dynamic structure adds.
+ *
+ * @param callback receives the items of an upload field and its path, which contains the index of each row. Without a
+ * return value, the field is left out.
+ */
+export function mapFileUploadItems(
+    authoredElementValues: AuthoredElementValues,
+    callback: (items: unknown[], path: string) => unknown[] | undefined,
+    parentPath = '',
+): AuthoredElementValues {
+    return Object.fromEntries(Object.entries(authoredElementValues).flatMap(([id, authoredValue]) => {
+        const value = getLiteralAuthoredValue(authoredValue);
+        if (!Array.isArray(value)) {
+            return [[id, authoredValue]];
+        }
+
+        const path = parentPath + id;
+        const mappedValue = value.some(isUploadedFileItem)
+            ? callback(value, path)
+            : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
+                ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
+                : row);
+        return mappedValue === undefined ? [] : [[id, {type: InputMode.Literal, value: mappedValue}]];
+    }));
+}
+
+export function isTransientFileUploadItem(item: unknown): item is FileUploadElementItem {
+    return isFileUploadElementItem(item) && item.uri.startsWith('blob:');
+}
+
 /**
  * Collects the file items of upload fields whose files a submission of the authored values must send, which are those
  * with a transient `blob:` URI.
  *
  * The backend stores files only for upload fields whose value its derivation takes and discards the others. With the
- * derived data of exactly these values, the files of hidden upload fields are left out. Fields with an unknown state
- * count as visible, because the backend rejects a submission that lacks the file of an upload field it takes.
+ * derived data of exactly these values, the files of hidden and locked upload fields and of rows that the server does
+ * not retain are left out, and dynamic structures count with the upload fields that they contain. Fields with an unknown
+ * state count as visible and unlocked, because the backend rejects a submission that lacks the file of an upload field
+ * it takes. Without derived data, this applies to all files in the values.
  */
 export function collectTransientFileUploadItems(
     element: AnyElement,
@@ -469,28 +590,40 @@ export function collectTransientFileUploadItems(
     derivedData?: DerivedRuntimeElementData | null,
 ): FileUploadElementItem[] {
     const items: FileUploadElementItem[] = [];
-    collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData?.elementStates ?? null, items);
+    if (derivedData == null) {
+        // Used as a walk only.
+        mapFileUploadItems(authoredElementValues, (fieldItems) => {
+            items.push(...fieldItems.filter(isTransientFileUploadItem));
+            return fieldItems;
+        });
+    } else {
+        collectTransientFileUploadItemsOfElement(element, authoredElementValues, derivedData, items);
+    }
     return items;
 }
 
 function collectTransientFileUploadItemsOfElement(
-    element: AnyElement,
+    originalElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
-    elementStates: ComputedElementStates | null,
+    derivedData: DerivedRuntimeElementData,
     items: FileUploadElementItem[],
 ): void {
-    const elementState = elementStates?.[element.id];
+    const element = resolveOverride(originalElement, derivedData);
+    const elementState = resolveElementState(element, derivedData);
     if (elementState?.visible === false) {
         return;
     }
 
-    const value = getLiteralAuthoredValue(authoredElementValues[element.id]);
+    const authoredValue = resolveDisabled(element, derivedData)
+        ? null
+        : getLiteralAuthoredValue(authoredElementValues[element.id]);
+    const value = elementState?.rowsFixed && isReplicatingContainerLayout(element)
+        ? resolveFixedRows(element, derivedData.effectiveValues[element.id], authoredValue)
+        : authoredValue;
 
     if (element.type === ElementType.FileUpload) {
         if (Array.isArray(value)) {
-            items.push(...value.filter((item): item is FileUploadElementItem => (
-                isFileUploadElementItem(item) && item.uri.startsWith('blob:')
-            )));
+            items.push(...value.filter(isTransientFileUploadItem));
         }
         return;
     }
@@ -506,9 +639,12 @@ function collectTransientFileUploadItemsOfElement(
                 return;
             }
 
-            const rowStates = resolveTransientFileUploadRowStates(elementState, row, index);
+            const rowDerivedData = {
+                ...resolveReplicatingContainerItemDerivedData(element, derivedData, index),
+                elementStates: resolveTransientFileUploadRowStates(elementState, row, index),
+            };
             for (const child of element.children || []) {
-                collectTransientFileUploadItemsOfElement(child, rowValues, rowStates, items);
+                collectTransientFileUploadItemsOfElement(child, rowValues, rowDerivedData, items);
             }
         });
         return;
@@ -516,7 +652,7 @@ function collectTransientFileUploadItemsOfElement(
 
     if (isAnyElementWithChildren(element)) {
         for (const child of element.children || []) {
-            collectTransientFileUploadItemsOfElement(child, authoredElementValues, elementStates, items);
+            collectTransientFileUploadItemsOfElement(child, authoredElementValues, derivedData, items);
         }
     }
 }
@@ -529,11 +665,11 @@ function resolveTransientFileUploadRowStates(
     containerState: ComputedElementState | undefined,
     row: unknown,
     index: number,
-): ComputedElementStates | null {
+): ComputedElementStates {
     const subState = containerState?.subStates?.[index];
     const rowId = isReplicatingContainerElementValue(row) ? row.id ?? null : null;
     if (subState == null || !isComputedElementSubState(subState) || (subState.id ?? null) !== rowId) {
-        return null;
+        return {};
     }
 
     return subState.states ?? {};
@@ -709,9 +845,12 @@ export function filterEffectiveElementValues(
 }
 
 export function cleanAuthoredElementValues(rootElement: AnyElement, authoredElementValues: AuthoredElementValues): AuthoredElementValues {
-    const cleanedElementValues = {
-        ...authoredElementValues,
-    };
+    // The layout does not contain the upload fields that a dynamic structure adds, so the values show where files are.
+    const elementTypes = new Map(flattenElements(rootElement).map((element) => [element.id, element.type]));
+    const cleanedElementValues = mapFileUploadItems(authoredElementValues, (items, path) => {
+        const type = elementTypes.get(path.slice(path.lastIndexOf('/') + 1));
+        return type == null || type === ElementType.FileUpload ? undefined : items;
+    });
 
     delete cleanedElementValues[IdentityCustomerInputKey];
 

@@ -52,11 +52,8 @@ public class AssetContentResolverService {
             throw ResponseException.internalServerError(description + " muss öffentlich erreichbar sein.");
         }
 
-        try (var content = storageService.getDocumentContent(
-                asset.getStorageProviderId(),
-                asset.getStoragePathFromRoot()
-        )) {
-            return content.readAllBytes();
+        try {
+            return storageService.readDocument(asset.getStorageProviderId(), asset.getStoragePathFromRoot());
         } catch (IOException e) {
             throw ResponseException.internalServerError(description + " konnte nicht gelesen werden.", e);
         }

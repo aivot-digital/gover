@@ -25,6 +25,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEnt
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
@@ -36,6 +37,7 @@ import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigu
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
 import de.aivot.prosuna.backend.process.services.*;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
@@ -65,14 +67,19 @@ import tools.jackson.dataformat.xml.XmlMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.*;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLHandshakeException;
 import javax.xml.stream.XMLStreamException;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.text;
@@ -141,6 +148,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             HttpActionNodeV1Config.ResponseConfig.RESPONSE_BODY_TYPE_OPT_XML
     );
 
+    private static final String CHECK_BEFORE_REPETITION = "Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private static final String MULTIPART_ATTACHMENT_FIELD_NAME = "files";
     private static final InputModePolicy DYNAMIC_TEXT_INPUT_MODE_POLICY = new InputModePolicy(
             List.of(InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode),
@@ -295,6 +303,11 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         return ProcessNodeType.Action;
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public ProcessNodeExecutionType[] getExecutionTypes() {
@@ -333,7 +346,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 # Was passiert bei der Ausführung?
 
-                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. Zuerst prüft Prosuna den Statuscode. Danach werden JSON-Antworten eingelesen, XML-Antworten in eine JSON-Struktur umgewandelt und Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
+                Prosuna setzt die benötigten Angaben aus dem Vorgang ein, sendet die Anfrage und wartet auf die Antwort. Der Vorgangsverlauf zeigt währenddessen den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden. Zuerst prüft Prosuna den Statuscode. Danach werden JSON-Antworten eingelesen, XML-Antworten in eine JSON-Struktur umgewandelt und Textantworten als Text übernommen. Eine als Datei empfangene Antwort wird als Anlage zum Vorgang gespeichert.
 
                 Wenn der Statuscode zugelassen ist und die Antwort verarbeitet werden konnte, setzt Prosuna den Vorgang über „Antwort verarbeitet“ fort. Andernfalls schlägt die Aufgabe fehl, ebenso bei einem Verbindungsfehler. Für diesen Schritt entsteht keine Mitarbeitendenaufgabe.
 
@@ -341,7 +354,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 In den Elementdaten stehen der HTTP-Statuscode und die Antwortheader bereit; Set-Cookie-Header speichert Prosuna nicht. Bei JSON-, XML- und Textantworten stehen dort zusätzlich der Antworttext und die Antwortdaten. Bei einer Datei stehen stattdessen Angaben zur gespeicherten Anlage und ein Dateiverweis bereit.
 
-                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Protokoll, Host und Port der Adresse, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Den Pfad der Adresse, die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können.
+                Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Methode, Protokoll, Host und Port der Adresse, die Namen der URL-Parameter und Header, Feldnamen von Formulardaten, Content-Type und Größe des Anfrageinhalts sowie Namen und Größen der übertragenen Anlagen. Den Pfad der Adresse, die Werte von Headern und URL-Parametern und den Anfrageinhalt selbst speichert Prosuna dort nicht, weil sie Zugangsdaten oder personenbezogene Daten enthalten können. Prosuna speichert diese Angaben unmittelbar vor dem Senden. Sie liegen deshalb auch vor, wenn die Aufgabe danach fehlschlägt, und belegen allein nicht, dass das Zielsystem die Anfrage erhalten hat.
 
                 Die Ergebnisse werden nicht automatisch in die Vorgangsdaten übernommen. Weitere Prozesselemente können die Elementdaten verwenden. Der Vorgangsverlauf zeigt als Endpunkt Protokoll, Host und Port der Adresse, außerdem Methode, Format und Größe der Anfrage, die Namen der gesendeten Header und Anlagen, den HTTP-Statuscode, das Antwortformat und wo das verarbeitete Ergebnis bereitsteht.
 
@@ -357,7 +370,9 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
                 Weiterleitungen des Zielsystems folgt Prosuna nur, wenn Sie weder HTTP-Header aus Geheimnissen noch ein Client-Zertifikat verwenden, damit diese Zugangsdaten nicht an eine andere Adresse gelangen. Andernfalls gilt der Statuscode der Weiterleitung, zum Beispiel 301 oder 302, als Antwort. Tragen Sie in diesem Fall die endgültige Adresse der Schnittstelle ein.
 
-                Prosuna wiederholt einen fehlgeschlagenen Aufruf nicht automatisch. War das Zielsystem vorübergehend nicht erreichbar, starten Sie die fehlgeschlagene Aufgabe neu. Wenn die Aufgabe nach dem Absenden fehlschlägt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen.
+                Prosuna wiederholt einen fehlgeschlagenen Aufruf nicht automatisch. War das Zielsystem vorübergehend nicht erreichbar, starten Sie die fehlgeschlagene Aufgabe neu. Wenn die Aufgabe nach dem Absenden fehlschlägt oder der Vorgangsverlauf „Ergebnis unbekannt“ zeigt, kann die Anfrage im Zielsystem bereits eine Änderung ausgelöst haben. Prüfen Sie das Ergebnis dort, bevor Sie einen solchen Aufruf wiederholen. Eine bereits gespeicherte Antwortdatei löscht Prosuna, wenn die Aufgabe fehlschlägt oder ihr Ergebnis nicht übernommen wird.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten, zum Beispiel zum Abrufen eines Tokens, in einem vorherigen Prozesselement aus.
 
                 Adressen, die auf den Prosuna-Server selbst, auf Link-Local-Adressen wie Metadatendienste von Cloud-Anbietern oder auf andere besondere Netze verweisen, sind gesperrt, auch als Ziel einer Weiterleitung. Adressen in privaten Netzen bleiben erreichbar. Antworten, die nicht als Datei gespeichert werden, liest Prosuna bis zu einer vom Betrieb festgelegten Größe, standardmäßig 10 MB. Für Dateien gilt die Größenbeschränkung des Speicheranbieters für Anlagen. Die Wartezeiten für Verbindungsaufbau und Antwort gelten für alle HTTP-Aufrufe gemeinsam.
 
@@ -502,51 +517,90 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         var sendsOtherCredentials = clientCertificate != null
                 || (configuration.additionalSettings != null && !CollectionUtils.isEmpty(configuration.additionalSettings.secretHeaders));
 
+        // After a redirect, the first server has already received the request, whatever happens to the next one.
+        var redirected = new AtomicBoolean();
         ResponseEntity<byte[]> response;
         PreparedRequest request;
         try {
             request = prepareRequest(context, configuration, method, uri, headers);
             requireValidHeaderValues(request.headers());
-            response = httpService.request(
-                    HttpMethod.valueOf(method),
-                    uri,
-                    request.body(),
-                    request.headers(),
-                    maxResponseBytes,
-                    clientCertificate,
-                    !sendsOtherCredentials
+            response = context.runExternalCall(
+                    Map.of(NODE_DATA_REQUEST, request.snapshot()),
+                    ProcessTaskExecutionStep.WaitingForResponse,
+                    httpServiceProperties.callLimit(),
+                    () -> httpService.request(
+                            HttpMethod.valueOf(method),
+                            uri,
+                            request.body(),
+                            request.headers(),
+                            maxResponseBytes,
+                            clientCertificate,
+                            sendsOtherCredentials ? null : () -> redirected.set(true)
+                    )
             );
         } catch (HttpResponseTooLargeException e) {
             throw new ProcessNodeExecutionExceptionIO(
                     e,
-                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s.",
+                    "Die Antwort der HTTP-Schnittstelle ist größer als die zulässigen %s. " + CHECK_BEFORE_REPETITION,
                     formatMegabytes(maxResponseBytes)
-            );
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (HttpConnectionException e) {
             var filteredHost = findCause(e, FilteredHostException.class);
             if (filteredHost != null) {
-                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                var blocked = new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
                         "Die Adresse %s ist für HTTP-Aufrufe aus Prozessen gesperrt, weil sie auf den Prosuna-Server selbst oder ein besonderes Netz verweist. Der Betrieb kann Adressbereiche mit PROSUNA_HTTP_ALLOWED_ADDRESSES freigeben.",
                         StringUtils.quote(filteredHost.getHost())
                 );
+                throw redirected.get() ? ProcessHistoryExecutionNotices.withAdvice(blocked, CHECK_BEFORE_REPETITION) : blocked;
             }
-            // The two-argument overload drops the cause; use the cause-preserving formatted overload.
+            // Without a connection, the target system cannot have received the request.
+            if (!redirected.get() && (findCause(e, ConnectException.class) != null
+                    || findCause(e, HttpConnectTimeoutException.class) != null
+                    || findCause(e, SSLHandshakeException.class) != null)) {
+                // The two-argument overload drops the cause; use the cause-preserving formatted overload.
+                throw new ProcessNodeExecutionExceptionIO(
+                        e,
+                        "%s",
+                        "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten."
+                );
+            }
             throw new ProcessNodeExecutionExceptionIO(
                     e,
                     "%s",
-                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten."
-            );
+                    "Bei der Kommunikation mit der HTTP-Schnittstelle ist ein Fehler aufgetreten. " + CHECK_BEFORE_REPETITION
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new ProcessNodeExecutionExceptionIO(
+                    e,
+                    "%s",
+                    "Die HTTP-Anfrage wurde unterbrochen. Das Zielsystem kann sie bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen."
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         } catch (ProcessNodeExecutionException e) {
             throw e;
         } catch (Exception e) {
-            throw new ProcessNodeExecutionExceptionUnknown(
+            var failure = new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die HTTP-Anfrage konnte nicht vorbereitet oder ausgeführt werden."
             );
+            throw redirected.get() ? ProcessHistoryExecutionNotices.withAdvice(failure, CHECK_BEFORE_REPETITION) : failure;
         }
 
-        var result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
+        ProcessNodeExecutionResult result;
+        try {
+            context.reportStep(ProcessTaskExecutionStep.ProcessingResponse);
+            result = handleResponse(context, responseType, allowedStatusCodes, uri, response, request.snapshot());
+        } catch (ProcessNodeExecutionException e) {
+            // With a client error, the target system says that it rejected the request.
+            if (response.getStatusCode().is4xxClientError() && !redirected.get()) throw e;
+            throw ProcessHistoryExecutionNotices.withAdvice(e, CHECK_BEFORE_REPETITION);
+        } catch (RuntimeException e) {
+            throw ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
+                    e,
+                    "Die Antwort der HTTP-Schnittstelle konnte nicht verarbeitet werden."
+            ), CHECK_BEFORE_REPETITION);
+        }
         // The history shows this address, so it leaves out the path, which can hold the credential of a webhook.
         result.setRuntimeData(ExecutionSummaryMarkdown.withMetadata(result.getRuntimeData(),
                 Map.of("endpoint", safeUrl(origin(uri)))));
@@ -593,6 +647,10 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             }
             case HttpActionNodeV1Config.RequestData.REQUEST_CONTENT_TYPE_OPT_MULTIPARTFORMDATA -> {
                 var formFields = buildFormFields(context, requestData);
+                if (!CollectionUtils.isEmpty(requestData.requestFormAttachmentSetDataKeys)
+                        || !CollectionUtils.isEmpty(requestData.requestFormAttachmentParts)) {
+                    context.reportStep(ProcessTaskExecutionStep.PreparingAttachments);
+                }
                 var attachments = new ArrayList<Map<String, Object>>();
                 var payload = buildMultipartBody(context, requestData, formFields, attachments).build();
                 yield prepared(method, uri, payload, headers, MediaType.MULTIPART_FORM_DATA, attachments, List.copyOf(formFields.keySet()));
@@ -873,29 +931,27 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             var metadata = createBaseMetadata(statusCode, headers, null, null);
 
             byte[] responseBytes = response.getBody() != null ? response.getBody() : new byte[0];
-            String fileName = resolveResponseFileName(context, response, responseBytes, requestUri);
+            // PostgreSQL cannot store NUL characters, which the target system can send in an encoded file name.
+            String fileName = resolveResponseFileName(context, response, responseBytes, requestUri).replace("\0", "");
             String mimeType = resolveResponseMimeType(response);
 
             ProcessInstanceAttachmentEntity attachment;
             try {
-                var attachmentSet = processInstanceAttachmentSetService.create(
+                attachment = processInstanceAttachmentService.create(
                         new ProcessInstanceAttachmentSetEntity()
                                 .setName(fileName)
                                 .setDataKey(context.getThisNode().getDataKey())
                                 .setProcessInstanceId(context.getThisProcessInstance().getId())
-                                .setProcessInstanceTaskId(context.getThisTask().getId())
-                );
-
-                attachment = processInstanceAttachmentService.create(
+                                .setProcessInstanceTaskId(context.getThisTask().getId()),
                         ProcessInstanceAttachmentEntity.of(
                                 fileName,
                                 1,
                                 context.getThisProcessInstance().getId(),
                                 context.getThisTask().getId(),
                                 responseBytes
-                        ).setAttachmentSetId(attachmentSet.getId())
+                        )
                 );
-            } catch (ResponseException e) {
+            } catch (ResponseException | RuntimeException e) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die als Datei empfangene HTTP-Antwort konnte nicht als Anlage zum Vorgang gespeichert werden."
@@ -1299,11 +1355,8 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         }
 
         for (var attachment : resolveProcessAttachmentsBySetDataKey(context, attachmentSetDataKey)) {
-            try (var attachmentContent = storageService.getDocumentContent(
-                    attachment.getStorageProviderId(),
-                    attachment.getStoragePathFromRoot()
-            )) {
-                var content = attachmentContent.readAllBytes();
+            try {
+                var content = storageService.readDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
                 publisher.addPart(fieldName, attachment.getFileName(), content);
 
                 var sentAttachment = new LinkedHashMap<String, Object>();

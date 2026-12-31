@@ -6,13 +6,14 @@ export function isUnsuccessfulAttempt(status: ProcessTaskStatus) {
 }
 
 /**
- * The worker initializes each attempt with {}. An unsuccessful attempt can retain that placeholder
- * or a previously saved intermediate snapshot. The latter is available for inspection, but must
- * not appear as a result. A completed task can deliberately clear every field.
+ * The worker initializes each attempt with {}, which stays until an executing element has an outcome.
+ * An unsuccessful attempt can retain that placeholder or a previously saved intermediate snapshot. The
+ * latter is available for inspection, but must not appear as a result. A completed task can deliberately
+ * clear every field.
  */
 export function getTaskProcessData(task: Pick<ProcessInstanceTaskEntity, 'status' | 'processData'> | undefined,
                                    mode: 'snapshot' | 'result' = 'snapshot'): Record<string, unknown> | null {
-    if (task == null) return null;
+    if (task == null || task.status === ProcessTaskStatus.Executing) return null;
     if (isUnsuccessfulAttempt(task.status) && (mode === 'result' || Object.keys(task.processData).length === 0)) return null;
     return task.processData;
 }

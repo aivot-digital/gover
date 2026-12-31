@@ -11,6 +11,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -31,6 +32,7 @@ public class PaymentTransactionEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     private XBezahldienstePaymentRequest paymentRequest;
 
+    /** Missing until the provider has answered the request that creates the payment. */
     @JdbcTypeCode(SqlTypes.JSON)
     private XBezahldienstePaymentInformation paymentInformation;
 
@@ -93,6 +95,7 @@ public class PaymentTransactionEntity {
         return this;
     }
 
+    @Nullable
     public XBezahldienstePaymentInformation getPaymentInformation() {
         return paymentInformation;
     }

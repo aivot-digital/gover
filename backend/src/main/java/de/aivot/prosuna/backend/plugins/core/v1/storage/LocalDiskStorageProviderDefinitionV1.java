@@ -585,6 +585,13 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
 
     @Nonnull
     @Override
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) {
+        var fileNameIndex = pathFromRoot.lastIndexOf('/') + 1;
+        return pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+    }
+
+    @Nonnull
+    @Override
     public StorageDocument storeDocument(@Nonnull Config config, @Nonnull String path, @Nonnull InputStream data, @Nonnull StorageItemMetadata metadata) throws StorageException {
         // Check if the parent directory exists
         var documentPathReal = getSecurePath(config.getRealRootPath(), path);

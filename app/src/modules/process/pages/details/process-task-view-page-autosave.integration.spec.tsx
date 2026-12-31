@@ -8,6 +8,7 @@ import {ElementType} from '../../../../data/element-type/element-type';
 import {Permission} from '../../../../data/permissions/permission';
 import {createDerivedRuntimeElementData, getLiteralElementValue, literalAuthoredValue} from '../../../../models/element-data';
 import type {GroupLayout} from '../../../../models/elements/form/layout/group-layout';
+import * as snackbar from '../../../../slices/snackbar-slice';
 import {setPermissions, setUser, userReducer} from '../../../../slices/user-slice';
 import {generateElementWithDefaultValues} from '../../../../utils/generate-element-with-default-values';
 import type {ElementDerivationContext} from '../../../elements/components/element-derivation-context';
@@ -21,6 +22,7 @@ import {ProcessInstanceTaskApiService, type TaskView} from '../../services/proce
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 import {ProcessTaskViewPageEdit} from './process-task-view-page-edit';
 import {ProcessTaskViewPageIndex} from './process-task-view-page-index';
+import {type RemovableFileUploadAttachments} from '../../../../components/file-upload-field/removable-file-upload-attachments-context';
 
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
@@ -35,11 +37,13 @@ vi.mock('../../../../utils/with-delay', () => ({
     withDelay: <T,>(promise: Promise<T>) => promise,
 }));
 const mocks = vi.hoisted(() => ({
-    removableAttachmentKeys: undefined as ReadonlySet<string> | undefined,
+    removableAttachmentKeys: undefined as RemovableFileUploadAttachments | undefined,
     staffEvent: () => {},
+    recheck: undefined as (() => void) | undefined,
 }));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
     useStaffEvent: ({onEvent}: {onEvent: () => void}) => { mocks.staffEvent = onEvent; },
+    useStaffRecheck: ({enabled, onRecheck}: {enabled: boolean; onRecheck: () => void}) => { mocks.recheck = enabled ? onRecheck : undefined; },
 }));
 vi.mock('../../../elements/components/element-derivation-context', async () => {
     const {useRemovableFileUploadAttachments} = await import('../../../../components/file-upload-field/removable-file-upload-attachments-context');
@@ -51,6 +55,7 @@ vi.mock('../../../elements/components/element-derivation-context', async () => {
             return (
                 <input
                     aria-label="Betreff"
+                    readOnly={props.readOnly}
                     value={getLiteralElementValue<string>(props.authoredElementValues, 'subject') ?? ''}
                     onChange={(event) => props.onAuthoredElementValuesChange({
                         ...props.authoredElementValues,
@@ -403,6 +408,126 @@ describe('Task timestamps after autosave', () => {
                 subject: literalAuthoredValue('First draft'),
             }, [], 'complete');
         });
+    });
+
+    it('keeps the inputs and shows the error when an event fails after its external call', async () => {
+        const showError = vi.spyOn(snackbar, 'showApiErrorSnackbar');
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const reloadAs = async (status: ProcessTaskStatus) => {
+            const details = getSavedDetails();
+            getDetails.mockResolvedValueOnce({...details, task: {...details.task, status}});
+            await act(async () => mocks.staffEvent());
+        };
+        const call = Promise.withResolvers<TaskView>();
+        putView.mockReturnValueOnce(call.promise);
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Payment request'}});
+        await act(async () => { fireEvent.click(screen.getByRole('button', {name: 'Versenden'})); });
+
+        await reloadAs(ProcessTaskStatus.Executing);
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+
+        await reloadAs(ProcessTaskStatus.AwaitingStaff);
+        const error = {status: 500, message: 'Unavailable', displayableToUser: false};
+        await act(async () => call.reject(error));
+        expect(showError).toHaveBeenCalledWith(error, 'Die Aufgabe konnte nicht verarbeitet werden.');
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+        expect(getView).toHaveBeenCalledOnce();
+    });
+
+    it.each([true, false])('keeps the inputs when an event fails, but only until another person executes the task (own execution seen: %s)', async (executionSeen) => {
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const call = Promise.withResolvers<TaskView>();
+        putView.mockReturnValueOnce(call.promise);
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Payment request'}});
+        await act(async () => { fireEvent.click(screen.getByRole('button', {name: 'Versenden'})); });
+        const details = getSavedDetails();
+        const executing = {...details, task: {...details.task, status: ProcessTaskStatus.Executing}};
+        if (executionSeen) {
+            getDetails.mockResolvedValueOnce(executing);
+            await act(async () => mocks.staffEvent());
+        }
+
+        // The staff event that announces the end of the execution is lost.
+        const reloaded = Promise.withResolvers<ProcessTaskDetailsPageItem>();
+        getDetails.mockReturnValueOnce(reloaded.promise);
+        const loads = getDetails.mock.calls.length;
+        await act(async () => call.reject({status: 500, message: 'Unavailable', displayableToUser: false}));
+        expect(getDetails).toHaveBeenCalledTimes(loads + 1);
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+
+        await act(async () => reloaded.resolve({...details}));
+        expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
+        expect(screen.getByRole('button', {name: 'Versenden'})).toBeEnabled();
+        expect(getView).toHaveBeenCalledOnce();
+
+        getDetails.mockResolvedValueOnce(executing);
+        await act(async () => mocks.staffEvent());
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+    });
+
+    it('keeps the inputs read-only after a lost response until the task returns to staff', async () => {
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const details = getSavedDetails();
+        const executing = {...details, task: {...details.task, status: ProcessTaskStatus.Executing}};
+        getDetails.mockResolvedValue(executing);
+        putView.mockRejectedValueOnce({status: 504, message: 'Gateway Timeout', displayableToUser: false});
+        const input = screen.getByRole('textbox', {name: 'Betreff'});
+        fireEvent.change(input, {target: {value: 'Payment request'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Versenden'}));
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(screen.getByRole('alert')).toHaveTextContent(
+            'Die Aufgabe wird gerade ausgeführt. Bis zum Ende der Ausführung können Sie Ihre Eingaben nur ansehen.');
+        expect(input).toHaveValue('Payment request');
+        expect(input).toHaveAttribute('readonly');
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+        // Neither the inputs of the event nor a late change are saved, also not on reconnection.
+        fireEvent.change(input, {target: {value: 'Late change'}});
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+            await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(input).toHaveValue('Payment request');
+        expect(putView).toHaveBeenCalledOnce();
+
+        // The event that announces the end is lost, too.
+        getDetails.mockResolvedValue({...details});
+        await act(async () => mocks.recheck?.());
+        expect(mocks.recheck).toBeUndefined();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Versenden'})).toBeEnabled();
+        expect(input).toHaveValue('Payment request');
+        expect(input).not.toHaveAttribute('readonly');
+        expect(getView).toHaveBeenCalledOnce();
+        fireEvent.change(input, {target: {value: 'Corrected request'}});
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(putView).toHaveBeenCalledTimes(2);
+        expect(putView).toHaveBeenLastCalledWith(10, 20, {subject: literalAuthoredValue('Corrected request')}, []);
+    });
+
+    it('lets people leave the page while the task is being executed after a lost response', async () => {
+        const {getDetails, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const details = getSavedDetails();
+        getDetails.mockResolvedValue({...details, task: {...details.task, status: ProcessTaskStatus.Executing}});
+        putView.mockRejectedValueOnce({status: 504, message: 'Gateway Timeout', displayableToUser: false});
+        fireEvent.change(screen.getByRole('textbox', {name: 'Betreff'}), {target: {value: 'Payment request'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Versenden'}));
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        await showGeneralInformation();
+        expect(screen.getByRole('row', {name: /Aufgabenstatus/})).toHaveTextContent('Wird ausgeführt');
+        expect(putView).toHaveBeenCalledOnce();
     });
 
     it('lets a repeated event reference the stored files when the status lookup after the upload failed', async () => {

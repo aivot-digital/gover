@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
@@ -21,6 +22,19 @@ import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
+import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
+import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
+import de.aivot.prosuna.backend.elements.services.AssetSelectionValidationService;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.services.CodeListElementOptionsService;
+import de.aivot.prosuna.backend.elements.services.InputVariableResolver;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.pdf.models.PrintableFormPdfData;
@@ -35,6 +49,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.services.pdf.PdfLogoService;
 import de.aivot.prosuna.backend.services.pdf.PdfTemplateAssetService;
+import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.theme.services.ThemeService;
 import de.aivot.prosuna.backend.utils.MultipartUtils;
@@ -58,6 +73,8 @@ import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.LinkedList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -76,6 +93,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PdfServiceTest {
@@ -134,6 +152,16 @@ class PdfServiceTest {
         resolvePdfDepartmentMethod = PdfService.class
                 .getDeclaredMethod("resolvePdfDepartment", FormLayoutElement.class, Integer.class);
         resolvePdfDepartmentMethod.setAccessible(true);
+    }
+
+    /** The document can contain case data, so an element must not send it after its task has ended. */
+    @Test
+    void generatePdfFromHtmlSendsNothingAfterTheTaskHasEnded() throws Exception {
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> pdfService.generatePdfFromHtml("<body>Bescheid</body>", null, null));
+        }
+        verify(httpService, never()).postMultipart(any(), any());
     }
 
     @Test
@@ -385,7 +413,7 @@ class PdfServiceTest {
     }
 
     @Test
-    void generateCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
+    void renderCustomerSummary_RendersTheCaseNumberInTheFooterWithACustomTemplate() throws Exception {
         mockPrintableFormDependencies();
         var templateKey = UUID.randomUUID();
         when(pdfTemplateAssetService.loadTemplateContent(templateKey))
@@ -404,16 +432,57 @@ class PdfServiceTest {
         when(vDepartmentShadowedRepository.findById(20))
                 .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
 
-        pdfService.generateCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
+        var html = pdfService.renderCustomerSummary(form, new AuthoredElementValues(), FormPdfScope.Customer, instance, config, node);
 
-        assertTrue(captureSubmittedHtml("index.html").contains("Eigene Vorlage"));
-        var footerHtml = captureSubmittedHtml("footer.html");
+        assertTrue(html.content().contains("Eigene Vorlage"));
+        var footerHtml = html.footer();
         assertTrue(footerHtml.contains(">Vorgangskennung: 2026-A&amp;0042</span>"));
         assertFalse(footerHtml.contains("instance-access-key"));
     }
 
+    /** The script of a disabled field ran for the submission. Running it again could change data for an ended task. */
     @Test
-    void generateCustomerSummary_UsesTheProcessNodesExactVersionForThemeResolution() throws Exception {
+    void renderCustomerSummary_ShowsTheSubmittedValuesWithoutRunningTheirScriptsAgain() throws Exception {
+        mockPrintableFormDependencies();
+        when(pdfTemplateAssetService.loadTemplateContent(any())).thenReturn(Optional.empty());
+        var service = new ElementDerivationService(new JavascriptEngineFactoryService(List.of()), new NoCodeEvaluationService(List.of()),
+                new ElementDataTransformService(), new CodeListElementOptionsService(null, null),
+                new AuthoredInputValueService(JsonMapperTestUtils.createMapper()), new InputVariableResolver(),
+                new AssetSelectionValidationService(mock(AssetRepository.class)));
+        when(elementDerivationService.derive(any(), any(), any())).thenAnswer(call ->
+                service.derive(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+        var field = new TextInputElement();
+        field.setId("reference");
+        field.setLabel("Kennung");
+        field.setDisabled(true);
+        field.setValue(new ElementValueFunctions().setJavascriptCode(new JavascriptCode().setCode("'Neue Kennung'")));
+        var step = new GenericStepElement();
+        step.setId("step");
+        step.setTitle("Angaben");
+        step.setChildren(new LinkedList<>(List.of(field)));
+        var form = new FormLayoutElement().setPublicTitle("Citizen Form");
+        form.setId("root");
+        form.setChildren(new LinkedList<BaseStepElement>(List.of(step)));
+        var submission = new AuthoredElementValues();
+        submission.putLiteral("reference", "Kennung der Übermittlung");
+        var version = new ProcessVersionEntity().setProcessId(42).setProcessVersion(7);
+        var instance = new ProcessInstanceEntity().setInitialProcessVersion(7).setStarted(Instant.now()).setCaseNumber("2026-0042");
+        when(processVersionRepository.findById(ProcessVersionEntityId.of(42, 7))).thenReturn(Optional.of(version));
+        when(processRepository.findById(42)).thenReturn(Optional.of(new ProcessEntity().setDepartmentId(20)));
+        when(themeService.resolveFormTheme(version, form, 20)).thenReturn(new ThemeEntity());
+        when(vDepartmentShadowedRepository.findById(20))
+                .thenReturn(Optional.of(new VDepartmentShadowedEntity().setName("Example Department")));
+
+        var html = pdfService.renderCustomerSummary(form, submission, FormPdfScope.Customer, instance, new FormTriggerConfigV1(),
+                new ProcessNodeEntity().setProcessId(42).setProcessVersion(7).setName("Form"));
+
+        assertTrue(html.content().contains("Kennung der Übermittlung"), html.content());
+        assertFalse(html.content().contains("Neue Kennung"), html.content());
+        verifyNoInteractions(httpService);
+    }
+
+    @Test
+    void renderCustomerSummary_UsesTheProcessNodesExactVersionForThemeResolution() throws Exception {
         var form = new FormLayoutElement().setPublicTitle("Citizen Form");
         var processVersion = new ProcessVersionEntity()
                 .setProcessId(42)
@@ -440,7 +509,7 @@ class PdfServiceTest {
         ));
         when(themeService.resolveFormTheme(processVersion, form, 20)).thenThrow(expected);
 
-        var result = assertThrows(IllegalStateException.class, () -> pdfService.generateCustomerSummary(
+        var result = assertThrows(IllegalStateException.class, () -> pdfService.renderCustomerSummary(
                 form,
                 new AuthoredElementValues(),
                 FormPdfScope.Customer,

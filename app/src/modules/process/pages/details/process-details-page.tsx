@@ -47,6 +47,7 @@ import {type User} from '../../../users/models/user';
 import {UsersApiService} from '../../../users/users-api-service';
 import {resolveUserName} from '../../../users/utils/resolve-user-name';
 import {type ProcessInstanceAttachmentEntity} from '../../entities/process-instance-attachment-entity';
+import {ProcessInstanceAttachmentApiService} from '../../services/process-instance-attachment-api-service';
 import {useProcessRuntimeData} from '../../hooks/use-process-runtime-data';
 import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {BaseApiService, RequestOptions} from '../../../../services/base-api-service';
@@ -805,8 +806,19 @@ export function ProcessDetailsPage(): ReactNode {
         );
     }, [flowNodeProviderCache, processFlow, runtimeData]);
 
-    const handleOpenAttachmentSetsDialog = useCallback((): void => {
-        if (processInstanceAttachmentSetItems.length === 0) {
+    const handleOpenAttachmentSetsDialog = useCallback(async (): Promise<void> => {
+        if (instanceId == null || processInstanceAttachmentSetItems.length === 0) {
+            return;
+        }
+
+        let replacedAttachments: ProcessInstanceAttachmentEntity[];
+        try {
+            replacedAttachments = (await new ProcessInstanceAttachmentApiService().listAll({
+                processInstanceId: instanceId,
+                replaced: true,
+            })).content;
+        } catch (error) {
+            dispatch(showApiErrorSnackbar(error, 'Die früheren Stände der Anlagen konnten nicht geladen werden.'));
             return;
         }
 
@@ -817,7 +829,10 @@ export function ProcessDetailsPage(): ReactNode {
             confirmButtonText: 'Schließen',
             children: (
                 <ProcessInstanceAttachmentSetList
-                    items={processInstanceAttachmentSetItems}
+                    items={processInstanceAttachmentSetItems.map((item) => ({
+                        ...item,
+                        replacedAttachments: replacedAttachments.filter((attachment) => attachment.attachmentSetId === item.attachmentSet.id),
+                    }))}
                     title={null}
                     onDownload={(attachment) => {
                         void handleDownloadAttachment(attachment);
@@ -825,7 +840,7 @@ export function ProcessDetailsPage(): ReactNode {
                 />
             ),
         });
-    }, [confirm, handleDownloadAttachment, processInstanceAttachmentSetItems]);
+    }, [confirm, dispatch, handleDownloadAttachment, instanceId, processInstanceAttachmentSetItems]);
 
     const handleOpenIdentitiesDialog = useCallback((): void => {
         if (processInstanceIdentities == null || processInstanceIdentityCount === 0) {

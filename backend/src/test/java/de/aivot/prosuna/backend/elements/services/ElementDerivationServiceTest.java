@@ -28,6 +28,7 @@ import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.ElementConfigurationErrors;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
@@ -60,13 +61,20 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.SummaryLayoutElement;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameTone;
+import de.aivot.prosuna.backend.elements.enums.ReviewFrameIcon;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameStatus;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReviewFrameLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.BaseStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeOperand;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -76,6 +84,7 @@ import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.nocode.services.NoCodeOperatorProviderService;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.ProcessAttachmentSetJavascriptV1;
 import de.aivot.prosuna.backend.plugins.core.v1.operators.CommonOperatorsV1;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.utils.SpringContext;
@@ -91,13 +100,20 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1491,6 +1507,140 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldGiveComputedRowsWithoutAnIdTheSameIdInEachDerivation() {
+        var petName = new TextInputElement();
+        petName.setId("petName");
+        var pets = new ReplicatingContainerLayoutElement();
+        pets.setId("pets");
+        pets.setChildren(List.of(petName));
+        var children = new ReplicatingContainerLayoutElement();
+        children.setId("children");
+        children.setChildren(List.of(pets));
+        children.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(List.of(
+                Map.of("pets", List.of(Map.of("petName", "Bello"), Map.of("petName", "Mia"))),
+                Map.of("id", "own-id", "values", Map.of())
+        ))));
+        var root = createRoot(List.of(children));
+
+        var first = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+        var second = derive(root, new AuthoredElementValues(), new ElementDerivationOptions());
+
+        var states = first.getElementStates().get("children").getSubStates();
+        assertNotNull(states.getFirst().getId());
+        assertEquals("own-id", states.getLast().getId());
+        var petStates = states.getFirst().getStates().get("pets").getSubStates();
+        assertEquals(2, petStates.stream().map(ComputedElementSubState::getId).filter(Objects::nonNull).distinct().count());
+        assertEquals(states.getFirst().getId(), second.getElementStates().get("children").getSubStates().getFirst().getId());
+        var rows = assertInstanceOf(List.class, first.getEffectiveValues().get("children"));
+        assertEquals(states.getFirst().getId(), ((EffectiveReplicatingContainerLayoutElementValue) rows.getFirst()).getId());
+    }
+
+    @Test
+    void shouldGiveComputedRowsWithoutAnIdOneThatFollowsTheirContents() {
+        var ada = Map.of("name", "Ada", "amount", 1.5);
+        var kim = Map.of("name", "Kim");
+        var tom = Map.of("name", "Tom");
+
+        var ids = computedRowIds(List.<Map<String, ?>>of(ada, kim, tom));
+
+        assertEquals(3, Set.copyOf(ids).size());
+        assertEquals(List.of(ids.get(2), ids.get(1)), computedRowIds(List.of(tom, kim)), "Removed and moved rows leave the others alone");
+        var untouched = new HashMap<String, Object>(Map.of("name", "Ada ", "amount", new BigDecimal("1.50"), "remark", ""));
+        untouched.put("other", null);
+        assertEquals(ids.getFirst(), computedRowIds(List.of(untouched)).getFirst(), "People see the same contents");
+        assertFalse(ids.contains(computedRowIds(List.of(Map.of("name", "Ada", "amount", 2))).getFirst()));
+
+        assertNotNull(computedRowIds(List.of(Map.of("amount", Double.NaN))).getFirst());
+
+        // Equal rows only keep their IDs as long as nothing in the list changes.
+        var repeated = computedRowIds(List.of(kim, kim, tom));
+        assertEquals(3, Set.copyOf(repeated).size());
+        assertEquals(repeated, computedRowIds(List.of(kim, kim, tom)));
+        assertEquals(ids.getLast(), repeated.getLast());
+        assertTrue(Collections.disjoint(repeated.subList(0, 2), computedRowIds(List.of(tom, kim, kim))));
+        assertTrue(Collections.disjoint(repeated.subList(0, 2), computedRowIds(List.of(kim, tom))));
+        // IDs of the computation only count if they name one row, for example in a table with a column "id".
+        assertEquals(List.of("7", ids.get(1)), computedRowIds(List.of(Map.of("id", "7", "values", tom), Map.of("id", "", "values", kim))));
+        assertEquals(List.of(ids.get(2), ids.get(1)), computedRowIds(List.of(Map.of("id", "7", "values", tom), Map.of("id", "7", "values", kim))));
+        assertTrue(ids.stream().noneMatch(AuthoredInputValueService::isAddedRowId));
+        assertTrue(AuthoredInputValueService.isAddedRowId("019b4a00-0000-7000-8000-000000000001"));
+        assertFalse(AuthoredInputValueService.isAddedRowId("own-id"));
+    }
+
+    @Test
+    void shouldKeepTheOtherDataOfComputedRowsOfCustomers() {
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setDestinationKey("name");
+        var country = new TextInputElement();
+        country.setId("country");
+        country.setDestinationKey("country");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setDestinationKey("people");
+        rows.setDisabled(true);
+        rows.setChildren(List.of(name, country));
+        rows.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                "[...$.people].reverse().map(person => ({name: person.name, country: person.country}))")));
+        var root = createRoot(List.of(rows));
+        var ada = Map.of("name", "Ada", "country", "DE", "age", 33);
+        var unnamed = new HashMap<String, Object>(Map.of("country", "AT", "age", 41));
+        unnamed.put("name", null);
+        var processData = Map.<String, Object>of("people", List.of(ada, unnamed));
+        var transformService = new ElementDataTransformService();
+        var prefilledValues = new AuthoredInputValueService(JsonMapperTestUtils.createMapper())
+                .toPrefilledValues(root, transformService.buildEffectiveValues(root, processData));
+        // The prefilled rows are also the trusted values of the locked list.
+        var options = new ElementDerivationOptions().setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(prefilledValues).setPrefilledValues(prefilledValues);
+
+        var derived = derive(root, new AuthoredElementValues(), options, new ProcessExecutionData().addProcessData(processData), InputModeEvaluationContext.Runtime);
+
+        assertNull(derived.getElementStates().get("rows").getError());
+        assertEquals(List.of(unnamed, ada), transformService.buildUpdatedProcessData(List.of(root), derived, processData, prefilledValues).get("people"));
+    }
+
+    @Test
+    void shouldReportConflictingRowsOfTwoListsToCustomers() {
+        var children = new ArrayList<BaseFormElement>();
+        var prefilledValues = new AuthoredElementValues();
+        for (var id : List.of("names", "roles")) {
+            var input = new TextInputElement();
+            input.setId(id + "-input");
+            // Without a key of its own, the list writes to the array that its fields address.
+            input.setDestinationKey("people[*]." + id);
+            var list = new ReplicatingContainerLayoutElement();
+            list.setId(id);
+            list.setChildren(List.of(input));
+            children.add(list);
+            prefilledValues.putLiteral(id, List.of(new ReplicatingContainerLayoutElementValue().setId(id + "-first").setValues(new AuthoredElementValues())));
+        }
+        var inputs = new AuthoredElementValues().putLiteral("names", prefilledValues.getLiteral("names")).putLiteral("roles", null);
+        var options = new ElementDerivationOptions().setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                .setTrustedAuthoredValues(prefilledValues).setPrefilledValues(prefilledValues);
+        var processData = new ProcessExecutionData().addProcessData(Map.of("people", List.of(Map.of("age", 33))));
+
+        var states = derive(createRoot(children), inputs, options, processData, InputModeEvaluationContext.Runtime).getElementStates();
+        assertTrue(states.get("roles").getError().startsWith("Diese Liste und eine andere Liste"));
+
+        // Previews while someone edits the form do not report it yet.
+        options.setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS));
+        states = derive(createRoot(children), inputs, options, processData, InputModeEvaluationContext.Runtime).getElementStates();
+        assertNull(states.get("roles").getError());
+    }
+
+    private List<String> computedRowIds(List<? extends Map<String, ?>> computedRows) {
+        var name = new TextInputElement();
+        name.setId("name");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(name));
+        rows.setValue(new ElementValueFunctions().setNoCode(NoCodeStaticValue.of(computedRows)));
+        return derive(createRoot(List.of(rows)), new AuthoredElementValues(), new ElementDerivationOptions())
+                .getElementStates().get("rows").getSubStates().stream().map(ComputedElementSubState::getId).toList();
+    }
+
+    @Test
     void shouldMatchNumberFieldValuesInNoCodeEqualityThroughProcessDataAndFieldReferences() {
         var amount = new NumberInputElement();
         amount.setId("amount");
@@ -1522,12 +1672,82 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldKeepTechnicalFailuresOutOfCustomerFieldsAndKeepValidationMessages() {
+        var amount = new TextInputElement();
+        amount.setId("amount");
+        amount.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("missingCalculation()")));
+        var required = new TextInputElement();
+        required.setId("required");
+        required.setRequired(true);
+        var name = new TextInputElement();
+        name.setId("name");
+        name.setValidation(ElementValidationFunctions.of(NoCodeStaticValue.of(false), "Bitte geben Sie Ihren vollständigen Namen an."));
+        var root = createRoot(List.of(createRows("rows", amount, required, name)));
+        var values = new AuthoredElementValues().putLiteral("rows", List.of(rowValue("one", "name", "Max")));
+
+        var data = derive(root, values, ElementDerivationOptions.forCustomer());
+
+        var states = rowStates(data.getElementStates(), "rows", 0);
+        assertTrue(data.hasAnyError());
+        assertTrue(data.hasDerivationFailure());
+        assertTrue(states.get("amount").isDerivationFailed());
+        assertEquals("Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten.", states.get("amount").getError());
+        assertNull(states.get("amount").getErrorDetails());
+        assertFalse(JsonMapperTestUtils.createMapper().valueToTree(data).toString().contains("missingCalculation"));
+        assertFalse(states.get("required").isDerivationFailed());
+        assertNotNull(states.get("required").getError());
+        assertFalse(states.get("name").isDerivationFailed());
+        assertEquals("Bitte geben Sie Ihren vollständigen Namen an.", states.get("name").getError());
+    }
+
+    @Test
+    void shouldKeepEditorDiagnosticsSeparateFromTheFieldHintAndLogTheOriginalFailure() {
+        var script = JavascriptCode.of("missingCalculation()");
+        var structure = new TextInputElement();
+        structure.setId("structure");
+        structure.setOverride(new ElementOverrideFunctions().setJavascriptCode(script));
+        var visibility = new TextInputElement();
+        visibility.setId("visibility");
+        visibility.setVisibility(new ElementVisibilityFunctions().setJavascriptCode(script));
+        var value = new TextInputElement();
+        value.setId("value");
+        value.setValue(new ElementValueFunctions().setJavascriptCode(script));
+        var rows = createRows("rows");
+        rows.setValidation(new ElementValidationFunctions().setJavascriptCode(script));
+        var root = createRoot(List.of(structure, visibility, value, rows));
+        var values = new AuthoredElementValues().putLiteral("rows", List.of(rowValue("one")));
+        var options = new ElementDerivationOptions().setErrorContext(ElementDerivationOptions.ErrorContext.Editor);
+        var logger = new ElementDerivationLogger();
+
+        var data = createService().derive(new ElementDerivationRequest(root, values, options), new IdentityDataMap(), logger);
+
+        var states = data.getElementStates();
+        assertTrue(states.get("structure").getError().contains("„Dynamische Struktur“"));
+        assertTrue(states.get("visibility").getError().contains("„Sichtbarkeit“"));
+        assertTrue(states.get("value").getError().contains("„Dynamischer Wert“"));
+        assertTrue(states.get("rows").getError().contains("„Validierung“"));
+        var response = JsonMapperTestUtils.createMapper().valueToTree(data);
+        assertFalse(response.has("logItems"));
+        assertFalse(response.toString().contains("stackTrace"));
+        Map.of("structure", "Structure", "visibility", "Visibility", "value", "Value", "rows", "Validation").forEach((id, step) -> {
+            var state = response.at("/elementStates/" + id);
+            assertTrue(state.get("derivationFailed").asBoolean());
+            assertFalse(state.get("error").asString().contains("missingCalculation"));
+            assertEquals(step, state.at("/errorDetails/derivation/step").asString());
+            assertTrue(state.at("/errorDetails/derivation/message").asString().contains("missingCalculation"));
+        });
+        assertEquals(4, logger.getLogItems().size());
+        assertTrue(logger.getLogItems().stream().allMatch(item -> item.getMessage().contains("missingCalculation")));
+    }
+
+    @Test
     void shouldMarkOnlyDerivationErrorsAsDerivationFailures() {
         var firstName = new TextInputElement();
         firstName.setId("firstName");
         var lastName = new TextInputElement();
         lastName.setId("lastName");
         lastName.setRequired(true);
+        lastName.setMinCharacters(10);
         lastName.setVisibility(ElementVisibilityFunctions.of(NoCodeExpression.of("not", new NoCodeReference("firstName"))));
         var root = createRoot(List.of(firstName, lastName));
 
@@ -1544,8 +1764,13 @@ class ElementDerivationServiceTest {
         assertFalse(resolved.getElementStates().get("lastName").isDerivationFailed());
 
         var required = derive(root, new AuthoredElementValues().putLiteral("firstName", "false"), new ElementDerivationOptions());
-        assertNotNull(required.getElementStates().get("lastName").getError());
+        assertEquals("Dieses Feld ist ein Pflichtfeld und darf nicht leer sein.", required.getElementStates().get("lastName").getError());
         assertFalse(required.getElementStates().get("lastName").isDerivationFailed());
+
+        var shortValue = derive(root, new AuthoredElementValues().putLiteral("firstName", "false").putLiteral("lastName", "abc"),
+                new ElementDerivationOptions());
+        assertEquals("Zu wenige Zeichen. Mindestens 10 Zeichen erforderlich.", shortValue.getElementStates().get("lastName").getError());
+        assertFalse(shortValue.getElementStates().get("lastName").isDerivationFailed());
     }
 
     @Test
@@ -1689,6 +1914,192 @@ class ElementDerivationServiceTest {
     }
 
     @Test
+    void shouldLockElementsWithEverythingInsideThem() {
+        var child = new TextInputElement();
+        child.setId("street");
+        var rowChild = new TextInputElement();
+        rowChild.setId("firstName");
+        var rows = new ReplicatingContainerLayoutElement();
+        rows.setId("rows");
+        rows.setChildren(List.of(rowChild));
+        var group = new GroupLayoutElement();
+        group.setId("group");
+        group.setChildren(List.of(child, rows));
+        var unlocked = new TextInputElement();
+        unlocked.setId("name");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("street", "forged");
+        authoredValues.putLiteral("rows", List.of(rowValue("row-1", "firstName", "forged")));
+        authoredValues.putLiteral("name", "Erika");
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("street", "Musterweg 1");
+        trustedValues.putLiteral("rows", List.of(rowValue("row-1", "firstName", "Grace")));
+
+        var result = derive(
+                createRoot(List.of(group, unlocked)),
+                authoredValues,
+                new ElementDerivationOptions()
+                        .setLockedElementIds(Set.of("group"))
+                        .setTrustedAuthoredValues(trustedValues)
+        );
+
+        assertEquals("Musterweg 1", result.getEffectiveValues().get("street"));
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
+        assertFalse(result.getEffectiveValues().toString().contains("forged"));
+        var states = result.getElementStates();
+        assertTrue(states.get("street").getDisabled());
+        assertFalse(states.get("street").isAuthoredValueAdopted());
+        assertTrue(states.get("rows").getSubStates().getFirst().getStates().get("firstName").getDisabled());
+        assertFalse(states.get("name").getDisabled());
+    }
+
+    @Test
+    void shouldLockElementsOnlyInTheRowsThatTheServerNames() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var rows = createRows("rows", name);
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(rowValue("row-1", "name", "Rex"), rowValue("row-2", "name", "Bello")));
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("rows", List.of(
+                rowValue("row-1", "name", "forged"),
+                rowValue("row-2", "name", "Bella"),
+                rowValue("row-new", "name", "Struppi")
+        ));
+
+        var result = derive(
+                createRoot(List.of(rows)),
+                authoredValues,
+                new ElementDerivationOptions()
+                        .setTrustedAuthoredValues(trustedValues)
+                        .setRowOptions(Map.of("rows", Map.of(
+                                "row-1", new ElementDerivationOptions.RowOptions(Set.of("name"), Map.of(), Set.of(), Map.of())
+                        )))
+        );
+
+        var effectiveRows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
+        assertEquals("Rex", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(0)).getValues().get("name"));
+        assertEquals("Bella", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(1)).getValues().get("name"));
+        assertEquals("Struppi", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(2)).getValues().get("name"));
+        assertTrue(rowStates(result.getElementStates(), "rows", 0).get("name").getDisabled());
+        assertFalse(rowStates(result.getElementStates(), "rows", 1).get("name").getDisabled());
+        assertFalse(rowStates(result.getElementStates(), "rows", 2).get("name").getDisabled());
+    }
+
+    @Test
+    void shouldKeepTheRowsOfContainersWithFixedRowsButTakeTheirContents() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var root = createRoot(List.of(createRows("rows", name)));
+        var trustedValues = new AuthoredElementValues();
+        trustedValues.putLiteral("rows", List.of(rowValue("row-1", "name", "Rex"), rowValue("row-2", "name", "Bello")));
+        // The first row was removed, another one was added, and the second one was edited.
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("rows", List.of(rowValue("row-new", "name", "Struppi"), rowValue("row-2", "name", "Bella")));
+        var options = new ElementDerivationOptions().setFixedRowContainerIds(Set.of("rows"));
+
+        var result = derive(root, authoredValues, options.setTrustedAuthoredValues(trustedValues));
+
+        var rows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
+        assertEquals(2, rows.size());
+        var restored = assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, rows.getFirst());
+        assertEquals("row-1", restored.getId());
+        assertEquals("Rex", restored.getValues().get("name"));
+        var edited = assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, rows.getLast());
+        assertEquals("row-2", edited.getId());
+        assertEquals("Bella", edited.getValues().get("name"));
+        var state = result.getElementStates().get("rows");
+        assertTrue(state.isRowsFixed());
+        assertFalse(state.getDisabled());
+        assertFalse(rowStates(result.getElementStates(), "rows", 1).get("name").getDisabled());
+
+        var withoutTrustedRows = derive(root, authoredValues, options.setTrustedAuthoredValues(null));
+        assertNull(withoutTrustedRows.getEffectiveValues().get("rows"));
+    }
+
+    @Test
+    void shouldReplaceElementsOnlyInTheRowsThatTheServerNames() {
+        var correct = new ReviewFrameStatus("correct", "Korrekt", ReviewFrameTone.Success, ReviewFrameIcon.Check);
+        var corrected = new ReviewFrameStatus("corrected", "Korrigiert", ReviewFrameTone.Info, ReviewFrameIcon.Edit);
+        var name = new TextInputElement();
+        name.setId("name");
+        var frame = new ReviewFrameLayoutElement()
+                .setOptions(List.of(correct))
+                .setChildren(List.of(name));
+        frame.setId("frame");
+        var replacement = new ReviewFrameLayoutElement()
+                .setOptions(List.of(correct, corrected))
+                .setInstruction("Bitte den Namen prüfen.")
+                .setChildren(List.of(name));
+        replacement.setId("frame");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("rows", List.of(
+                rowValue("row-1", "frame", "corrected", "name", "Rex"),
+                rowValue("row-2", "frame", "corrected", "name", "Bello")
+        ));
+
+        var result = derive(
+                createRoot(List.of(createRows("rows", frame))),
+                authoredValues,
+                new ElementDerivationOptions().setRowOptions(Map.of("rows", Map.of(
+                        "row-2", new ElementDerivationOptions.RowOptions(Set.of(), Map.of("frame", replacement), Set.of(), Map.of())
+                )))
+        );
+
+        var firstRow = rowStates(result.getElementStates(), "rows", 0);
+        assertNull(firstRow.get("frame").getOverride());
+        assertNotNull(firstRow.get("frame").getError());
+        var secondRow = rowStates(result.getElementStates(), "rows", 1);
+        var override = assertInstanceOf(ReviewFrameLayoutElement.class, secondRow.get("frame").getOverride());
+        assertEquals("Bitte den Namen prüfen.", override.getInstruction());
+        assertNull(secondRow.get("frame").getError());
+        // The elements inside the replacement are derived as before.
+        var effectiveRows = assertInstanceOf(List.class, result.getEffectiveValues().get("rows"));
+        assertEquals("Bello", assertInstanceOf(EffectiveReplicatingContainerLayoutElementValue.class, effectiveRows.get(1)).getValues().get("name"));
+    }
+
+    @Test
+    void shouldRejectReplacementsOfAnotherType() {
+        var name = new TextInputElement();
+        name.setId("name");
+        var replacement = new NumberInputElement();
+        replacement.setId("name");
+
+        var result = derive(
+                createRoot(List.of(name)),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions().setReplacedElements(Map.of("name", replacement))
+        );
+
+        assertTrue(result.getElementStates().get("name").isDerivationFailed());
+    }
+
+    @Test
+    void shouldDeriveTheStatusOfReviewFramesAndTheElementsInsideThem() {
+        var field = new TextInputElement();
+        field.setId("name");
+        var frame = new ReviewFrameLayoutElement()
+                .setOptions(List.of(new ReviewFrameStatus("correct", "Korrekt", ReviewFrameTone.Success, ReviewFrameIcon.Check)))
+                .setChildren(List.of(field));
+        frame.setId("frame");
+        var authoredValues = new AuthoredElementValues();
+        authoredValues.putLiteral("frame", "correct");
+        authoredValues.putLiteral("name", "Erika");
+
+        var result = derive(createRoot(List.of(frame)), authoredValues, new ElementDerivationOptions());
+
+        assertEquals("correct", result.getEffectiveValues().get("frame"));
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
+        assertNull(result.getElementStates().get("frame").getError());
+
+        authoredValues.putLiteral("frame", "forged");
+        result = derive(createRoot(List.of(frame)), authoredValues, new ElementDerivationOptions());
+
+        assertNotNull(result.getElementStates().get("frame").getError());
+        assertEquals("Erika", result.getEffectiveValues().get("name"));
+    }
+
+    @Test
     void shouldMatchTrustedValuesOfNonEditableFieldsInRowsByRowId() {
         var amount = new TextInputElement();
         amount.setId("amount");
@@ -1770,12 +2181,18 @@ class ElementDerivationServiceTest {
     @Test
     void shouldNotReadCustomerInputProtectionFromJson() throws Exception {
         var options = JsonMapperTestUtils.createMapper().readValue(
-                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{}}",
+                "{\"ignoreAuthoredValuesOfNonEditableInputs\":true,\"trustedAuthoredValues\":{},\"errorContext\":\"Editor\","
+                + "\"lockedElementIds\":[\"name\"],\"fixedRowContainerIds\":[\"rows\"],\"replacedElements\":{},\"rowOptions\":{\"rows\":{}}}",
                 ElementDerivationOptions.class
         );
 
         assertFalse(options.isIgnoreAuthoredValuesOfNonEditableInputs());
+        assertEquals(ElementDerivationOptions.ErrorContext.Internal, options.getErrorContext());
         assertNull(options.getTrustedAuthoredValues());
+        assertTrue(options.getLockedElementIds().isEmpty());
+        assertTrue(options.getFixedRowContainerIds().isEmpty());
+        assertTrue(options.getReplacedElements().isEmpty());
+        assertTrue(options.getRowOptions().isEmpty());
     }
 
     @Test
@@ -2398,6 +2815,31 @@ class ElementDerivationServiceTest {
         assertFalse(result.getElementStates().get("rows").getSubStates().getFirst().getStates().get("hidden_child").getVisible());
     }
 
+    /** Template errors do not repeat the script error, and script errors name internal classes. */
+    @Test
+    void namesTheReasonWhenAScriptMayNotChangeData() {
+        var service = createService(Mockito.mock(AssetRepository.class), List.of(new ProcessAttachmentSetJavascriptV1(null, null, null, null)));
+        var script = "_attachments_v1.create('belege', 'Belege', 42, 9)";
+
+        for (var value : List.of(new LowCodeAuthoredInputValue(script), new LiteralAuthoredInputValue("{{ " + script + " }}"))) {
+            var values = new AuthoredElementValues();
+            values.put("field", value);
+
+            DerivedRuntimeElementData result;
+            try (var ignored = ScriptChangeGuard.readOnly()) {
+                result = service.derive(
+                        new ElementDerivationRequest(createRoot(List.of(dynamicTextField())), values, new ElementDerivationOptions(), new ProcessExecutionData()),
+                        new IdentityDataMap(),
+                        new ElementDerivationLogger(),
+                        InputModeEvaluationContext.Runtime
+                );
+            }
+
+            assertEquals(ScriptChangeRejectedException.MESSAGE, result.getElementStates().get("field").getError());
+            assertTrue(result.hasError(ScriptChangeRejectedException.MESSAGE));
+        }
+    }
+
     private static DerivedRuntimeElementData derive(
             FormLayoutElement root,
             AuthoredElementValues authoredValues,
@@ -2468,8 +2910,12 @@ class ElementDerivationServiceTest {
     }
 
     private static ElementDerivationService createService(AssetRepository assetRepository) {
+        return createService(assetRepository, List.of());
+    }
+
+    private static ElementDerivationService createService(AssetRepository assetRepository, List<JavascriptFunctionProvider> functionProviders) {
         return new ElementDerivationService(
-                new JavascriptEngineFactoryService(List.of()),
+                new JavascriptEngineFactoryService(functionProviders),
                 new NoCodeEvaluationService(List.of(new CommonOperatorsV1(
                         null,
                         null,

@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -14,9 +15,11 @@ import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ExternalServiceResponseException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
@@ -28,9 +31,14 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.utils.StringUtils;
+import dev.fitko.fitconnect.core.http.api.HttpService;
 import dev.fitko.fitconnect.core.http.api.RestApiException;
+import dev.fitko.fitconnect.core.http.config.HttpConfig;
+import dev.fitko.fitconnect.core.http.config.UserAgentConfig;
+import dev.fitko.fitconnect.core.http.impl.DefaultHttpService;
 import dev.fitko.fitconnect.rest.client.config.FitConnectEnvironment;
 import dev.fitko.fitconnect.rest.model.event.EventState;
 import dev.fitko.fitconnect.rest.model.submission.SentSubmission;
@@ -41,12 +49,16 @@ import dev.fitko.fitconnect.sdk.api.Participant;
 import dev.fitko.fitconnect.sdk.api.SubmissionData;
 import dev.fitko.fitconnect.sdk.api.event.CaseEvent;
 import dev.fitko.fitconnect.sdk.clients.OnlineService;
+import dev.fitko.fitconnect.sdk.config.SdkConfigLoader;
+import dev.fitko.fitconnect.sdk.config.settings.SdkSettings;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +66,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
@@ -67,6 +82,12 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
             SendDataFitConnectActionNodeV1Config.ENVIRONMENT_STAGE,
             SendDataFitConnectActionNodeV1Config.ENVIRONMENT_PROD
     );
+
+    // Diagnostic element data that describes what was sent, without credentials or contents.
+    private static final String NODE_DATA_REQUEST = "request";
+    // The SDK limits each request to 30 seconds, but repeats requests, and some of its certificate checks have no limit.
+    // It cannot repeat a request once this limit has expired, see createHttpService.
+    private static final Duration SEND_LIMIT = Duration.ofMinutes(5);
 
     private final SecretService secretService;
     private final JsonMapper jsonMapper;
@@ -134,13 +155,15 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
 
                 ### Was passiert bei der Ausführung?
 
-                Prosuna liest die ausgewählten Vorgangsdaten, erstellt daraus einen JSON-Datensatz und übermittelt ihn über FIT-Connect an den Empfänger-Zustellpunkt. Das FIT-Connect-SDK übernimmt dabei die Verschlüsselung und den Versand.
+                Prosuna liest die ausgewählten Vorgangsdaten, erstellt daraus einen JSON-Datensatz und übermittelt ihn über FIT-Connect an den Empfänger-Zustellpunkt. Das FIT-Connect-SDK übernimmt dabei die Verschlüsselung und den Versand. Der Vorgangsverlauf zeigt währenddessen den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden.
 
                 Anschließend fragt Prosuna einmal den aktuellen Einreichungsstatus ab. Meldet FIT-Connect „Eingereicht (SUBMITTED)“ oder „Angenommen (ACCEPTED)“, setzt Prosuna den Vorgang über „Einreichung gesendet“ fort. Bei anderen Zuständen oder Fehlern schlägt die Aufgabe fehl. Für diesen Schritt entsteht keine Mitarbeitendenaufgabe.
 
                 ### Welches Ergebnis steht danach bereit?
 
-                Die Vorgangsdaten bleiben unverändert. Dieses Element stellt derzeit keine zusätzlichen Elementdaten bereit. Der Vorgangsverlauf zeigt den Abschluss der Einreichung mit Angaben zur Verwaltungsleistung und zum Empfänger-Zustellpunkt.
+                Die Vorgangsdaten bleiben unverändert. Unter „request“ hält Prosuna in den Elementdaten fest, was gesendet wurde: Umgebung, beide Zustellpunkt-IDs, Kennung und Bezeichnung der Verwaltungsleistung, JSON-Schema-Referenz, Vorgangsdatenpfad und Größe des Datensatzes. Client-ID, Client-Secret und den Inhalt des Datensatzes speichert Prosuna dort nicht. Diese Angaben speichert Prosuna unmittelbar vor dem Senden. Sie liegen deshalb auch vor, wenn die Aufgabe danach fehlschlägt, und belegen allein nicht, dass die Einreichung zugestellt wurde.
+
+                Der Vorgangsverlauf zeigt den Abschluss der Einreichung mit Angaben zur Verwaltungsleistung und zum Empfänger-Zustellpunkt.
 
                 Der Abschluss bestätigt die Einreichung über FIT-Connect. Er bestätigt nicht, dass die empfangende Stelle die Daten fachlich geprüft oder das Anliegen abschließend bearbeitet hat. Das Element wartet auch nicht auf eine spätere fachliche Antwort.
 
@@ -152,7 +175,9 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
 
                 Dieses Element überträgt JSON-Daten, keine Anlagen. Der Datensatz muss zum vereinbarten Fachdatenschema passen. Die Angabe der Schema-Referenz ersetzt keine Prüfung der Daten gegen die Inhaltsregeln dieses Schemas.
 
-                Ein Fehler bei der anschließenden Statusabfrage kann auftreten, obwohl die Einreichung bereits gesendet wurde. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen, damit dieselben Daten nicht unbeabsichtigt nochmals eingereicht werden.
+                Ein Fehler beim Senden oder bei der anschließenden Statusabfrage kann auftreten, obwohl die Einreichung bereits zugestellt wurde. Nach fünf Minuten bricht Prosuna den Versand ab. Auch dann und wenn der Vorgangsverlauf „Ergebnis unbekannt“ zeigt, kann die Einreichung zugestellt sein oder noch zugestellt werden. Prosuna wiederholt den Versand nicht automatisch. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen, damit dieselben Daten nicht unbeabsichtigt nochmals eingereicht werden.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten in einem vorherigen Prozesselement aus.
                 """;
     }
 
@@ -160,6 +185,11 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
     @Override
     public ProcessNodeType getType() {
         return ProcessNodeType.Action;
+    }
+
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
     }
 
     @Nonnull
@@ -282,14 +312,70 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                 .build();
 
         final String senderClientSecret = resolveSenderClientSecret(config);
+
+        // Recorded before sending, so it is known what was sent if the result is not. It leaves out the client ID, the
+        // secret and the content, and those parts of the schema reference that can hold credentials.
+        final var request = new LinkedHashMap<String, Object>();
+        request.put("environment", environmentName);
+        request.put("destinationId", destinationId.toString());
+        request.put("senderDestinationId", senderDestinationId.toString());
+        request.put("serviceIdentifier", config.serviceIdentifier);
+        request.put("serviceName", config.serviceName);
+        request.put("schemaReference", serviceSchema.toString().replaceFirst("[?#].*", "").replaceFirst("//[^/]*@", "//"));
+        request.put("processDataPath", config.jsonDatasetProcessKey);
+        request.put("bodySizeBytes", jsonBody.getBytes(StandardCharsets.UTF_8).length);
+        final Map<String, Object> nodeData = Map.of(NODE_DATA_REQUEST, request);
+
+        final CaseEvent status;
+        try {
+            // One call for all requests. If the task ends after the submission, the failed status query names the delivery.
+            status = context.runExternalCall(nodeData, ProcessTaskExecutionStep.WaitingForResponse, SEND_LIMIT,
+                    () -> send(submission, config.senderClientId, senderClientSecret, environment, environmentName,
+                            destinationId, senderDestinationId));
+        } catch (InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new ProcessNodeExecutionExceptionTimeout(
+                    e,
+                    "Der FIT-Connect-Versand an den Zustellpunkt „%s“ in der Umgebung „%s“ wurde %s. Der JSON-Datensatz kann bereits zugestellt sein oder noch zugestellt werden. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.",
+                    destinationId,
+                    environmentName,
+                    e instanceof TimeoutException ? "nach %d Minuten abgebrochen".formatted(SEND_LIMIT.toMinutes()) : "unterbrochen"
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+        }
+
+        if (status.state() != EventState.ACCEPTED && status.state() != EventState.SUBMITTED) {
+            var problems = status.problems() == null ? null : status.problems().stream()
+                    .filter(Objects::nonNull)
+                    .map(problem -> "%s: %s (%s)".formatted(problem.getTitle(), problem.getDetail(), problem.getType()))
+                    .collect(Collectors.joining("; "));
+            throw ProcessHistoryExecutionNotices.withAdvice(new ProcessNodeExecutionExceptionUnknown(
+                    new ExternalServiceResponseException(problems),
+                    "FIT-Connect meldet für die Einreichung an den Zustellpunkt „%s“ in der Umgebung „%s“ den Status „%s“. Dieses Prozesselement setzt den Vorgang nur bei „Eingereicht (SUBMITTED)“ oder „Angenommen (ACCEPTED)“ fort.",
+                    destinationId,
+                    environmentName,
+                    status.state()
+            ), "Der JSON-Datensatz wurde bereits übergeben. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.");
+        }
+
+        return ProcessNodeExecutionResultTaskCompleted
+                .of(PORT_SUCCESS)
+                .setNodeData(nodeData);
+    }
+
+    /** Sends the submission and returns its status. */
+    @Nonnull
+    private CaseEvent send(@Nonnull OutgoingSubmission submission,
+                           @Nonnull String clientId,
+                           @Nonnull String clientSecret,
+                           @Nonnull FitConnectEnvironment environment,
+                           @Nonnull String environmentName,
+                           @Nonnull UUID destinationId,
+                           @Nonnull UUID senderDestinationId) throws ProcessNodeExecutionException {
+        // A repeated PUT request can fail after the first one has been delivered.
+        final var handedIn = new AtomicBoolean();
         final OnlineService onlineService;
         try {
-            onlineService = createOnlineService(
-                    config.senderClientId,
-                    senderClientSecret,
-                    environment,
-                    senderDestinationId
-            );
+            onlineService = createOnlineService(clientId, clientSecret, environment, senderDestinationId, () -> handedIn.set(true));
         } catch (Exception e) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
@@ -303,7 +389,9 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         try {
             sentSubmission = onlineService.send(submission);
         } catch (Exception e) {
-            if (hasNotFoundCause(e)) {
+            // If the task ended before the submission was handed in, there is nothing to check.
+            if (!handedIn.get()) ExternalRequestGuard.requireNoneRefused();
+            if (hasRestCause(e, RestApiException::isNotFound)) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
                         "Eine für den FIT-Connect-Versand benötigte Ressource wurde nicht gefunden. Empfänger-Zustellpunkt: „%s“. Umgebung: „%s“.",
@@ -311,57 +399,75 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                         environmentName
                 );
             }
+            // Only a PUT hands in the submission. The SDK repeats it, so even its rejection can follow a delivery.
+            if (hasRestCause(e, error -> error.isClientError() && !"PUT".equals(error.getMethod()))) {
+                throw new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „%s“ ist ein Fehler aufgetreten.",
+                        destinationId,
+                        environmentName
+                );
+            }
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
-                    "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „%s“ ist ein Fehler aufgetreten.",
+                    "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „%s“ ist ein Fehler aufgetreten. Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.",
                     destinationId,
                     environmentName
-            );
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         }
 
-        final CaseEvent status;
         try {
-            status = onlineService.cases().logOf(sentSubmission).latest();
+            return onlineService.cases().logOf(sentSubmission).latest();
         } catch (Exception e) {
             throw new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Der JSON-Datensatz wurde an FIT-Connect übergeben. Der Status der Einreichung für den Zustellpunkt „%s“ in der Umgebung „%s“ konnte nicht abgefragt werden.",
                     destinationId,
                     environmentName
-            );
+            ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
         }
-
-        if (status.state() != EventState.ACCEPTED && status.state() != EventState.SUBMITTED) {
-            var problems = status.problems() == null ? null : status.problems().stream()
-                    .filter(Objects::nonNull)
-                    .map(problem -> "%s: %s (%s)".formatted(problem.getTitle(), problem.getDetail(), problem.getType()))
-                    .collect(Collectors.joining("; "));
-            throw new ProcessNodeExecutionExceptionUnknown(
-                    new ExternalServiceResponseException(problems),
-                    "FIT-Connect meldet für die Einreichung an den Zustellpunkt „%s“ in der Umgebung „%s“ den Status „%s“. Dieses Prozesselement setzt den Vorgang nur bei „Eingereicht (SUBMITTED)“ oder „Angenommen (ACCEPTED)“ fort.",
-                    destinationId,
-                    environmentName,
-                    status.state()
-            );
-        }
-
-        return ProcessNodeExecutionResultTaskCompleted
-                .of(PORT_SUCCESS)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData())
-                .setNodeData(new LinkedHashMap<>());
     }
 
+    /** @param onHandIn runs before each PUT request, because only these hand in the submission */
     @Nonnull
     OnlineService createOnlineService(@Nonnull String clientId,
                                       @Nonnull String clientSecret,
                                       @Nonnull FitConnectEnvironment environment,
-                                      @Nonnull UUID senderDestinationId) {
+                                      @Nonnull UUID senderDestinationId,
+                                      @Nonnull Runnable onHandIn) {
         return FitConnectSdk
                 .fromConfigBuilder()
                 .credentials(clientId, clientSecret)
                 .environment(environment)
+                .customization()
+                .withCustomHttpService(createHttpService(onHandIn))
                 .build()
                 .onlineService(senderDestinationId);
+    }
+
+    /**
+     * The default client of the SDK, except that every request passes the gate. The SDK fetches a token and the
+     * destination first and repeats failed requests, even if its thread was interrupted. The gate therefore has to be
+     * where all of them pass, or a request could still be sent after the task has ended or the limit has expired.
+     *
+     * <p>A follow-up that the server asks for with a redirect or with {@code Retry-After: 0} still belongs to the running
+     * request: OkHttp sends it on its own, and neither it nor the SDK offers a check in between.
+     */
+    @Nonnull
+    static HttpService createHttpService(@Nonnull Runnable onHandIn) {
+        var gate = ExternalRequestGuard.gate();
+        var sdk = SdkConfigLoader.loadBuildInfo(SdkSettings.BUILD_INFO_NAME);
+        return new DefaultHttpService(
+                HttpConfig.builder().build(),
+                new UserAgentConfig(sdk.productName(), sdk.productVersion()),
+                List.of(chain -> {
+                    gate.pass();
+                    if ("PUT".equals(chain.request().method())) onHandIn.run();
+                    // OkHttp would repeat a request on another connection without passing the gate. The SDK does it itself.
+                    return chain.withRetryOnConnectionFailure(false).proceed(chain.request());
+                }),
+                null
+        );
     }
 
     @Nonnull
@@ -455,10 +561,10 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         return environment;
     }
 
-    private static boolean hasNotFoundCause(@Nonnull Throwable throwable) {
+    private static boolean hasRestCause(@Nonnull Throwable throwable, @Nonnull Predicate<RestApiException> condition) {
         Throwable current = throwable;
         while (current != null) {
-            if (current instanceof RestApiException restApiException && restApiException.isNotFound()) {
+            if (current instanceof RestApiException restApiException && condition.test(restApiException)) {
                 return true;
             }
             current = current.getCause();

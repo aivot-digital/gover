@@ -1,8 +1,16 @@
 import {describe, expect, it} from 'vitest';
 import {ElementType} from '../data/element-type/element-type';
-import {ComputedElementValueSource, createDerivedRuntimeElementData, literalAuthoredValue} from '../models/element-data';
+import {
+    type AuthoredElementValues,
+    ComputedElementValueSource,
+    createDerivedRuntimeElementData,
+    literalAuthoredValue,
+    resolveComputedElementSubStateStates,
+    toLiteralAuthoredElementValues,
+} from '../models/element-data';
 import {
     applyElementErrorSuppressions,
+    cleanAuthoredElementValues,
     collectChangedElementErrorSuppressionTargets,
     collectTransientFileUploadItems,
     mapAuthoredElementValues,
@@ -51,6 +59,46 @@ describe('resolveValueForResolvedOverride', () => {
         });
 
         expect(resolveValueForResolvedOverride(field, {}, derivedData)).toBe('derived');
+    });
+
+    it('should show the server value of a locked input instead of an earlier entry', () => {
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                field: 'server',
+            },
+            elementStates: {
+                field: {
+                    disabled: true,
+                    valueSource: ComputedElementValueSource.Authored,
+                },
+            },
+        });
+
+        expect(resolveValueForResolvedOverride(field, {field: literalAuthoredValue('authored')}, derivedData)).toBe('server');
+    });
+
+    it('should show the fixed rows of the server with what was entered in them', () => {
+        const pets = {
+            id: 'pets',
+            type: ElementType.ReplicatingContainer,
+            children: [{id: 'name', type: ElementType.Text}],
+        } as AnyElement;
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                pets: [{id: 'row-1', values: {name: 'Rex'}}, {id: 'row-2', values: {name: 'Bello'}}],
+            },
+            elementStates: {
+                pets: {rowsFixed: true},
+            },
+        });
+        const edited = {id: 'row-2', values: {name: literalAuthoredValue('Bella')}};
+        const added = {id: 'row-new', values: {name: literalAuthoredValue('Struppi')}};
+
+        expect(resolveValueForResolvedOverride(pets, {pets: literalAuthoredValue([added, edited])}, derivedData)).toEqual([
+            {id: 'row-1', values: {name: literalAuthoredValue('Rex')}},
+            edited,
+        ]);
+        expect(resolveValueForResolvedOverride(pets, {pets: literalAuthoredValue(null)}, derivedData)).toHaveLength(2);
     });
 
     it('should keep identity values authoritative', () => {
@@ -356,6 +404,89 @@ describe('replicating container error suppression', () => {
                 parentRows: [],
             },
         ]);
+    });
+
+    it('should include the review frame of a changed field if it has a status', () => {
+        const review = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: ['changed', 'unchanged', 'unrated'].map((id) => ({
+                id: `rating-${id}`,
+                type: ElementType.ReviewFrame,
+                children: [{id, type: ElementType.Text}],
+            })),
+        } as AnyElement;
+        const ratings = {
+            'rating-changed': literalAuthoredValue('corrected'),
+            'rating-unchanged': literalAuthoredValue('corrected'),
+        };
+        const nextValues = {
+            ...ratings,
+            changed: literalAuthoredValue('new'),
+            unrated: literalAuthoredValue('new'),
+        };
+
+        expect(collectChangedElementErrorSuppressionTargets(review, ratings, nextValues)).toEqual([
+            {elementId: 'rating-changed', parentRows: []},
+            {elementId: 'changed', parentRows: []},
+            {elementId: 'unrated', parentRows: []},
+        ]);
+    });
+
+    it('should suppress a changed choice for a field that a list only adds to its rows at runtime', () => {
+        const frame = {id: 'choice-city', type: ElementType.ReviewFrame, children: [{id: 'city', type: ElementType.Text}]};
+        const definition = {...root, children: [{...rows, children: []}]} as AnyElement;
+        const elementStates = {
+            rows: {
+                override: {...rows, children: [{id: 'details', type: ElementType.GroupLayout, children: []}]} as unknown as AnyElement,
+                subStates: [{id: 'row-1', states: {
+                    details: {override: {id: 'details', type: ElementType.GroupLayout, children: [frame]} as unknown as AnyElement},
+                    'choice-city': {error: 'Bewertung fehlt.'},
+                }}],
+            },
+        };
+        const previousValues = {rows: literalAuthoredValue([{id: 'row-1', values: {}}])};
+        const nextValues = {rows: literalAuthoredValue([{id: 'row-1', values: {'choice-city': literalAuthoredValue('correct')}}])};
+
+        const displayedData = createDerivedRuntimeElementData({elementStates});
+
+        const targets = collectChangedElementErrorSuppressionTargets(definition, previousValues, nextValues, displayedData);
+
+        const suppressed = applyElementErrorSuppressions(displayedData, targets);
+        expect(resolveComputedElementSubStateStates(suppressed.elementStates.rows!.subStates![0])['choice-city']!.error).toBeNull();
+    });
+
+    it('should compare the first change in rows that the server computed with their displayed values', () => {
+        const frame = (child: unknown) => ({
+            id: `choice-${(child as AnyElement).id}`,
+            type: ElementType.ReviewFrame,
+            children: [child],
+        });
+        const pets = {id: 'pets', type: ElementType.ReplicatingContainer, children: [frame({id: 'petName', type: ElementType.Text})]};
+        const definition = {
+            ...root,
+            children: [{...rows, children: [frame({id: 'city', type: ElementType.Text}), frame(pets)]}],
+        } as AnyElement;
+        const computedRow = (id: string) => ({id, values: {
+            city: 'Musterstadt', 'choice-city': null, 'choice-pets': 'correct', pets: [{id: `pet-of-${id}`, values: {petName: 'Rex'}}],
+        }});
+        const displayedData = createDerivedRuntimeElementData({effectiveValues: {rows: [computedRow('row-1'), computedRow('row-2')]}});
+        // The form enters the displayed rows together with the change.
+        const collectTargets = (change: AuthoredElementValues) => collectChangedElementErrorSuppressionTargets(
+            definition,
+            {},
+            normalizeReplicatingContainerValues(definition, {rows: literalAuthoredValue([
+                {id: 'row-1', values: {...toLiteralAuthoredElementValues(computedRow('row-1').values), ...change}},
+                computedRow('row-2'),
+                {id: 'added', values: {}},
+            ])}),
+            displayedData,
+        ).map((target) => [...target.parentRows.map((row) => row.rowId), target.elementId].join('/'));
+
+        expect(collectTargets({'choice-city': literalAuthoredValue('correct')})).toEqual(['rows', 'row-1/choice-city']);
+        expect(collectTargets({pets: literalAuthoredValue([{id: 'pet-of-row-1', values: {
+            petName: literalAuthoredValue('Rex'), 'choice-petName': literalAuthoredValue('correct'),
+        }}])})).toEqual(['rows', 'row-1/choice-pets', 'row-1/pets', 'row-1/pet-of-row-1/choice-petName']);
     });
 
     it('should treat a deleted row as a container change without suppressing remaining row children', () => {
@@ -966,6 +1097,41 @@ describe('collectTransientFileUploadItems', () => {
         expect(collectTransientFileUploadItems(root, authoredValues, derivedData)).toEqual([transientFile, secondRowFile]);
     });
 
+    it('should collect the items of the upload fields that a dynamic structure contains, which can differ from row to row', () => {
+        const dynamic = (id: string, childId: string) => (
+            {id, type: ElementType.GroupLayout, children: [{id: childId, type: ElementType.FileUpload}]} as AnyElement
+        );
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                dynamic('dynamic', 'placeholder'),
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [dynamic('rowGroup', 'rowPlaceholder')]},
+            ],
+        } as AnyElement;
+        const values = {
+            placeholder: literalAuthoredValue([secondRowFile]),
+            proof: literalAuthoredValue([transientFile]),
+            rows: literalAuthoredValue([
+                {id: 'row-1', values: {rowProof: literalAuthoredValue([firstRowFile])}},
+                {id: 'row-2', values: {rowProof: literalAuthoredValue([secondRowFile])}},
+            ]),
+        };
+
+        expect(collectTransientFileUploadItems(layout, values, createDerivedRuntimeElementData({
+            elementStates: {
+                dynamic: {visible: true, override: dynamic('dynamic', 'proof')},
+                rows: {
+                    visible: true,
+                    subStates: [
+                        {id: 'row-1', states: {rowGroup: {override: dynamic('rowGroup', 'rowProof')}}},
+                        {id: 'row-2', states: {rowGroup: {visible: true}}},
+                    ],
+                },
+            },
+        }))).toEqual([transientFile, firstRowFile]);
+    });
+
     it('should collect the items of rows whose state does not match the row', () => {
         const derivedData = createDerivedRuntimeElementData({
             elementStates: {
@@ -979,5 +1145,89 @@ describe('collectTransientFileUploadItems', () => {
         });
 
         expect(collectTransientFileUploadItems(root, authoredValues, derivedData)).toEqual([transientFile, firstRowFile, secondRowFile]);
+    });
+
+    it('should collect only the items of retained rows and unlocked fields while the server keeps the rows fixed', () => {
+        const thirdRowFile = {name: 'third.pdf', size: 5, uri: 'blob:third'};
+        const createRow = (id: string, file: unknown) => ({id, values: {rowUpload: literalAuthoredValue([file])}});
+        const derivedData = createDerivedRuntimeElementData({
+            effectiveValues: {
+                rows: ['row-1', 'row-2', 'row-3'].map((id) => ({id, values: {rowUpload: [storedFile]}})),
+            },
+            elementStates: {
+                rows: {
+                    visible: true,
+                    rowsFixed: true,
+                    subStates: [
+                        {id: 'row-1', states: {rowUpload: {visible: true}}},
+                        {id: 'row-2', states: {rowUpload: {visible: true, disabled: true}}},
+                        {id: 'row-3', states: {rowUpload: {visible: true}}},
+                    ],
+                },
+            },
+        });
+
+        // The first row was removed and another one added, so no retained row is at its position in the fixed rows.
+        expect(collectTransientFileUploadItems(root, {
+            rows: literalAuthoredValue([
+                createRow('row-3', thirdRowFile),
+                createRow('row-new', firstRowFile),
+                createRow('row-2', secondRowFile),
+            ]),
+        }, derivedData)).toEqual([thirdRowFile]);
+    });
+
+    it('should collect the items of fields that only their definition disables, because staff input takes them', () => {
+        const disabledUpload = {...upload, disabled: true} as AnyElement;
+        const derivedData = createDerivedRuntimeElementData({
+            elementStates: {upload: {visible: true, disabled: false}},
+        });
+
+        expect(collectTransientFileUploadItems(disabledUpload, authoredValues, derivedData)).toEqual([transientFile]);
+    });
+});
+
+describe('cleanAuthoredElementValues', () => {
+    it('should remove the files of upload fields that only a dynamic structure contains, also in rows', () => {
+        const file = {name: 'scan.pdf', size: 1, uri: 'blob:scan'};
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                {id: 'dynamic', type: ElementType.GroupLayout, children: [{id: 'placeholder', type: ElementType.FileUpload}]},
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [{id: 'name', type: ElementType.Text}]},
+            ],
+        } as AnyElement;
+
+        expect(cleanAuthoredElementValues(layout, {
+            placeholder: literalAuthoredValue([file]),
+            proof: literalAuthoredValue([file]),
+            rows: literalAuthoredValue([
+                {id: 'row-1', values: {name: literalAuthoredValue('Kim'), rowProof: literalAuthoredValue([file])}},
+            ]),
+        })).toEqual({
+            rows: literalAuthoredValue([{id: 'row-1', values: {name: literalAuthoredValue('Kim')}}]),
+        });
+    });
+
+    it('should keep table rows that look like file items', () => {
+        const layout = {
+            id: 'root',
+            type: ElementType.GroupLayout,
+            children: [
+                {id: 'links', type: ElementType.Table},
+                {id: 'rows', type: ElementType.ReplicatingContainer, children: [{id: 'rowLinks', type: ElementType.Table}]},
+                {id: 'dynamic', type: ElementType.GroupLayout, children: []},
+            ],
+        } as AnyElement;
+        const links = literalAuthoredValue([{name: 'Muster', uri: 'https://example.org', size: 3}, {name: 'Lokal', uri: 'blob:muster', size: 1}]);
+        const values = {
+            links,
+            rows: literalAuthoredValue([{id: 'row-1', values: {rowLinks: links}}]),
+            // The layout does not contain this table, because only the dynamic structure adds it.
+            dynamicLinks: literalAuthoredValue([{name: 'Muster', uri: 'https://example.org', size: 3}, {name: 'Zahl', uri: 4, size: 3}]),
+        };
+
+        expect(cleanAuthoredElementValues(layout, values)).toEqual(values);
     });
 });

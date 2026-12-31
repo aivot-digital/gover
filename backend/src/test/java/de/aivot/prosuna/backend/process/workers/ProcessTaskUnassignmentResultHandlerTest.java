@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -79,7 +80,7 @@ class ProcessTaskUnassignmentResultHandlerTest {
             assignments, workRequests, communication, instances, versions, tasks, edges, users, taskMail,
             mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class), processes, departments,
             instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
-            new ProsunaConfig(), null);
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class));
 
     @BeforeEach
     void setup() throws Exception {

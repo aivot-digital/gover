@@ -13,6 +13,8 @@ import {ProcessInstanceApiService} from '../services/process-instance-api-servic
 import {ProcessInstanceTaskApiService} from '../services/process-instance-task-api-service';
 import {ProcessInstanceAttachmentApiService} from '../services/process-instance-attachment-api-service';
 import {ProcessInstanceAttachmentSetApiService} from '../services/process-instance-attachment-set-api-service';
+import {AuthService} from '../../../services/auth-service';
+import {ProcessTaskStatus} from '../enums/process-task-status';
 import {useProcessRuntimeData} from './use-process-runtime-data';
 
 function permissions(instanceIds: number[], system = false): PermissionSet {
@@ -122,6 +124,104 @@ describe('useProcessRuntimeData', () => {
         const {result} = renderRuntimeData(17, permissions([17]));
         await waitFor(() => expect(result.current.runtimeData?.instance.id).toBe(17));
         expect(result.current.runtimeData?.tasksComplete).toBe(false);
+    });
+
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the tasks while one is executing and stops once it has ended', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(true);
+        vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions([17]));
+        const listTasks = vi.mocked(ProcessInstanceTaskApiService.prototype.listAll);
+        const page = (status: ProcessTaskStatus) => ({
+            ...emptyPage(),
+            content: [{...new ProcessInstanceTaskApiService().initialize(), status}],
+        });
+        listTasks.mockResolvedValue(page(ProcessTaskStatus.Executing));
+        try {
+            const {result} = renderRuntimeData(17, permissions([17]));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            expect(result.current.runtimeData?.tasks[0].status).toBe(ProcessTaskStatus.Executing);
+            await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+            expect(listTasks).toHaveBeenCalledTimes(2);
+
+            listTasks.mockResolvedValue(page(ProcessTaskStatus.Failed));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(result.current.runtimeData?.tasks[0].status).toBe(ProcessTaskStatus.Failed);
+            expect(listTasks).toHaveBeenCalledTimes(3);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+            expect(listTasks).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    /**
+     * Ending a test session deletes its instances, also while a task is executing. The instance can disappear between
+     * two requests of a load, too.
+     */
+    it.each([
+        ['is deleted', 404, 'instance'],
+        ['can no longer be read', 403, 'instance'],
+        ['is deleted during a recheck', 404, 'attachments'],
+        ['can no longer be read during a recheck', 403, 'attachments'],
+    ])('keeps the executing task after a temporary error and shows nothing once the instance %s', async (_, status, failing) => {
+        vi.useFakeTimers();
+        vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+        vi.spyOn(AuthService, 'isAccessTokenValid').mockReturnValue(true);
+        vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions([17]));
+        vi.mocked(ProcessInstanceTaskApiService.prototype.listAll).mockResolvedValue({
+            ...emptyPage(),
+            content: [{...new ProcessInstanceTaskApiService().initialize(), status: ProcessTaskStatus.Executing}],
+        });
+        const retrieve = vi.mocked(ProcessInstanceApiService.prototype.retrieve);
+        const request = failing === 'instance' ? retrieve : vi.mocked(ProcessInstanceAttachmentApiService.prototype.listAll);
+        const error = (status: number) => ({status, message: 'Fehler', details: null, displayableToUser: true});
+        try {
+            const {result, store} = renderRuntimeData(17, permissions([17]));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            request.mockRejectedValueOnce(error(503)).mockRejectedValue(error(status));
+            await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+            expect(retrieve).toHaveBeenCalledTimes(2);
+            expect(result.current.runtimeData?.tasks.map((task) => task.status)).toEqual([ProcessTaskStatus.Executing]);
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(retrieve).toHaveBeenCalledTimes(3);
+            expect(result.current.runtimeData).toBeNull();
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+            expect(retrieve).toHaveBeenCalledTimes(3);
+            expect(result.current.runtimeData).toBeNull();
+            expect(store.getState().shell.snackbars).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the runtime data when only the permissions can no longer be read', async () => {
+        const refresh = vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions([17]));
+        const {result} = renderRuntimeData(17, permissions([17]));
+        await waitFor(() => expect(result.current.runtimeData?.instance.id).toBe(17));
+
+        refresh.mockRejectedValue({status: 403, message: 'Fehler', details: null, displayableToUser: true});
+        await act(async () => result.current.loadRuntimeData());
+
+        expect(result.current.runtimeData?.instance.id).toBe(17);
+    });
+
+    it('keeps the runtime data of the latest load when an earlier load finds its instance gone', async () => {
+        vi.spyOn(PermissionApiService.prototype, 'getOwnPermissionSet').mockResolvedValue(permissions([17, 18]));
+        let rejectEarlierLoad!: (error: unknown) => void;
+        vi.mocked(ProcessInstanceApiService.prototype.retrieve).mockImplementationOnce(() => new Promise((_, reject) => {
+            rejectEarlierLoad = reject;
+        }));
+        const {result, rerender} = renderRuntimeData(17, permissions([17, 18]));
+        rerender({instanceId: 18});
+        await waitFor(() => expect(result.current.runtimeData?.instance.id).toBe(18));
+
+        await act(async () => rejectEarlierLoad({status: 404, message: 'Fehler', details: null, displayableToUser: true}));
+        await waitFor(() => expect(result.current.isRefreshingRuntimeData).toBe(false));
+        expect(result.current.runtimeData?.instance.id).toBe(18);
     });
 
     it('waits for fresh permissions before exposing an instance created after they were loaded', async () => {

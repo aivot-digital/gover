@@ -1,10 +1,13 @@
 package de.aivot.prosuna.backend.process.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.dtos.ElementDerivationResponse;
 import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
@@ -15,6 +18,7 @@ import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.executionResult.*;
 import de.aivot.prosuna.backend.process.models.processContext.*;
@@ -55,6 +59,41 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     ProcessNodeType getType();
+
+    /**
+     * Whether {@link #init} runs without a database transaction and without the lock on the process instance. Use this
+     * for elements that wait for external services; the default runs init in the transaction that stores its result.
+     *
+     * <p>While such an element runs, its task has the status {@link ProcessTaskStatus#Executing} and staff can lock or
+     * terminate the instance. The element therefore must
+     * <ul>
+     *     <li>run without staff until its result, which completes the task with a
+     *     {@link ProcessNodeExecutionResultTaskCompleted}, assigns it with a
+     *     {@link ProcessNodeExecutionResultTaskAssigned} or waits for a payment with a
+     *     {@link ProcessNodeExecutionResultPaymentRequested}. Steps that staff trigger afterwards run in a transaction,
+     *     unless the event returns a {@link ProcessNodeExecutionResultExternalCall},</li>
+     *     <li>limit the duration of its external calls, including the time a client spends on repetitions,</li>
+     *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
+     *     task and applies the output mappings, because the data passed to the element may be outdated by then. Only the
+     *     first task has no earlier data, so a trigger can return the first process data,</li>
+     *     <li>leave the communication request of its result empty, except for the message of a payment request. Its
+     *     failed delivery must fail the task, and a repeated attempt to store the result does not send it again,</li>
+     *     <li>store a reference that must survive an interrupted call, e.g. the key of a payment, with
+     *     {@link ProcessNodeExecutionInitContext#recordRuntimeData} before the call,</li>
+     *     <li>change the instance only through its result and attachments. Everything it stores itself is committed at
+     *     once and remains if the execution fails. Only attachments and attachment sets with the ID of its task are
+     *     deleted if its result is not used,</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}, or with
+     *     {@link ProcessNodeExecutionInitContext#runExternalCall} if its client blocks until the answer arrives.
+     *     Requests that only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send}
+     *     instead.</li>
+     * </ul>
+     * Scripts in its configuration can only read data. An interrupted execution is never repeated automatically,
+     * because its external effects are unknown.
+     */
+    default boolean runsOutsideTransaction() {
+        return false;
+    }
 
     /**
      * Get the fixed execution types of the process node. The returned array must not be empty or contain duplicate values. Implementations must return a new array so callers cannot
@@ -119,6 +158,15 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
     @Nonnull
     default List<ProcessNodeOutput> getOutputs() {
         return List.of();
+    }
+
+    /**
+     * Whether the output mappings also apply when a result only updates the task, for example with a saved draft.
+     * Override this with {@code false} if the outputs are only final when the task completes, so that the process data
+     * keep their previous values until then.
+     */
+    default boolean mapsOutputsOfUpdates() {
+        return true;
     }
 
     /**
@@ -317,10 +365,52 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
         return ProcessNodeStaffView.of(context, layout, List.of(), new AuthoredElementValues());
     }
 
+    /**
+     * Returns whether a task takes the files out of use that its task views replace. New files in a list row can then
+     * join the attachment group of the row. If the replaced files stay in use, exports by group would mix both versions.
+     * The upload fields that staff can edit may also remove files of earlier tasks.
+     */
+    default boolean retiresReplacedFiles() {
+        return false;
+    }
+
+    /**
+     * Prepares the options with which the inputs of the staff task view are derived, for example to lock fields
+     * depending on other inputs. This applies while staff edit the view and when they trigger an event.
+     *
+     * @param context The context for the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
+     * @param options The options to change.
+     */
+    default void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                                @Nonnull AuthoredElementValues inputs,
+                                                @Nonnull ElementDerivationOptions options) throws ResponseException {
+    }
+
     /** A previously displayed action can become unavailable while a staff task is open. */
     @Nonnull
     default ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
         return ResponseException.badRequest("Ungültige Aktion: " + event);
+    }
+
+    /**
+     * Checks the inputs of a staff task event before their files are stored, and again with the stored files before the
+     * event is handled, because other inputs can depend on the names of the files. The default rejects every invalid
+     * input. Override this only if some events must accept invalid inputs.
+     *
+     * @param context The context for the update.
+     * @param update  The submitted task view data. At first its uploads are not stored yet.
+     * @param derived The derived runtime element data for the submitted task view data.
+     * @param event   The event that triggered the update.
+     * @throws ResponseException If the event must not be handled with these inputs.
+     */
+    default void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<NodeConfig> context,
+                                            @Nonnull AuthoredElementValues update,
+                                            @Nonnull DerivedRuntimeElementData derived,
+                                            @Nonnull String event) throws ResponseException {
+        if (derived.hasAnyError()) {
+            throw ResponseException.badRequest(derived);
+        }
     }
 
     /**
@@ -412,6 +502,38 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
                                                                              @Nonnull DerivedRuntimeElementData derived,
                                                                              @Nonnull String event) throws ResponseException, ProcessNodeExecutionException {
         return Optional.empty();
+    }
+
+    /**
+     * Prepares the options with which the inputs of the customer task view are derived, for example to lock fields
+     * depending on other inputs. The options already contain the trusted data of the view. This applies while a
+     * customer edits the view, when inputs are saved and when an event is triggered.
+     *
+     * @param context The context for the view.
+     * @param inputs  The current inputs of the view. Values for elements that the form does not know yet can be added.
+     * @param options The options to change.
+     */
+    default void prepareCustomerTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                   @Nonnull AuthoredElementValues inputs,
+                                                   @Nonnull ElementDerivationOptions options) throws ResponseException {
+    }
+
+    /**
+     * Checks the inputs of a customer task view before their files are stored, and again with the stored files before
+     * the update is handled, because other inputs can depend on the names of the files. The default rejects every
+     * invalid input. Override this only if some events must accept invalid inputs.
+     *
+     * @param context The context for the update.
+     * @param inputs  The inputs as {@link #prepareCustomerTaskViewDerivation} left them.
+     * @param derived The derived runtime element data for the submitted task view data.
+     * @param event   The event that triggered the update, or {@code null} if the inputs are only saved.
+     * @throws ResponseException If the update must not be handled with these inputs.
+     */
+    default void validateCustomerTaskViewInputs(@Nonnull ProcessNodeExecutionContextUICustomer<NodeConfig> context,
+                                                @Nonnull AuthoredElementValues inputs,
+                                                @Nonnull DerivedRuntimeElementData derived,
+                                                @Nullable String event) throws ResponseException {
+        ElementDerivationResponse.requireValidCustomerForm(derived, "Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.");
     }
 
     /**

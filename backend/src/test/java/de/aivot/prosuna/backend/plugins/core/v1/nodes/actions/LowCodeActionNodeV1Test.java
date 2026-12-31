@@ -78,6 +78,12 @@ class LowCodeActionNodeV1Test {
         assertEquals(List.of("output"), ports.stream().map(ProcessNodePort::key).toList());
     }
 
+    /** Scripts replace all process data and may change attachments, which is not allowed outside the transaction. */
+    @Test
+    void runsOutsideTransaction_ShouldKeepScriptsInTheTransaction() {
+        assertFalse(node.runsOutsideTransaction());
+    }
+
     @Test
     void init_ShouldReplaceProcessDataWithScriptObjectAndStoreDeclaredOutputs() throws Exception {
         var execData = execData();

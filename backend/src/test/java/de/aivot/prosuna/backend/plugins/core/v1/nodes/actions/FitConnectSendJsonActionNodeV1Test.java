@@ -1,13 +1,19 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import com.sun.net.httpserver.HttpServer;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ProcessDataKeyInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskConflict;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
@@ -15,8 +21,10 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionInitContext;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
+import dev.fitko.fitconnect.core.http.api.HttpService;
 import dev.fitko.fitconnect.core.http.api.RestApiException;
 import dev.fitko.fitconnect.rest.client.config.FitConnectEnvironment;
 import dev.fitko.fitconnect.rest.model.event.Event;
@@ -31,15 +39,32 @@ import dev.fitko.fitconnect.sdk.clients.OnlineServiceCases;
 import dev.fitko.fitconnect.sdk.exceptions.FitConnectSenderException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class FitConnectSendJsonActionNodeV1Test {
@@ -142,7 +167,7 @@ class FitConnectSendJsonActionNodeV1Test {
             assertEquals(SENDER_DESTINATION_ID, invocation.getArgument(3));
             return fixture.onlineService();
         }).when(fixture.node()).createOnlineService(
-                anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class)
+                anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any()
         );
 
         for (var environment : List.of("TEST", "STAGE", "PROD")) {
@@ -153,14 +178,232 @@ class FitConnectSendJsonActionNodeV1Test {
             );
 
             assertEquals("success", result.getViaPort());
-            assertSame(processData.getProcessData(), result.getProcessData());
-            assertTrue(result.getNodeData().isEmpty());
+            // The platform continues from the stored process data and rejects a copy of it.
+            assertNull(result.getProcessData());
+            assertEquals(Set.of("request"), result.getNodeData().keySet());
         }
 
         assertEquals(
                 List.of(FitConnectEnvironment.TEST, FitConnectEnvironment.STAGE, FitConnectEnvironment.PROD),
                 createdEnvironments
         );
+    }
+
+    @Test
+    void recordsTheRequestBeforeSendingItWithoutCredentialsAndContent() throws Exception {
+        var fixture = fixture();
+        var config = validConfig("TEST");
+        config.jsonSchemaLink = "https://nutzer:geheim@schema.example/submission.json?token=geheim#geheim";
+        var recorded = new ArrayList<Map<String, Object>>();
+        var steps = new ArrayList<ProcessTaskExecutionStep>();
+        doAnswer(invocation -> {
+            assertEquals(1, recorded.size());
+            return fixture.onlineService();
+        }).when(fixture.node()).createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any());
+
+        var result = fixture.node().init(context(config, new ProcessExecutionData(), (nodeData, call) -> {
+            recorded.add(nodeData);
+            call.run();
+        }, (step, current, total) -> steps.add(step)));
+
+        assertTrue(fixture.node().runsOutsideTransaction());
+        // The status query belongs to the same call, so its failure names the delivery if the task ends in between.
+        assertEquals(List.of(Map.of("request", Map.of(
+                "environment", "TEST",
+                "destinationId", DESTINATION_ID.toString(),
+                "senderDestinationId", SENDER_DESTINATION_ID.toString(),
+                "serviceIdentifier", "urn:de:service:test",
+                "serviceName", "Test service",
+                "schemaReference", "https://schema.example/submission.json",
+                "processDataPath", "payload",
+                "bodySizeBytes", 14
+        ))), recorded);
+        assertEquals(recorded.getFirst(), result.getNodeData());
+        assertEquals(List.of(ProcessTaskExecutionStep.WaitingForResponse), steps);
+        verify(fixture.cases()).logOf(fixture.sentSubmission());
+    }
+
+    @Test
+    void sendsNothingIfTheTaskHasEnded() throws Exception {
+        var fixture = fixture();
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("ended", "ended");
+
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> fixture.node().init(context(
+                validConfig("TEST"), new ProcessExecutionData(), (nodeData, call) -> { throw ended; }, (step, current, total) -> {}))));
+
+        verify(fixture.node(), never()).createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any());
+    }
+
+    /** The SDK fetches a token and the destination before it sends anything, and repeats failed requests. */
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 1"})
+    void sendsNoFurtherRequestIfTheTaskEndsWhileTheClientIsPrepared(boolean endsDuringTokenRequest, int expectedRequests) throws Exception {
+        var fixture = fixture();
+        try (var server = new FitConnectServer(503); var ignored = server.guard()) {
+            if (endsDuringTokenRequest) server.onRequest = () -> server.taskEnded.set(true);
+            doAnswer(invocation -> {
+                server.taskEnded.set(!endsDuringTokenRequest);
+                return new FitConnectSendJsonActionNodeV1(null, null).createOnlineService(invocation.getArgument(0),
+                        invocation.getArgument(1), server.environment(), invocation.getArgument(3), invocation.getArgument(4));
+            }).when(fixture.node()).createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any());
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> fixture.node().init(context(validConfig("TEST"), new ProcessExecutionData())));
+
+            // The worker replaces such a failure by the reason for the refusal.
+            assertFalse(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+            assertThrows(ExternalRequestGuard.RefusedException.class, ExternalRequestGuard::requireNoneRefused);
+            assertEquals(expectedRequests, server.requests.size());
+        }
+    }
+
+    /** Only a PUT request hands in the submission. If only its repetition is refused, staff have to check the delivery. */
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void asksToCheckTheDeliveryOnlyIfTheSubmissionWasHandedInBeforeTheTaskEnded(boolean handedIn) throws Exception {
+        var fixture = fixture();
+        try (var server = new FitConnectServer(503); var ignored = server.guard()) {
+            var http = new AtomicReference<HttpService>();
+            doAnswer(invocation -> {
+                http.set(FitConnectSendJsonActionNodeV1.createHttpService(invocation.getArgument(4)));
+                return fixture.onlineService();
+            }).when(fixture.node()).createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any());
+            when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenAnswer(invocation -> {
+                if (handedIn) {
+                    server.onRequest = () -> server.taskEnded.set(true);
+                    return http.get().put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class);
+                }
+                server.taskEnded.set(true);
+                return http.get().post(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class);
+            });
+
+            if (handedIn) {
+                var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                        () -> fixture.node().init(context(validConfig("TEST"), new ProcessExecutionData())));
+                assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+                assertTrue(exception.getMessage().endsWith("Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen."));
+            } else {
+                assertThrows(ExternalRequestGuard.RefusedException.class,
+                        () -> fixture.node().init(context(validConfig("TEST"), new ProcessExecutionData())));
+            }
+            assertEquals(handedIn ? List.of("PUT") : List.of(), server.requests);
+        }
+    }
+
+    /** The SDK waits at least 350 ms before its first repetition and ignores that its thread was interrupted. */
+    @ParameterizedTest(name = "within an element: {0}")
+    @ValueSource(booleans = {true, false})
+    void doesNotRepeatARequestOnceTheLimitHasExpired(boolean withinElement) throws Exception {
+        try (var server = new FitConnectServer(503); var ignored = withinElement ? server.guard() : null) {
+            server.onRequest = () -> assertDoesNotThrow(() -> Thread.sleep(800));
+            var ended = new CountDownLatch(1);
+
+            assertThrows(TimeoutException.class, () -> context(validConfig("TEST"), new ProcessExecutionData()).runExternalCall(
+                    Map.of(), ProcessTaskExecutionStep.WaitingForResponse, Duration.ofSeconds(1), () -> {
+                        try {
+                            return FitConnectSendJsonActionNodeV1.createHttpService(() -> {}).put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class);
+                        } finally {
+                            ended.countDown();
+                        }
+                    }));
+
+            assertTrue(ended.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("PUT"), server.requests);
+        }
+    }
+
+    @Test
+    void repeatsARequestWithinTheLimitAndNamesTheSdk() throws Exception {
+        try (var server = new FitConnectServer(503, 200)) {
+            var handedIn = new AtomicInteger();
+
+            FitConnectSendJsonActionNodeV1.createHttpService(handedIn::incrementAndGet)
+                    .put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class);
+
+            assertEquals(List.of("PUT", "PUT"), server.requests);
+            assertEquals(2, handedIn.get());
+            assertTrue(server.userAgent.startsWith("FIT-Connect SDK :: SDK Client/"), server.userAgent);
+        }
+    }
+
+    /** Answers with the given status codes one after another and keeps the last one. */
+    private static final class FitConnectServer implements AutoCloseable {
+        private final List<String> requests = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean taskEnded = new AtomicBoolean();
+        private final HttpServer server;
+        private volatile Runnable onRequest = () -> {};
+        private volatile String userAgent;
+
+        private FitConnectServer(int... statusCodes) throws IOException {
+            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            server.createContext("/", exchange -> {
+                requests.add(exchange.getRequestMethod());
+                userAgent = exchange.getRequestHeaders().getFirst("User-Agent");
+                exchange.getRequestBody().readAllBytes();
+                onRequest.run();
+                exchange.sendResponseHeaders(statusCodes[Math.min(requests.size(), statusCodes.length) - 1], -1);
+                exchange.close();
+            });
+            server.start();
+        }
+
+        private String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        }
+
+        private FitConnectEnvironment environment() {
+            return FitConnectEnvironment.builder().name("local").authUrl(url()).routingUrl(url()).submissionApiUrl(url())
+                    .portalUrl(url()).destinationApiUrl(url()).build();
+        }
+
+        private ExternalRequestGuard.Scope guard() {
+            return ExternalRequestGuard.startWith(request -> {
+                if (taskEnded.get()) return false;
+                request.run();
+                return true;
+            });
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    /** The target system can still complete the last request after the client was interrupted. */
+    @Test
+    void warnsThatTheSubmissionCanStillBeDeliveredAfterFiveMinutes() throws Exception {
+        var fixture = fixture();
+        var context = spy(context(validConfig("PROD"), new ProcessExecutionData()));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionTimeout.class, () -> fixture.node().init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(Duration.ofMinutes(5)), any());
+        assertDeliveryUnknown("nach 5 Minuten abgebrochen", exception);
+    }
+
+    @Test
+    void warnsThatTheSubmissionCanStillBeDeliveredIfItIsInterrupted() throws Exception {
+        var fixture = fixture();
+        var caller = Thread.currentThread();
+        when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenAnswer(invocation -> {
+            caller.interrupt();
+            new CountDownLatch(1).await();
+            return fixture.sentSubmission();
+        });
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionTimeout.class,
+                () -> fixture.node().init(context(validConfig("PROD"), new ProcessExecutionData())));
+
+        assertTrue(Thread.interrupted());
+        assertDeliveryUnknown("unterbrochen", exception);
+    }
+
+    private static void assertDeliveryUnknown(String reason, ProcessNodeExecutionExceptionTimeout exception) {
+        assertEquals("Der FIT-Connect-Versand an den Zustellpunkt „%s“ in der Umgebung „PROD“ wurde %s. Der JSON-Datensatz kann bereits zugestellt sein oder noch zugestellt werden. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen."
+                .formatted(DESTINATION_ID, reason), exception.getMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
     }
 
     @Test
@@ -184,10 +427,22 @@ class FitConnectSendJsonActionNodeV1Test {
         assertSame(cause, exception.getCause());
     }
 
-    @Test
-    void mapsGeneralSendingFailureToUnknownExecutionError() throws Exception {
+    private static Stream<Arguments> sendingFailures() {
+        var url = "https://private.example/submissions";
+        return Stream.of(
+                Arguments.of(new FitConnectSenderException("Senden fehlgeschlagen: private client details"), true),
+                Arguments.of(new RestApiException("Network error", new IOException("private client details"), "PUT", url), true),
+                // The SDK repeats the request after a lost answer, so the first attempt may have been accepted.
+                Arguments.of(new RestApiException("private client details", 409, "PUT", url, null), true),
+                Arguments.of(new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details",
+                        new RestApiException("private client details", 401, "POST", url, null)), false)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("sendingFailures")
+    void mapsGeneralSendingFailureToUnknownExecutionError(RuntimeException cause, boolean canBeDelivered) throws Exception {
         var fixture = fixture();
-        var cause = new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details");
         when(fixture.onlineService().send(any(OutgoingSubmission.class)))
                 .thenThrow(cause);
 
@@ -197,9 +452,11 @@ class FitConnectSendJsonActionNodeV1Test {
         );
 
         assertEquals(
-                "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „PROD“ ist ein Fehler aufgetreten.".formatted(DESTINATION_ID),
+                "Beim Senden des JSON-Datensatzes an den FIT-Connect-Zustellpunkt „%s“ in der Umgebung „PROD“ ist ein Fehler aufgetreten.".formatted(DESTINATION_ID)
+                        + (canBeDelivered ? " Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen." : ""),
                 exception.getMessage()
         );
+        assertEquals(canBeDelivered, ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         assertSame(cause, exception.getCause());
     }
 
@@ -221,7 +478,7 @@ class FitConnectSendJsonActionNodeV1Test {
         var cause = new IllegalStateException("SDK-Konfiguration ungültig: private client details");
         doThrow(cause)
                 .when(fixture.node())
-                .createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class));
+                .createOnlineService(anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any());
 
         var exception = assertThrows(
                 ProcessNodeExecutionExceptionUnknown.class,
@@ -252,6 +509,7 @@ class FitConnectSendJsonActionNodeV1Test {
                 exception.getMessage()
         );
         assertSame(cause, exception.getCause());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
         verify(fixture.onlineService()).send(any(OutgoingSubmission.class));
     }
 
@@ -280,6 +538,9 @@ class FitConnectSendJsonActionNodeV1Test {
         assertFalse(exception.getMessage().contains("Private diagnostic detail"));
         assertEquals("External service response: Private problem title: Private diagnostic detail (urn:test:problem)",
                 exception.getCause().getMessage());
+        assertEquals(exception.getMessage() + " Der JSON-Datensatz wurde bereits übergeben. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen.",
+                exception.getHistoryMessage());
+        assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
     }
 
     @Test
@@ -375,7 +636,7 @@ class FitConnectSendJsonActionNodeV1Test {
 
         var node = spy(new FitConnectSendJsonActionNodeV1(secretService, jsonMapper));
         doReturn(onlineService).when(node).createOnlineService(
-                anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class)
+                anyString(), anyString(), any(FitConnectEnvironment.class), any(UUID.class), any()
         );
 
         return new Fixture(node, onlineService, cases, sentSubmission, secretService, secret);
@@ -409,6 +670,15 @@ class FitConnectSendJsonActionNodeV1Test {
             FitConnectSendJsonActionNodeV1.SendDataFitConnectActionNodeV1Config config,
             ProcessExecutionData processData
     ) {
+        return context(config, processData, (nodeData, call) -> call.run(), (step, current, total) -> {});
+    }
+
+    private static ProcessNodeExecutionInitContext<FitConnectSendJsonActionNodeV1.SendDataFitConnectActionNodeV1Config> context(
+            FitConnectSendJsonActionNodeV1.SendDataFitConnectActionNodeV1Config config,
+            ProcessExecutionData processData,
+            ProcessNodeExecutionInitContext.ExternalCallStarter externalCallStarter,
+            ProcessNodeExecutionInitContext.StepReporter stepReporter
+    ) {
         return new ProcessNodeExecutionInitContext<>(
                 mock(ProcessNodeExecutionLogger.class),
                 mock(ProcessNodeEntity.class),
@@ -416,7 +686,10 @@ class FitConnectSendJsonActionNodeV1Test {
                 mock(ProcessInstanceTaskEntity.class),
                 null,
                 processData,
-                config
+                config,
+                new EffectiveElementValues(),
+                externalCallStarter,
+                stepReporter
         );
     }
 

@@ -1,12 +1,18 @@
 package de.aivot.prosuna.backend.elements.models;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.io.Serializable;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 public class DerivedRuntimeElementData implements Serializable {
     @Nonnull
@@ -14,6 +20,9 @@ public class DerivedRuntimeElementData implements Serializable {
 
     @Nonnull
     private ComputedElementStates elementStates = new ComputedElementStates();
+
+    @Nullable
+    private HashMap<String, Object> replacedInputs;
 
     // Read once, so "today" and "now" agree across all expressions evaluated with this data.
     @Nullable
@@ -96,16 +105,25 @@ public class DerivedRuntimeElementData implements Serializable {
     }
 
     public boolean hasAnyError() {
-        return hasAnyError(elementStates);
+        return hasError(elementStates, state -> state.getError() != null);
     }
 
-    private static boolean hasAnyError(@Nonnull ComputedElementStates computedElementStates) {
+    public boolean hasDerivationFailure() {
+        return hasError(elementStates, ComputedElementState::isDerivationFailed);
+    }
+
+    public boolean hasError(@Nonnull String error) {
+        return hasError(elementStates, state -> error.equals(state.getError()));
+    }
+
+    private static boolean hasError(@Nonnull ComputedElementStates computedElementStates,
+                                    @Nonnull Predicate<ComputedElementState> matches) {
         return computedElementStates
                 .values()
                 .stream()
-                .anyMatch(elementState -> elementState.getError() != null || (
+                .anyMatch(elementState -> matches.test(elementState) || (
                         elementState.getSubStates() != null &&
-                                elementState.getSubStates().stream().anyMatch(subState -> hasAnyError(subState.getStates()))
+                                elementState.getSubStates().stream().anyMatch(subState -> hasError(subState.getStates(), matches))
                 ));
     }
 
@@ -130,6 +148,33 @@ public class DerivedRuntimeElementData implements Serializable {
 
     public DerivedRuntimeElementData setElementStates(@Nonnull ComputedElementStates elementStates) {
         this.elementStates = elementStates;
+        return this;
+    }
+
+    /**
+     * The inputs that the server replaced before it derived the data, by their element ID, with {@code null} for the ones
+     * that it removed. The form has to take them over, because it sends its inputs again with the next request.
+     */
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, Object> getReplacedInputs() {
+        return replacedInputs;
+    }
+
+    /** Stores the differences between the inputs that the form sent and the ones that apply. */
+    public DerivedRuntimeElementData setReplacedInputs(@Nonnull AuthoredElementValues sent, @Nonnull AuthoredElementValues current) {
+        var mapper = JsonMapperFactory.getInstance();
+        var ids = new HashSet<>(sent.keySet());
+        ids.addAll(current.keySet());
+        var replaced = new HashMap<String, Object>();
+        for (var id : ids) {
+            var value = current.get(id);
+            // Reading rows turns their JSON into objects, so only the JSON tells whether a value differs.
+            if (!Objects.equals(sent.get(id), value) && !mapper.valueToTree(sent.get(id)).equals(mapper.valueToTree(value))) {
+                replaced.put(id, value);
+            }
+        }
+        replacedInputs = replaced.isEmpty() ? null : replaced;
         return this;
     }
 

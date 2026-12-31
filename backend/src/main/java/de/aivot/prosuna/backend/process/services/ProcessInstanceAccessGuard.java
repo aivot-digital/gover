@@ -5,7 +5,6 @@ import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.projections.ProcessTaskAssignmentProjection;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
-import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.repositories.*;
 import de.aivot.prosuna.backend.user.repositories.UserRepository;
 import jakarta.annotation.Nonnull;
@@ -20,9 +19,6 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 @Service
 @Transactional(propagation = Propagation.MANDATORY)
 public class ProcessInstanceAccessGuard {
-    private static final Set<ProcessTaskStatus> ACTIVE = Set.of(ProcessTaskStatus.Running, ProcessTaskStatus.InProgress,
-            ProcessTaskStatus.AwaitingStaff, ProcessTaskStatus.Paused,
-            ProcessTaskStatus.AwaitingCustomer, ProcessTaskStatus.AwaitingPayment);
     private static final List<String> REQUIRED = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final ProcessInstanceRepository instances;
     private final ProcessInstanceTaskRepository tasks;
@@ -101,8 +97,9 @@ public class ProcessInstanceAccessGuard {
     private List<ProcessTaskAssignmentProjection> activeAssignments(@Nonnull Long instanceId) {
         // The instance lock serializes assignments, but does not refresh previously loaded JPA entities.
         // Read scalar values so a committed reassignment cannot be hidden by the first-level cache.
+        // Executing tasks count as well, because they return to their assignee if the call of a staff action fails.
         return tasks.findAssignmentSnapshots(instanceId).stream()
-                .filter(task -> task.assignedUserId() != null && ACTIVE.contains(task.status())).toList();
+                .filter(task -> task.assignedUserId() != null && !task.status().isTerminal()).toList();
     }
 
     private String nodeName(ProcessNodeEntity node) {

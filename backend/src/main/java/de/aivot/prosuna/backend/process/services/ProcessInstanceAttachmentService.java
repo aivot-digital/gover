@@ -2,6 +2,8 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.CreateEntityService;
@@ -9,11 +11,14 @@ import de.aivot.prosuna.backend.lib.services.DeleteEntityService;
 import de.aivot.prosuna.backend.lib.services.ReadEntityService;
 import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -40,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +54,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 public class ProcessInstanceAttachmentService implements ReadEntityService<ProcessInstanceAttachmentEntity, UUID>,
@@ -55,6 +63,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         DeleteEntityService<ProcessInstanceAttachmentEntity, UUID> {
     private static final Logger logger = LoggerFactory.getLogger(ProcessInstanceAttachmentService.class);
     private static final Duration DELETION_RETRY_DELAY = Duration.ofMinutes(5);
+    /** An attempt decides about its attachments right after storing them, so this only applies if that never happens. */
+    private static final Duration STAGED_LIFETIME = Duration.ofDays(1);
 
     private final ProcessInstanceAttachmentRepository processInstanceAttachmentRepository;
     @Nullable
@@ -66,6 +76,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private final ProcessInstanceAttachmentSetRepository processInstanceAttachmentSetRepository;
     @Nullable
     private final TransactionTemplate fileDeletionTransaction;
+    @Nullable
+    private final TransactionTemplate insertTransaction;
     private final DataSize maxUploadFileSize;
 
     @Autowired
@@ -88,8 +100,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
             // Files are deleted after the commit, when data access would otherwise join the committed transaction.
             this.fileDeletionTransaction = new TransactionTemplate(transactionManager);
             this.fileDeletionTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.insertTransaction = new TransactionTemplate(transactionManager);
+            // The status of the task is read after waiting for the instance lock, so it must show what its holder committed.
+            this.insertTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         } else {
             this.fileDeletionTransaction = null;
+            this.insertTransaction = null;
         }
     }
 
@@ -156,9 +172,30 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 .orElse(null);
     }
 
+    /**
+     * Stores the file and its attachment. Without a transaction, the file is deleted again if the attachment cannot be
+     * stored. An element that runs outside the transaction stores attachments only for its attempt: they stay hidden
+     * until {@link #publishAttachmentsOfAttempt}, and they are rejected once the task has ended.
+     */
     @Nonnull
     @Override
     public ProcessInstanceAttachmentEntity create(@Nonnull ProcessInstanceAttachmentEntity entity) throws ResponseException {
+        return store(null, entity);
+    }
+
+    /**
+     * Like {@link #create(ProcessInstanceAttachmentEntity)}, but creates the attachment set together with the
+     * attachment. Elements that run outside the transaction use this, so no empty set exists during the upload.
+     */
+    @Nonnull
+    public ProcessInstanceAttachmentEntity create(@Nonnull ProcessInstanceAttachmentSetEntity attachmentSet,
+                                                  @Nonnull ProcessInstanceAttachmentEntity entity) throws ResponseException {
+        return store(attachmentSet, entity);
+    }
+
+    @Nonnull
+    private ProcessInstanceAttachmentEntity store(@Nullable ProcessInstanceAttachmentSetEntity newSet,
+                                                  @Nonnull ProcessInstanceAttachmentEntity entity) throws ResponseException {
         // Set the key to a new random UUID, to ensure that the client cannot specify the key and that it is always unique.
         entity.setKey(UUID.randomUUID());
         if (StringUtils.isNullOrEmpty(entity.getOriginalFileName())) {
@@ -207,21 +244,120 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         // needs the UUID-based target even if storeDocument never returns the effective path.
         entity.setStorageProviderId(defaultStorageProviderId);
         entity.setStoragePathFromRoot(filePath);
-        var doc = storageService
-                .storeDocument(defaultStorageProviderId,
-                        filePath,
-                        entity.getFileBytes(),
-                        StorageItemMetadata.empty()); // TODO: Think of and specify metadata
-
-        entity.setStoragePathFromRoot(doc.getPathFromRoot());
-
         // endregion
 
-        var savedEntity = processInstanceAttachmentRepository.save(entity);
+        StorageDocument doc;
+        ProcessInstanceAttachmentEntity savedEntity;
+        try {
+            doc = storageService
+                    .storeDocument(defaultStorageProviderId,
+                            filePath,
+                            entity.getFileBytes(),
+                            StorageItemMetadata.empty()); // TODO: Think of and specify metadata
+            entity.setStoragePathFromRoot(doc.getPathFromRoot());
+            savedEntity = insert(newSet, entity);
+        } catch (ResponseException | RuntimeException exception) {
+            deleteUnreferencedFile(entity);
+            throw exception;
+        }
         // JPA merge may return a different instance and does not copy transient metadata.
         savedEntity.setSizeInBytes(doc.getSizeInBytes());
         logAttachmentCreationEvent(savedEntity);
         return savedEntity;
+    }
+
+    /**
+     * Deletes the file of an attachment again if the current transaction rolls back, because external storage does not
+     * participate in it. Call this before {@link #create}, which can also fail after it stored the file.
+     */
+    public void deleteFileAfterRollback(@Nonnull ProcessInstanceAttachmentEntity attachment) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK || attachment.getStoragePathFromRoot() == null) {
+                    return;
+                }
+                try {
+                    Objects.requireNonNull(fileDeletionTransaction).executeWithoutResult(transaction -> {
+                        try {
+                            storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                        } catch (ResponseException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    logger.warn("Failed to delete the file of the rolled back attachment {}.", attachment.getKey(), e);
+                }
+            }
+        });
+    }
+
+    @Nonnull
+    private ProcessInstanceAttachmentEntity insert(@Nullable ProcessInstanceAttachmentSetEntity newSet,
+                                                   @Nonnull ProcessInstanceAttachmentEntity entity) throws ResponseException {
+        // The caller of a transaction has already checked the task, and a rollback removes the attachment again.
+        if (insertTransaction == null || TransactionSynchronizationManager.isActualTransactionActive()) {
+            return insertRows(newSet, entity);
+        }
+        var saved = ScriptChangeGuard.save(() -> insertTransaction.execute(status -> {
+            if (entity.getProcessInstanceTaskId() != null) {
+                // The lock keeps staff from ending the task between this check and the commit.
+                var taskStatus = processInstanceRepository.lockAccessById(entity.getProcessInstanceId())
+                        .flatMap(ignored -> processInstanceAttachmentRepository.findTaskStatus(entity.getProcessInstanceTaskId()))
+                        .orElse(null);
+                if (taskStatus == null || taskStatus.isTerminal()) {
+                    return null;
+                }
+                if (taskStatus == ProcessTaskStatus.Executing) {
+                    var now = Instant.now();
+                    entity.setRemovedAt(now).setDeletionDueAt(now.plus(STAGED_LIFETIME));
+                }
+            }
+            return insertRows(newSet, entity);
+        }));
+        if (saved == null) {
+            throw ResponseException.conflict("Die Aufgabe wurde beendet, bevor die Datei als Anlage gespeichert war.");
+        }
+        return saved;
+    }
+
+    @Nonnull
+    private ProcessInstanceAttachmentEntity insertRows(@Nullable ProcessInstanceAttachmentSetEntity newSet,
+                                                       @Nonnull ProcessInstanceAttachmentEntity entity) {
+        if (newSet != null) {
+            newSet.setId(null);
+            entity.setAttachmentSetId(Objects.requireNonNull(processInstanceAttachmentSetRepository).save(newSet).getId());
+        }
+        return processInstanceAttachmentRepository.save(entity);
+    }
+
+    /**
+     * Without an attachment, nothing refers to the file anymore and no later cleanup would find it. Within a
+     * transaction, only its owner knows whether the attachment remains.
+     */
+    private void deleteUnreferencedFile(@Nonnull ProcessInstanceAttachmentEntity attachment) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            return;
+        }
+        try {
+            // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
+            if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
+                // The task can have ended, which must not keep the file.
+                ExternalRequestGuard.withoutGate(() -> {
+                    try {
+                        storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                    } catch (ResponseException exception) {
+                        throw new IllegalStateException(exception);
+                    }
+                });
+            }
+        } catch (RuntimeException exception) {
+            logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
+        }
     }
 
     private void logAttachmentCreationEvent(@Nonnull ProcessInstanceAttachmentEntity attachment) {
@@ -321,6 +457,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return processInstanceAttachmentRepository.existsByProcessInstanceTaskId(taskId);
     }
 
+    public boolean hasAvailableAttachmentsOfTask(@Nonnull Long taskId) {
+        return processInstanceAttachmentRepository.existsByProcessInstanceTaskIdAndRemovedAtIsNull(taskId);
+    }
+
     /**
      * Returns the attachments that a task uploaded into the given attachment sets and that are not flagged as removed.
      */
@@ -351,7 +491,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
      * Flags the attachments that a task uploaded into the given attachment sets once its upload fields no longer
      * reference them, and clears the flag when they reference them again. Referenced attachments take the position of
      * their item, so the order of a set follows the upload fields. The flagged attachments are deleted when the task
-     * ends, see {@link #deleteRemovedUploadsOfTask}.
+     * ends, see {@link #deleteRemovedUploadsOfTask}, unless they are retained.
      *
      * @param attachmentPositions the positions of referenced attachments; attachments without one keep theirs
      */
@@ -384,9 +524,80 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     /**
+     * Retains attachments of an instance, so that they stay available after an upload field removed them.
+     */
+    public void retain(@Nonnull Long processInstanceId, @Nonnull Collection<UUID> attachmentKeys) {
+        findAllNotDue(processInstanceId, attachmentKeys)
+                .filter(attachment -> !attachment.getRetained())
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setRetained(true)));
+    }
+
+    /**
+     * Flags attachments of an instance as removed but retains them, no matter which task uploaded them. Later steps no
+     * longer find them, while staff can still look them up.
+     */
+    public void replace(@Nonnull Long processInstanceId, @Nonnull Collection<UUID> attachmentKeys) {
+        var now = Instant.now();
+        findAllNotDue(processInstanceId, attachmentKeys)
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment
+                        .setRetained(true)
+                        .setRemovedAt(Objects.requireNonNullElse(attachment.getRemovedAt(), now))));
+    }
+
+    /**
+     * Adapts the uploads of a task to what the task finally wrote.
+     *
+     * @param removedKeys      the attachments that nothing references anymore, which are flagged like in
+     *                         {@link #updateRemovedUploadsOfTask}. Attachments of other tasks stay unchanged.
+     * @param attachmentSetIds the attachment sets for the attachments that belong to another one now. Sets that no
+     *                         attachment is left in are deleted.
+     */
+    public void settleUploadsOfTask(@Nonnull Long processInstanceId,
+                                    @Nonnull Long processInstanceTaskId,
+                                    @Nonnull Collection<UUID> removedKeys,
+                                    @Nonnull Map<UUID, Integer> attachmentSetIds) {
+        var now = Instant.now();
+        findAllNotDue(processInstanceId, removedKeys)
+                .filter(attachment -> processInstanceTaskId.equals(attachment.getProcessInstanceTaskId()) && attachment.getRemovedAt() == null)
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setRemovedAt(now)));
+
+        var earlierSetIds = new HashSet<Integer>();
+        findAllNotDue(processInstanceId, attachmentSetIds.keySet())
+                .filter(attachment -> processInstanceTaskId.equals(attachment.getProcessInstanceTaskId()))
+                .forEach(attachment -> {
+                    earlierSetIds.add(attachment.getAttachmentSetId());
+                    processInstanceAttachmentRepository.save(attachment.setAttachmentSetId(attachmentSetIds.get(attachment.getKey())));
+                });
+        if (!earlierSetIds.isEmpty()) {
+            processInstanceAttachmentRepository.flush();
+            earlierSetIds.stream()
+                    .filter(id -> !processInstanceAttachmentRepository.existsByAttachmentSetId(id))
+                    .forEach(id -> Objects.requireNonNull(processInstanceAttachmentSetRepository).deleteById(id));
+        }
+    }
+
+    /** Returns the groups of those given attachments of an instance that belong to one. */
+    @Nonnull
+    public Map<UUID, String> findGroups(@Nonnull Long processInstanceId, @Nonnull Collection<UUID> attachmentKeys) {
+        return findAllNotDue(processInstanceId, attachmentKeys)
+                .filter(attachment -> attachment.getGroup() != null)
+                .collect(Collectors.toMap(ProcessInstanceAttachmentEntity::getKey, ProcessInstanceAttachmentEntity::getGroup));
+    }
+
+    @Nonnull
+    private Stream<ProcessInstanceAttachmentEntity> findAllNotDue(@Nonnull Long processInstanceId,
+                                                                  @Nonnull Collection<UUID> attachmentKeys) {
+        return processInstanceAttachmentRepository
+                .findAllById(attachmentKeys)
+                .stream()
+                .filter(attachment -> processInstanceId.equals(attachment.getProcessInstanceId())
+                        && attachment.getDeletionDueAt() == null);
+    }
+
+    /**
      * Deletes the attachments that the upload fields of a task no longer referenced when it ended, and the attachment
-     * sets that no attachment is left in. Attachments of other tasks are never flagged, so documents that were
-     * submitted before stay in the instance.
+     * sets that no attachment is left in. Retained attachments and attachments of other tasks are never deleted, so
+     * documents that were submitted before stay in the instance.
      * <p>
      * The attachments are only marked as due for deletion in the current transaction, so a rollback keeps them. Their
      * rows and files are deleted after the commit, and {@link #retryOverdueAttachmentDeletions} retries deletions that
@@ -410,12 +621,55 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 "Die Anlage %s wurde zur Löschung vorgemerkt, weil die Aufgabe fehlgeschlagen ist.");
     }
 
+    /**
+     * Shows the attachments that an attempt of an element outside the transaction has stored. Call this in the
+     * transaction that accepts its result, so both become visible together.
+     */
+    public void publishAttachmentsOfAttempt(@Nonnull ProcessInstanceTaskEntity task) {
+        findStagedAttachments(task).forEach(attachment ->
+                processInstanceAttachmentRepository.save(attachment.setRemovedAt(null).setDeletionDueAt(null)));
+    }
+
+    /** Only staged attachments are due in the future; uploads that were removed are due at once. */
+    @Nonnull
+    private List<ProcessInstanceAttachmentEntity> findStagedAttachments(@Nonnull ProcessInstanceTaskEntity task) {
+        return processInstanceAttachmentRepository
+                .findAllByProcessInstanceTaskIdAndDeletionDueAtAfter(task.getId(), Instant.now());
+    }
+
+    /**
+     * Deletes everything that an attempt of an element outside the transaction has stored, once its result is not used.
+     * Every attempt has its own task, so its attachments are known by the task ID. Call this in the transaction that
+     * ends the task or discards the result. The attachments were never visible to a restart or a later element; their
+     * files are deleted after the commit like in {@link #deleteRemovedUploadsOfTask}.
+     */
+    public void deleteAttachmentsOfAttempt(@Nonnull ProcessInstanceTaskEntity task) {
+        var now = Instant.now();
+        findStagedAttachments(task)
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setDeletionDueAt(null)));
+        // Published in this transaction, before accepting the result failed.
+        processInstanceAttachmentRepository
+                .findAllByProcessInstanceTaskIdAndRemovedAtIsNull(task.getId())
+                .forEach(attachment -> processInstanceAttachmentRepository.save(attachment.setRemovedAt(now)));
+        scheduleRemovedAttachmentDeletion(task, null,
+                "Anlage zur Löschung vorgemerkt",
+                "Die Anlage %s wurde zur Löschung vorgemerkt, weil das Ergebnis der Aufgabe nicht übernommen wurde.");
+
+        // The other sets are deleted together with their last attachment.
+        var attachmentSetRepository = Objects.requireNonNull(processInstanceAttachmentSetRepository);
+        attachmentSetRepository
+                .findAllByProcessInstanceIdAndProcessInstanceTaskId(task.getProcessInstanceId(), task.getId())
+                .stream()
+                .filter(set -> !processInstanceAttachmentRepository.existsByAttachmentSetId(set.getId()))
+                .forEach(attachmentSetRepository::delete);
+    }
+
     private void scheduleRemovedAttachmentDeletion(@Nonnull ProcessInstanceTaskEntity task,
                                                    @Nullable String userId,
                                                    @Nonnull String eventTitle,
                                                    @Nonnull String eventMessageTemplate) {
         var removedAttachments = processInstanceAttachmentRepository
-                .findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(task.getId());
+                .findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndRetainedIsFalseAndDeletionDueAtIsNull(task.getId());
         if (removedAttachments.isEmpty()) {
             return;
         }

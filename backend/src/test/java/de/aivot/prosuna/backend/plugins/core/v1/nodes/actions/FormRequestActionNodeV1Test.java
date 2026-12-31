@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
@@ -22,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
@@ -151,20 +153,20 @@ class FormRequestActionNodeV1Test {
         ).orElseThrow();
         assertEquals("Empfangende Identität", recipient.getLabel());
         assertEquals("Wählen Sie die Identität des Vorgangs, die die angeforderten Angaben übermitteln soll. Die Nachricht wird über deren hinterlegten Zustellweg versendet.", recipient.getHint());
-        assertEquals("existing", node.getInitialConfiguration().getLiteral(FormRequestActionNodeV1.NodeConfig.RECIPIENT_MODE_FIELD_ID));
+        assertEquals("existing", node.getInitialConfiguration().getLiteral(RecipientIdentityConfig.MODE_FIELD_ID));
         assertEquals(2, layout.findChild(
-                FormRequestActionNodeV1.NodeConfig.RECIPIENT_MODE_FIELD_ID,
+                RecipientIdentityConfig.MODE_FIELD_ID,
                 SelectInputElement.class
         ).orElseThrow().getOptions().size());
         var newIdentities = layout.findChild(
-                FormRequestActionNodeV1.NodeConfig.NEW_IDENTITIES_FIELD_ID,
+                RecipientIdentityConfig.NewRecipient.IDENTITIES_FIELD_ID,
                 IdentityConfigElement.class
         ).orElseThrow();
         assertEquals(1, newIdentities.getMaxSlots());
         assertEquals(false, newIdentities.getOptionalSlotsAllowed());
-        assertNotNull(newIdentities.getVisibility());
+        assertNotNull(layout.findChild(RecipientIdentityConfig.NewRecipient.GROUP_ID, GroupLayoutElement.class).orElseThrow().getVisibility());
         assertNotNull(recipient.getVisibility());
-        var invitationEmail = layout.findChild(FormRequestActionNodeV1.NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID,
+        var invitationEmail = layout.findChild(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID,
                 TextInputElement.class).orElseThrow();
         assertTrue(invitationEmail.getRequired());
         assertEquals(254, invitationEmail.getMaxCharacters());
@@ -229,9 +231,10 @@ class FormRequestActionNodeV1Test {
     })
     void newRecipientModeInvitesByEmailAndCollectsIdentityBeforeForm(String address, String normalized) throws Exception {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.recipientEmailAddress = address;
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.emailAddress = address;
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("representative")
                 .setTitle("Vertretung")
                 .setAllowsMail(true)
@@ -264,7 +267,7 @@ class FormRequestActionNodeV1Test {
         when(customerContext.getThisProcessInstance()).thenReturn(instance);
         ProcessNodeCustomerView customerView = node.getCustomerTaskView(customerContext);
         assertNull(customerView.requiredExistingIdentityId());
-        assertSame(configuration.newIdentities.getFirst(), customerView.requiredNewIdentitySlot());
+        assertSame(configuration.newRecipient.identities.getFirst(), customerView.requiredNewIdentitySlot());
 
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class,
                 node.onEventFromCustomerTaskView(
@@ -439,6 +442,7 @@ class FormRequestActionNodeV1Test {
         layout.setId("form");
         layout.setChildren(List.of(field));
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.recipientIdentityId = "customer";
         configuration.uiDefinition = layout;
 
         var view = node.getCustomerTaskView(context(configuration, Map.of("name", "Ada")));
@@ -487,8 +491,9 @@ class FormRequestActionNodeV1Test {
         formField.setId("name");
         form.setChildren(List.of(formField));
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("representative")
                 .setTitle("Vertretung"));
         configuration.uiDefinition = form;
@@ -521,41 +526,42 @@ class FormRequestActionNodeV1Test {
     void invitationValidationUsesTransportRulesForConcreteAddresses(ProcessNodeConfigurationValidationPhase phase) {
         var configuration = newRecipientConfiguration();
         for (var address : List.of("anna@verwaltung", "anna@müller.de", "anna@example.org", "\"ab\"@example.org")) {
-            configuration.recipientEmailAddress = address;
+            configuration.newRecipient.emailAddress = address;
             assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                     new ProcessNodeEntity(), configuration, DerivedRuntimeElementData.empty(), phase)), address);
         }
         for (var address : List.of("", "invalid", "Name <anna@example.org>", "a@example.org\r\nBcc: b@example.org")) {
-            configuration.recipientEmailAddress = address;
+            configuration.newRecipient.emailAddress = address;
             var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                     new ProcessNodeEntity(), configuration, DerivedRuntimeElementData.empty(), phase));
             assertNotNull(errors, address);
-            assertTrue(errors.containsKey(FormRequestActionNodeV1.NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID), address);
+            assertTrue(errors.containsKey(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID), address);
         }
     }
 
     @Test
     void invitationValidationDefersDynamicAddressesOnlyDuringAuthoring() {
         var configuration = newRecipientConfiguration();
-        configuration.recipientEmailAddress = null;
+        configuration.newRecipient.emailAddress = null;
         var derived = DerivedRuntimeElementData.empty();
-        derived.getElementStates().put(FormRequestActionNodeV1.NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID,
+        derived.getElementStates().put(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID,
                 new ComputedElementState().setInputValueDeferred(true));
         assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 new ProcessNodeEntity(), configuration, derived, ProcessNodeConfigurationValidationPhase.Authoring)));
         var errors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 new ProcessNodeEntity(), configuration, derived, ProcessNodeConfigurationValidationPhase.Runtime));
         assertNotNull(errors);
-        assertTrue(errors.containsKey(FormRequestActionNodeV1.NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID));
-        configuration.recipientEmailAddress = "anna@verwaltung";
+        assertTrue(errors.containsKey(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID));
+        configuration.newRecipient.emailAddress = "anna@verwaltung";
         assertNull(node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 new ProcessNodeEntity(), configuration, derived, ProcessNodeConfigurationValidationPhase.Runtime)));
     }
 
     private static FormRequestActionNodeV1.NodeConfig newRecipientConfiguration() {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("representative").setTitle("Vertretung").setAllowsMail(true).setIsOptional(false));
         return configuration;
     }
@@ -563,9 +569,10 @@ class FormRequestActionNodeV1Test {
     @Test
     void newRecipientModeRejectsMissingOrOptionalIdentityAndInvalidEmail() {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.recipientEmailAddress = "invalid";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.emailAddress = "invalid";
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("representative")
                 .setTitle("Vertretung")
                 .setAllowsMail(true)
@@ -575,24 +582,25 @@ class FormRequestActionNodeV1Test {
                 ProcessNodeConfigurationValidationPhase.Authoring
         ));
         assertNotNull(errors);
-        assertTrue(errors.containsKey(FormRequestActionNodeV1.NodeConfig.NEW_IDENTITIES_FIELD_ID));
-        assertTrue(errors.containsKey(FormRequestActionNodeV1.NodeConfig.RECIPIENT_EMAIL_ADDRESS_FIELD_ID));
+        assertTrue(errors.containsKey(RecipientIdentityConfig.NewRecipient.IDENTITIES_FIELD_ID));
+        assertTrue(errors.containsKey(RecipientIdentityConfig.NewRecipient.EMAIL_ADDRESS_FIELD_ID));
 
-        configuration.newIdentities = List.of();
+        configuration.newRecipient.identities = List.of();
         var missingSlotErrors = node.validateConfiguration(new ProcessNodeConfigurationValidationContext<>(
                 mock(ProcessNodeEntity.class), configuration, DerivedRuntimeElementData.empty(),
                 ProcessNodeConfigurationValidationPhase.Authoring
         ));
-        assertTrue(missingSlotErrors.containsKey(FormRequestActionNodeV1.NodeConfig.NEW_IDENTITIES_FIELD_ID));
+        assertTrue(missingSlotErrors.containsKey(RecipientIdentityConfig.NewRecipient.IDENTITIES_FIELD_ID));
     }
 
     @Test
     @SuppressWarnings("unchecked")
     void newRecipientModeReusesExistingIdentityOnRepeatedAutomaticExecution() throws Exception {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.recipientEmailAddress = "invitee@example.test";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.emailAddress = "invitee@example.test";
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("applicant").setTitle("Neue Person").setAllowsMail(true));
         configuration.uiDefinition = new GroupLayoutElement();
         configuration.uiDefinition.setId("form");
@@ -647,9 +655,10 @@ class FormRequestActionNodeV1Test {
     @SuppressWarnings("unchecked")
     void newRecipientModeHidesInvitationEmailAndSendsToExistingIdentityInManualExecution() throws Exception {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = "new";
-        configuration.recipientEmailAddress = "invitee@example.test";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.emailAddress = "invitee@example.test";
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId("applicant").setTitle("Neue Person").setAllowsMail(true));
         configuration.messageConfig = new SemiAutomaticMessageConfig.LayoutConfig();
         configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
@@ -965,7 +974,7 @@ class FormRequestActionNodeV1Test {
     @Test
     void invalidInvitationDoesNotCreateDispatchHistory() {
         var configuration = historyConfiguration(true, "new");
-        configuration.recipientEmailAddress = "invalid";
+        configuration.newRecipient.emailAddress = "invalid";
         var instance = historyInstance(false, null);
 
         assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
@@ -1019,12 +1028,37 @@ class FormRequestActionNodeV1Test {
         assertEquals("kept", cleaned.getLiteral("portableValue"));
     }
 
+    @Test
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved() throws Exception {
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("list-root");
+        uiDefinition.setChildren(List.of(ListRowTestSupport.membersList()));
+        var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.recipientIdentityId = RECIPIENT_IDENTITY_ID;
+        configuration.uiDefinition = uiDefinition;
+        var context = context(configuration, ListRowTestSupport.PROCESS_DATA);
+        var view = node.getCustomerTaskView(context);
+        var bob = ListRowTestSupport.rows(view.data()).get(1);
+        var effectiveValues = new EffectiveElementValues();
+        effectiveValues.put("membersList", List.of(Map.of("id", bob.getId(), "values", Map.of("memberName", "Bob"))));
+
+        var options = new ElementDerivationOptions().setTrustedAuthoredValues(view.trustedData());
+        node.prepareCustomerTaskViewDerivation(context, view.data(), options);
+        var result = node.onEventFromCustomerTaskView(context, new AuthoredElementValues(),
+                new DerivedRuntimeElementData().setEffectiveValues(effectiveValues), "submit").orElseThrow();
+
+        // Expressions read the process data by the same rows as the submission.
+        assertSame(view.trustedData(), options.getPrefilledValues());
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
     private static FormRequestActionNodeV1.NodeConfig historyConfiguration(boolean automatic, String recipientMode) {
         var configuration = new FormRequestActionNodeV1.NodeConfig();
+        configuration.newRecipient = new RecipientIdentityConfig.NewRecipient();
         configuration.recipientMode = recipientMode;
         configuration.recipientIdentityId = RECIPIENT_IDENTITY_ID;
-        configuration.recipientEmailAddress = "  invitee@example.test  ";
-        configuration.newIdentities = List.of(new IdentityConfigElementSlot()
+        configuration.newRecipient.emailAddress = "  invitee@example.test  ";
+        configuration.newRecipient.identities = List.of(new IdentityConfigElementSlot()
                 .setId(RECIPIENT_IDENTITY_ID).setTitle("Vertretung").setAllowsMail(true));
         configuration.uiDefinition = new GroupLayoutElement();
         configuration.uiDefinition.setId("form");
@@ -1076,7 +1110,7 @@ class FormRequestActionNodeV1Test {
             FormRequestActionNodeV1.NodeConfig configuration, ProcessInstanceEntity instance) {
         return new ProcessNodeExecutionContextUICustomer<>(
                 new ProcessNodeExecutionLogger(PROCESS_INSTANCE_ID, PROCESS_INSTANCE_TASK_ID, null, RECIPIENT_IDENTITY_ID, historyRepository),
-                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null);
+                new ProcessNodeEntity(), instance, historyTask(), null, RECIPIENT_IDENTITY_ID, configuration, null, new ProcessExecutionData());
     }
 
     private ProcessInstanceEventEntity captureHistoryEvent() {

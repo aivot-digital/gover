@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.CounterActionNodeV
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataChangeActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataMappingActionNodeV1Config;
+import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewActionNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.flow.DataTypeValidationControlNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.terminators.DefaultTerminationNodeV1;
 import de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.EMailActionNodeV1;
@@ -49,6 +50,7 @@ import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -132,6 +134,7 @@ class ProcessNodeDefinitionSummariesTest {
     static Stream<Arguments> definitions() {
         return Stream.of(
                 Arguments.of(ApprovalActionNodeV1.class, "Die Freigabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ erteilt."),
+                Arguments.of(DataReviewActionNodeV1.class, "In der ersten Runde wurden die Daten am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ akzeptiert."),
                 Arguments.of(DataChangeActionNodeV1.class, "Die Bearbeitung der Vorgangsdaten wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ abgeschlossen."),
                 Arguments.of(ManualActionNodeV1.class, "Die Erledigung der freien Aufgabe wurde am 01.10.2026 um 10:00:00 Uhr durch „Ada Beispiel“ bestätigt."),
                 Arguments.of(SimpleSignatureActionNodeV1.class, "Die Dokumente wurden am 01.10.2026 um 12:00:00 Uhr durch „Ada Beispiel“ einfach elektronisch unterzeichnet."),
@@ -181,6 +184,9 @@ class ProcessNodeDefinitionSummariesTest {
         }
         if (definition instanceof IfFlowControlNodeV1) {
             port = "true";
+        }
+        if (definition instanceof DataReviewActionNodeV1) {
+            port = "accepted";
         }
         var markdown = summary(definition, config);
         assertNotNull(markdown);
@@ -1117,10 +1123,26 @@ class ProcessNodeDefinitionSummariesTest {
     }
 
     @Test
+    void paymentRequestDoesNotAttributeTheInvitationToTheIdentityCollectedLater() throws Exception {
+        var config = new PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig();
+        config.recipientMode = "new";
+        var identities = new IdentityDataMap();
+        identities.put("customer", new IdentityData("session", "customer", IdentityType.Email,
+                null, null, null, "representative@example.test", Map.of(), null, Map.of(), "Vertretung"));
+        instance.setIdentities(identities);
+
+        var markdown = summary(instantiate(PaymentRequestActionNodeV1.class), config);
+
+        assertTrue(markdown.contains(" versendet. Für die Zahlung wurde die Identität „Vertretung“ angegeben. Die Aufgabe wurde"), markdown);
+        assertFalse(markdown.contains("an die Identität"), markdown);
+    }
+
+    @Test
     void formRequestDoesNotAttributeTheInvitationToTheIdentityCollectedLater() throws Exception {
         var config = new FormRequestActionNodeV1.NodeConfig();
+        config.newRecipient = new RecipientIdentityConfig.NewRecipient();
         config.recipientMode = "new";
-        config.recipientEmailAddress = "invitation@example.test";
+        config.newRecipient.emailAddress = "invitation@example.test";
         var identities = new IdentityDataMap();
         identities.put("customer", new IdentityData("session", "customer", IdentityType.Email,
                 null, null, null, "representative@example.test", Map.of(), null, Map.of(), "Vertretung"));
@@ -1133,7 +1155,7 @@ class ProcessNodeDefinitionSummariesTest {
         var dispatchStatement = markdown.substring(0, submissionStart);
         assertFalse(dispatchStatement.contains("Vertretung"), dispatchStatement);
         assertFalse(dispatchStatement.contains("Identität"), dispatchStatement);
-        assertFalse(markdown.contains(config.recipientEmailAddress), markdown);
+        assertFalse(markdown.contains(config.newRecipient.emailAddress), markdown);
         assertTrue(markdown.endsWith("durch die Identität „Vertretung“ übermittelt."), markdown);
     }
 

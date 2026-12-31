@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.javascript.models.JavascriptResult;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -86,6 +87,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
                 Die Funktionsbibliothek stellt Funktionen zum Abrufen der Feldstruktur von Datenmodellen sowie zum Auflisten, Erstellen, Laden und Aktualisieren von Datenobjekten bereit. Mit Feldfiltern können Abfragen auf passende Datenobjekte eingegrenzt werden.
 
                 Ein Feldfilter vergleicht den Wert eines Feldes mit „eq“ (gleich) oder „ne“ (ungleich). Passt kein Datenobjekt, liefert die Abfrage eine leere Liste. Bei einem ungültigen Feldfilter oder einem unbekannten Datenmodell endet sie mit einer Fehlermeldung.
+
+                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-Elementen, „HTTP-Schnittstelle aufrufen“, „Dokument erstellen (PDF)“ und „E-Mail versenden“, können Datenobjekte nur gelesen werden. Erstellen und aktualisieren Sie Datenobjekte dafür in einem vorherigen Prozesselement.
                 """;
     }
 
@@ -164,6 +167,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
     @HostAccess.Export
     public ProxyObject create(@Nullable String schemaKey, @Nullable Value value) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         if (schemaKey == null) {
             return null;
         }
@@ -230,6 +235,8 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
     @HostAccess.Export
     public ProxyObject update(@Nullable String schemaKey, @Nullable String itemId, @Nullable Value value) {
+        ScriptChangeGuard.requireChangesAllowed();
+
         if (schemaKey == null) {
             return null;
         }

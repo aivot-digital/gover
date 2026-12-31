@@ -78,6 +78,8 @@ public enum ElementType implements Identifiable<Integer> {
     Email(57),
     ProcessExecutionSummary(58),
     IconSelectInput(59),
+    UiStructureReference(60),
+    ReviewFrame(61),
     ;
 
     public static final String ID_FormLayout = "0";
@@ -139,6 +141,8 @@ public enum ElementType implements Identifiable<Integer> {
     public static final String ID_Email = "57";
     public static final String ID_ProcessExecutionSummary = "58";
     public static final String ID_IconSelectInput = "59";
+    public static final String ID_UiStructureReference = "60";
+    public static final String ID_ReviewFrame = "61";
 
     private final Integer key;
 
@@ -234,6 +238,8 @@ public enum ElementType implements Identifiable<Integer> {
             case SecretSelectInput -> new SecretSelectInputElement();
             case AssetSelectInput -> new AssetSelectInputElement();
             case DepartmentSelectInput -> new DepartmentSelectInputElement();
+            case UiStructureReference -> new UiStructureReferenceElement();
+            case ReviewFrame -> new ReviewFrameLayoutElement();
             default -> throw new ElementDataConversionException("Unsupported element type: %s", type.name());
         };
     }

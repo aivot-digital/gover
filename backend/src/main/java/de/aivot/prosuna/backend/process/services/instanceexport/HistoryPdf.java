@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static de.aivot.prosuna.backend.process.services.instanceexport.ExportSnapshot.*;
 
@@ -68,8 +69,11 @@ class HistoryPdf {
             case Failed -> "Fehlgeschlagen";
         };
         var sections = new ArrayList<Section>();
-        var instanceEvents = snapshot.events().stream().filter(e -> e.taskId() == null &&
-                (e.manual() || e.historyRelevant() || e.level() == ProcessNodeExecutionLogLevel.Error)).toList();
+        // A restarted task without a replacement is not listed, but its notices and manual interventions must not get lost.
+        var taskEventIds = snapshot.history().stream().flatMap(step -> step.events().stream()).map(Event::id).collect(Collectors.toSet());
+        var instanceEvents = snapshot.events().stream().filter(e -> e.taskId() == null
+                ? e.manual() || e.historyRelevant() || e.level() == ProcessNodeExecutionLogLevel.Error
+                : (e.manual() || e.executionNotice()) && !taskEventIds.contains(e.id())).toList();
         if (!instanceEvents.isEmpty()) {
             sections.add(new Section("Ereignisse des Vorgangs", null, List.of(), null, instanceEvents));
         }
@@ -167,6 +171,7 @@ class HistoryPdf {
             case AwaitingStaff -> "Wartet auf Bearbeitung";
             case AwaitingCustomer -> "Wartet auf Rückmeldung";
             case DeadlineExceeded -> "Frist überschritten";
+            case Executing -> "Wird ausgeführt";
         };
     }
 }

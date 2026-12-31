@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.content;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -17,6 +18,14 @@ public class HeadlineContentElement extends BaseFormElement {
     private Boolean small;
     @Nullable
     private Boolean uppercase;
+    /** Only generated headings have an origin. Copies keep it even when their element IDs change. */
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Origin origin;
+
+    public enum Origin {
+        ReviewArea, FormSection
+    }
 
     public HeadlineContentElement() {
         super(ElementType.Headline);
@@ -40,7 +49,8 @@ public class HeadlineContentElement extends BaseFormElement {
         if (!super.equals(o)) return false;
 
         HeadlineContentElement headline = (HeadlineContentElement) o;
-        return Objects.equals(content, headline.content) && Objects.equals(small, headline.small) && Objects.equals(uppercase, headline.uppercase);
+        return Objects.equals(content, headline.content) && Objects.equals(small, headline.small)
+                && Objects.equals(uppercase, headline.uppercase) && origin == headline.origin;
     }
 
     @Override
@@ -49,6 +59,7 @@ public class HeadlineContentElement extends BaseFormElement {
         result = 31 * result + Objects.hashCode(content);
         result = 31 * result + Objects.hashCode(small);
         result = 31 * result + Objects.hashCode(uppercase);
+        result = 31 * result + Objects.hashCode(origin);
         return result;
     }
 
@@ -91,6 +102,17 @@ public class HeadlineContentElement extends BaseFormElement {
 
     public HeadlineContentElement setUppercase(@Nullable Boolean uppercase) {
         this.uppercase = uppercase;
+        return this;
+    }
+
+    @Nullable
+    public Origin getOrigin() {
+        return origin;
+    }
+
+    @Nonnull
+    public HeadlineContentElement setOrigin(@Nullable Origin origin) {
+        this.origin = origin;
         return this;
     }
 
