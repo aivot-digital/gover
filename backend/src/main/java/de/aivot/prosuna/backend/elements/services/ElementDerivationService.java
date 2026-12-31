@@ -51,6 +51,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.Serializable;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -243,6 +244,7 @@ public class ElementDerivationService {
         var elementState = new ComputedElementState();
         computedElementStates.put(currentElement.getId(), elementState);
 
+        var step = DerivationStep.Structure;
         try {
             BaseElement overrideElement;
             if (isParentVisible) {
@@ -273,6 +275,7 @@ public class ElementDerivationService {
                 actualText.setDynamicTextPolicy(currentElement instanceof DynamicTextElement declaredText
                         ? declaredText.getDynamicTextPolicy() : null);
             }
+            step = DerivationStep.Element;
             actualElement = codeListElementOptionsService.resolve(actualElement);
             if (actualElement != currentElement) {
                 elementState.setOverride(actualElement);
@@ -284,6 +287,7 @@ public class ElementDerivationService {
                 childOptions.getSkipErrorsForElementIds().add(ElementDerivationOptions.ALL_ELEMENTS);
             }
 
+            step = DerivationStep.Visibility;
             var isVisible = isParentVisible && deriveVisibility(
                     javascriptEngine,
                     rootElement,
@@ -315,6 +319,7 @@ public class ElementDerivationService {
                 var authoredValue = valueSource == null ? null : valueSource
                         .getOrDefault(currentElement.getId(), null);
 
+                step = DerivationStep.Value;
                 var resolvedValue = deriveEffectiveValue(
                         javascriptEngine,
                         rootElement,
@@ -407,11 +412,13 @@ public class ElementDerivationService {
                     if (inputElement instanceof ReplicatingContainerLayoutElement) {
                         deferredContainerValidation = validation;
                     } else {
+                        step = DerivationStep.Validation;
                         validation.run();
                     }
                 }
             }
 
+            step = DerivationStep.Element;
             if (actualElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
                 // Extract the effective child data set list as a raw object to work with.
                 var rawEffectiveChildDataSetList = effectiveElementValues
@@ -501,6 +508,7 @@ public class ElementDerivationService {
                 }
 
                 if (deferredContainerValidation != null) {
+                    step = DerivationStep.Validation;
                     deferredContainerValidation.run();
                 }
             } else if (actualElement instanceof LayoutElement<?> layoutElement) {
@@ -534,7 +542,35 @@ public class ElementDerivationService {
             }
         } catch (Exception e) {
             logger.error(currentElement, e);
-            elementState.setError(e.getMessage()).setDerivationFailed(true);
+            elementState.setDerivationFailed(true).setErrorDetails(null);
+            switch (options.getErrorContext()) {
+                case Customer -> elementState.setError(currentElement instanceof InputElement<?>
+                        ? "Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten."
+                        : "Bei der Berechnung des Formulars ist ein Fehler aufgetreten.");
+                case Editor -> {
+                    var diagnostic = new DerivationDiagnostic(step, Objects.requireNonNullElse(e.getMessage(), e.getClass().getName()));
+                    elementState.setError(step.editorMessage).setErrorDetails(Map.of("derivation", diagnostic));
+                }
+                case Internal -> elementState.setError(Objects.requireNonNullElse(e.getMessage(), step.editorMessage));
+            }
+        }
+    }
+
+    private record DerivationDiagnostic(@Nonnull DerivationStep step, @Nonnull String message) implements Serializable {
+    }
+
+    private enum DerivationStep {
+        Structure("Die Struktur konnte nicht berechnet werden. Prüfen Sie die Einstellungen unter „Dynamische Struktur“."),
+        Visibility("Die Sichtbarkeit konnte nicht bestimmt werden. Prüfen Sie die Einstellungen unter „Sichtbarkeit“."),
+        Value("Der Wert konnte nicht berechnet werden. Prüfen Sie die Einstellungen unter „Dynamischer Wert“."),
+        Validation("Die Eingabe konnte nicht geprüft werden. Prüfen Sie die Einstellungen unter „Validierung“."),
+        Element("Das Formularelement konnte nicht verarbeitet werden. Prüfen Sie die Einstellungen des Elements.");
+
+        @Nonnull
+        private final String editorMessage;
+
+        DerivationStep(@Nonnull String editorMessage) {
+            this.editorMessage = editorMessage;
         }
     }
 

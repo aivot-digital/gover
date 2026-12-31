@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
@@ -91,6 +92,24 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class FormTriggerControllerV1Test {
+    @Test
+    void publicFormAlwaysUsesCustomerMessagesAndOmitsDiagnosticsEvenWithStaffToken() throws Exception {
+        var layout = baseFormLayout();
+        var fixture = createFixture(layout);
+        when(fixture.elementDerivationService().derive(any(ElementDerivationRequest.class), any(), any(ElementDerivationLogger.class)))
+                .thenAnswer(invocation -> {
+                    var options = invocation.getArgument(0, ElementDerivationRequest.class).derivationOptions();
+                    assertEquals(ElementDerivationOptions.ErrorContext.Customer, options.getErrorContext());
+                    invocation.getArgument(2, ElementDerivationLogger.class).error(layout, "Technical error");
+                    return DerivedRuntimeElementData.empty();
+                });
+
+        var response = fixture.controller().derive(mock(Jwt.class), fixture.processSlug(), fixture.formSlug(), null,
+                "identity-session", new AuthoredElementValues(), null, null, null, null);
+
+        assertTrue(response.getLogItems().isEmpty());
+    }
+
     @ParameterizedTest
     @EnumSource(IdentityType.class)
     void submitCapturesConfiguredIdentityTitleWhenStartingProcess(IdentityType type) throws Exception {

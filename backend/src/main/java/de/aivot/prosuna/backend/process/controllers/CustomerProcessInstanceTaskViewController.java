@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.communication.services.IdentityCommunicationService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.elements.dtos.ElementDerivationResponse;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -102,6 +103,8 @@ import java.util.concurrent.atomic.AtomicReference;
         description = "Operations for managing process instance tasks."
 )
 public class CustomerProcessInstanceTaskViewController {
+    private static final String VALIDATION_MESSAGE = "Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.";
+
     private final ProcessTaskExecutionService execution;
     private final ProcessInstanceService processInstanceService;
     private final ProcessInstanceTaskService processInstanceTaskService;
@@ -689,9 +692,7 @@ public class CustomerProcessInstanceTaskViewController {
 
         // Derive before storing the uploaded files, so only upload fields whose value the derivation takes store theirs.
         var submittedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (submittedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", submittedElementData);
-        }
+        ElementDerivationResponse.requireValidCustomerForm(submittedElementData, VALIDATION_MESSAGE);
 
         fileUploadMultipartInputService.validateFiles(files);
         inputs = fileUploadMultipartInputService.normalizeInputs(
@@ -707,9 +708,7 @@ public class CustomerProcessInstanceTaskViewController {
 
         // The provider receives the stored attachments instead of the transient files.
         var derivedElementData = deriveCustomerInputs(customerView, inputs, taskViewData.processExecutionData());
-        if (derivedElementData.hasAnyError()) {
-            throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", derivedElementData);
-        }
+        ElementDerivationResponse.requireValidCustomerForm(derivedElementData, VALIDATION_MESSAGE);
 
         Optional<ProcessNodeExecutionResult> res;
         try {
@@ -852,8 +851,7 @@ public class CustomerProcessInstanceTaskViewController {
                 new ElementDerivationRequest(
                         customerView.layout(),
                         inputs,
-                        new ElementDerivationOptions()
-                                .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                        ElementDerivationOptions.forCustomer()
                                 .setTrustedAuthoredValues(customerView.trustedData()),
                         processExecutionData
                 )
@@ -927,9 +925,8 @@ public class CustomerProcessInstanceTaskViewController {
         var elementDerivationRequest = new ElementDerivationRequest(
                 customerTaskView.layout(),
                 authoredElementValues,
-                new ElementDerivationOptions()
+                ElementDerivationOptions.forCustomer()
                         .setSkipErrorsForElementIds(skipErrorsFor)
-                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                         .setTrustedAuthoredValues(customerTaskView.trustedData()),
                 taskViewData.processExecutionData()
         );

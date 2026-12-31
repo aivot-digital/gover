@@ -6,6 +6,8 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.*;
+import de.aivot.prosuna.backend.elements.enums.ValueFunctionType;
+import de.aivot.prosuna.backend.elements.models.elements.ElementValueFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.AlertContentElement;
@@ -1090,6 +1092,28 @@ class CustomerProcessInstanceTaskViewControllerTest {
         assertEquals("customer-root", response.layout().getId());
         assertEquals(List.of(new TaskViewEvent("Submit", "submit")), response.events());
         assertEquals(2, provider.taskViewInvocationCount);
+    }
+
+    @Test
+    void calculationFailureInCustomerTaskIsSafeDuringEditingAndSubmission() throws ResponseException {
+        var field = new RichTextInputElement();
+        field.setId("amount");
+        field.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode));
+        var provider = new InlineCustomerTaskProcessNodeDefinition(null, null, List.of(field));
+        var fixture = createFixture(provider, new AuthoredElementValues(), new TestElementDerivationService());
+
+        var preview = fixture.controller().derive(null, fixture.procAccess(), fixture.taskAccess(),
+                new AuthoredElementValues(), List.of(), Map.of(), null);
+        var failure = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.procAccess(), fixture.taskAccess(), "{}", null, null, "inline-submit",
+                Map.of(), null, new MockHttpServletResponse()));
+
+        var error = "Bei der Berechnung dieses Feldes ist ein Fehler aufgetreten.";
+        assertEquals(error, preview.getElementStates().get("amount").getError());
+        assertEquals(HttpStatus.BAD_REQUEST, failure.getStatus());
+        assertTrue(failure.getMessage().contains("verantwortliche Stelle"));
+        assertEquals(error, ((DerivedRuntimeElementData) failure.getDetails()).getElementStates().get("amount").getError());
+        assertNull(provider.eventInvokedWith);
     }
 
     @Test

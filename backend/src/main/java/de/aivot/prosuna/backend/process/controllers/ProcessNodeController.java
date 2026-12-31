@@ -614,6 +614,7 @@ public class ProcessNodeController {
     @Operation(
             summary = "Derive Process Definition Node UI Definition",
             description = "Derives values entered into a UI definition that is configured in a UI definition field of the node. " +
+                    "For calculation failures, the affected element's errorDetails.derivation contains the step and diagnostic message. " +
                     "Without a UI definition in the request, the stored UI definition is derived, which requires the permission `" +
                     ProcessPermissionProvider.PROCESS_DEFINITION_READ + "` for the node's process. " +
                     "Deriving an unsaved UI definition requires the permission `" +

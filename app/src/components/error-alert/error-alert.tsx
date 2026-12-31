@@ -1,21 +1,21 @@
 import {getConfigurationErrorMessages} from '../../utils/configuration-error-utils';
+import {AppInfo} from '../../app-info';
 import {AlertComponent} from '../alert/alert-component';
-import {useMemo} from 'react';
+import {useId, useMemo, useState} from 'react';
 import {AnyElement} from '../../models/elements/any-element';
-import {Link, Typography} from '@mui/material';
+import {Box, Button, Link, Typography} from '@mui/material';
 import {SummaryAttachmentsTooLargeKey} from '../summary/summary.component.view';
 import {ElementType} from '../../data/element-type/element-type';
-import EditOutlinedIcon from '@aivot/mui-material-symbols-400-n25-outlined/Edit';
+import KeyboardArrowDown from '@aivot/mui-material-symbols-400-n25-outlined/KeyboardArrowDown';
 import {
     AuthoredElementValues,
     DerivedRuntimeElementData,
-    getLiteralElementValue,
-    resolveReplicatingContainerElementValues,
+    resolveAuthoredReplicatingContainerElementValues,
 } from '../../models/element-data';
 import {isAnyElementWithChildren} from '../../models/elements/any-element-with-children';
 import {generateComponentTitle} from '../../utils/generate-component-title';
 import {IdentityCustomerInputKey} from '../../modules/identity/constants/identity-customer-input-key';
-import {resolveElementState, resolveReplicatingContainerItemDerivedData} from '../../utils/element-data-utils';
+import {resolveElementState, resolveReplicatingContainerItemDerivedData, resolveValue} from '../../utils/element-data-utils';
 
 const noLinkKeys = [SummaryAttachmentsTooLargeKey];
 
@@ -35,6 +35,8 @@ interface CollectedError {
     id: string;
     label: string;
     error: string;
+    derivationFailed?: boolean | null;
+    diagnostic?: string;
 }
 
 function resolveCollectedErrorLabel(element: AnyElement, errorDetails: Record<string, any> | null | undefined): string {
@@ -82,22 +84,27 @@ export function _collectErrors(
     const col: CollectedError[] = [];
 
     if (elementState.error != null) {
+        const diagnostic = elementState.errorDetails?.derivation?.message;
         for (const error of getConfigurationErrorMessages(element.type, [elementState.error], elementState.errorDetails)) {
             col.push({
                 id: element.id,
                 label: resolveCollectedErrorLabel(element, elementState.errorDetails),
                 error,
+                derivationFailed: elementState.derivationFailed,
+                diagnostic: AppInfo.mode === 'staff' && elementState.derivationFailed && typeof diagnostic === 'string'
+                    ? diagnostic
+                    : undefined,
             });
         }
     }
 
     if (isAnyElementWithChildren(element) && element.children != null) {
         if (element.type === ElementType.ReplicatingContainer) {
-            const childElementValues = getLiteralElementValue<unknown[]>(authoredElementValues, element.id);
+            const childElementValues = resolveValue(element, authoredElementValues, derivedData);
 
             if (Array.isArray(childElementValues)) {
                 for (let index = 0; index < childElementValues.length; index++) {
-                    const currentChildElementValues = resolveReplicatingContainerElementValues(childElementValues[index]);
+                    const currentChildElementValues = resolveAuthoredReplicatingContainerElementValues(childElementValues[index]);
                     if (currentChildElementValues == null) {
                         continue;
                     }
@@ -135,69 +142,107 @@ export function ErrorAlert(props: ErrorAlertProps) {
         return collectErrors(element, authoredElementValues, derivedData);
     }, [element, authoredElementValues, derivedData]);
 
+    const calculationErrors = errors.filter(error => error.derivationFailed);
+    const validationErrors = errors.filter(error => !error.derivationFailed);
+
+    return (
+        <>
+            <ErrorList
+                title="Fehler bei der Berechnung"
+                description={AppInfo.mode === 'customer'
+                    ? 'Bitte wenden Sie sich an die verantwortliche Stelle. Kontaktdaten finden Sie unter „Hilfe“, sofern diese hinterlegt sind.'
+                    : 'Die Eingaben können erst vollständig geprüft werden, wenn die Berechnungen erfolgreich sind.'}
+                errors={calculationErrors}
+            />
+            <ErrorList
+                title="Dieser Abschnitt enthält fehlerhafte oder fehlende Angaben"
+                description={props.description ?? 'Bitte korrigieren Sie Ihre Angaben und fahren Sie fort, damit diese erneut überprüft werden.'}
+                errors={validationErrors}
+            />
+        </>
+    );
+}
+
+function ErrorList({title, description, errors}: {title: string; description: string; errors: CollectedError[]}) {
     if (errors.length === 0) {
         return null;
     }
 
     return (
-        <AlertComponent
-            title="Dieser Abschnitt enthält fehlerhafte oder fehlende Angaben"
-            color="error"
-            sx={{
-                mt: 4
-            }}
-        >
-            <Typography>
-                {props.description ?? 'Bitte korrigieren Sie Ihre Angaben und fahren Sie fort, damit diese erneut überprüft werden.'}
-            </Typography>
-
-            <ul
-                style={{
-                    paddingInlineStart: '20px',
-                }}
-            >
-                {
-                    errors
-                        .map(({id, label, error}, index) => {
-                            const isLinked = !noLinkKeys.includes(id);
-
-                            return (
-                                <li key={id + label + index}>
-                                    {
-                                        isLinked ? (
-                                            <Link
-                                                color="inherit"
-                                                onClick={() => {
-                                                    const target = document.getElementById(id);
-                                                    if (target) {
-                                                        target.scrollIntoView({behavior: 'smooth', block: 'start'});
-                                                        target.focus?.();
-                                                    }
-                                                }}
-                                                title="Klicken Sie hier, um zu dieser Angabe zu springen"
-                                                sx={{cursor: 'pointer', fontWeight: '600'}}
-                                            >
-                                                {label}
-                                                <EditOutlinedIcon
-                                                    fontSize="small"
-                                                    sx={{transform: 'translateY(4px)'}}
-                                                />
-                                            </Link>
-                                        ) : (
-                                            <Typography
-                                                component="span"
-                                                sx={{fontWeight: '600'}}
-                                            >
-                                                {label}
-                                            </Typography>
-                                        )
-                                    }
-                                    : {error}
-                                </li>
-                            );
-                        })
-                }
-            </ul>
+        <AlertComponent title={title} color="error" sx={{mt: 4}}>
+            <Typography>{description}</Typography>
+            <Box component="ul" sx={{mt: 1, mb: 0, pl: 2.5, listStyleType: 'disc', '& > li + li': {mt: 1}}}>
+                {errors.map((error, index) => (
+                    <ErrorListItem key={`${error.id}-${index}`} {...error}/>
+                ))}
+            </Box>
         </AlertComponent>
+    );
+}
+
+function ErrorListItem({id, label, error, derivationFailed, diagnostic}: CollectedError) {
+    const [expanded, setExpanded] = useState(false);
+    const detailsId = useId();
+    const isLinked = !noLinkKeys.includes(id) && (!derivationFailed || AppInfo.mode === 'staff');
+
+    return (
+        <li>
+            <Box sx={{display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 1.5}}>
+                <Box component="span" sx={{flex: '1 1 24rem', overflowWrap: 'anywhere'}}>
+                    {isLinked ? (
+                        <Link
+                            href={`#${id}`}
+                            color="inherit"
+                            onClick={event => {
+                                event.preventDefault();
+                                const target = document.getElementById(id);
+                                target?.scrollIntoView({behavior: 'smooth', block: 'start'});
+                                target?.focus();
+                            }}
+                            title="Klicken Sie hier, um zu dieser Angabe zu springen"
+                            sx={{fontWeight: 600}}
+                        >
+                            {label}
+                        </Link>
+                    ) : (
+                        <Typography component="span" sx={{fontWeight: 600}}>{label}</Typography>
+                    )}
+                    {error && `: ${error}`}
+                </Box>
+                {diagnostic && (
+                    <Button
+                        type="button"
+                        size="small"
+                        color="inherit"
+                        aria-label={`Technische Details für ${label}`}
+                        aria-expanded={expanded}
+                        aria-controls={detailsId}
+                        onClick={() => setExpanded(current => !current)}
+                        endIcon={<KeyboardArrowDown sx={{transform: expanded ? 'rotate(180deg)' : undefined}}/>}
+                    >
+                        Technische Details
+                    </Button>
+                )}
+            </Box>
+            {diagnostic && (
+                <Box
+                    component="pre"
+                    id={detailsId}
+                    hidden={!expanded}
+                    sx={{
+                        m: 0,
+                        mt: 1,
+                        p: 1.5,
+                        bgcolor: 'action.hover',
+                        borderRadius: 1,
+                        fontSize: '0.875rem',
+                        whiteSpace: 'pre-wrap',
+                        overflowWrap: 'anywhere',
+                    }}
+                >
+                    {diagnostic}
+                </Box>
+            )}
+        </li>
     );
 }

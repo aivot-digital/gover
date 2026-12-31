@@ -1609,6 +1609,7 @@ class ProcessNodeServiceTest {
         var request = ArgumentCaptor.forClass(ElementDerivationRequest.class);
         verify(elementDerivationService).derive(request.capture(), eq(identities), any(ElementDerivationLogger.class));
         assertEquals("stored", request.getValue().element().getId());
+        assertEquals(ElementDerivationOptions.ErrorContext.Editor, request.getValue().derivationOptions().getErrorContext());
     }
 
     @Test
@@ -1635,6 +1636,7 @@ class ProcessNodeServiceTest {
         var request = ArgumentCaptor.forClass(ElementDerivationRequest.class);
         verify(elementDerivationService).derive(request.capture(), eq(identities), any(ElementDerivationLogger.class));
         assertSame(draftUiDefinition, request.getValue().element());
+        assertEquals(ElementDerivationOptions.ErrorContext.Editor, request.getValue().derivationOptions().getErrorContext());
     }
 
     @Test
