@@ -50,6 +50,7 @@ import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentItem;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.elements.uiPresets.RecipientIdentityConfig;
 import de.aivot.prosuna.backend.elements.uiPresets.SemiAutomaticMessageConfig;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -1124,8 +1125,9 @@ class ProcessNodeDefinitionSummariesTest {
     @Test
     void formRequestDoesNotAttributeTheInvitationToTheIdentityCollectedLater() throws Exception {
         var config = new FormRequestActionNodeV1.NodeConfig();
+        config.newRecipient = new RecipientIdentityConfig.NewRecipient();
         config.recipientMode = "new";
-        config.recipientEmailAddress = "invitation@example.test";
+        config.newRecipient.emailAddress = "invitation@example.test";
         var identities = new IdentityDataMap();
         identities.put("customer", new IdentityData("session", "customer", IdentityType.Email,
                 null, null, null, "representative@example.test", Map.of(), null, Map.of(), "Vertretung"));
@@ -1138,7 +1140,7 @@ class ProcessNodeDefinitionSummariesTest {
         var dispatchStatement = markdown.substring(0, submissionStart);
         assertFalse(dispatchStatement.contains("Vertretung"), dispatchStatement);
         assertFalse(dispatchStatement.contains("Identität"), dispatchStatement);
-        assertFalse(markdown.contains(config.recipientEmailAddress), markdown);
+        assertFalse(markdown.contains(config.newRecipient.emailAddress), markdown);
         assertTrue(markdown.endsWith("durch die Identität „Vertretung“ übermittelt."), markdown);
     }
 
