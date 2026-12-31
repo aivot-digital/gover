@@ -145,6 +145,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
     static final String NOTICE_FIELD_ID = DataReviewForm.id("notice");
+    static final String MESSAGE_RECIPIENT_FIELD_ID = DataReviewForm.id("message-recipient");
     static final String MESSAGE_SUBJECT_FIELD_ID = DataReviewForm.id("message-subject");
     static final String MESSAGE_CONTENT_FIELD_ID = DataReviewForm.id("message-content");
     /** Has no element. The forms keep the value in their data and send it back with every input. */
@@ -830,6 +831,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         layout.addChild(richText("message-introduction",
                 "Prüfen Sie die Nachricht und ändern Sie sie bei Bedarf. Der Link zur Aufgabe und Ihr Hinweis an Beteiligte werden beim Versand ergänzt. "
                         + "Mit „Zurück zur Prüfung“ ändern Sie Ihre Bewertungen."));
+        var data = new AuthoredElementValues();
+        var participant = findParticipant(context.getThisProcessInstance(), context.getConfigurationOfExecutingNode());
+        if (participant != null && participant.isNew()) {
+            layout.addChild(RecipientIdentityConfig.createEmailAddressField(MESSAGE_RECIPIENT_FIELD_ID));
+            data.putLiteral(MESSAGE_RECIPIENT_FIELD_ID, participant.configuredEmailAddress());
+        }
         var subject = new TextInputElement();
         subject.setId(MESSAGE_SUBJECT_FIELD_ID);
         subject.setLabel("Betreff der Nachricht");
@@ -848,7 +855,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         new TaskViewEvent("Nachricht versenden", EVENT_SEND_MESSAGE),
                         new TaskViewEvent("Zurück zur Prüfung", EVENT_BACK_TO_REVIEW, "outlined")
                 ),
-                new AuthoredElementValues()
+                data
                         .putLiteral(MESSAGE_SUBJECT_FIELD_ID, content == null ? null : trimmed(content.subject))
                         .putLiteral(MESSAGE_CONTENT_FIELD_ID, content == null ? null : trimmed(content.content))
         ));

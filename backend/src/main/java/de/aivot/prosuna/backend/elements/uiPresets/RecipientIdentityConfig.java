@@ -158,6 +158,16 @@ public final class RecipientIdentityConfig {
         }
     }
 
+    /** Shows staff where the invitation goes when they check the message. */
+    @Nonnull
+    public static TextInputElement createEmailAddressField(@Nonnull String id) {
+        var field = new TextInputElement();
+        field.setId(id);
+        field.setLabel("E-Mail-Adresse für die Einladung");
+        field.setDisabled(true);
+        return field;
+    }
+
     /** Removes the invitation address and the identity settings, which name providers of this installation. */
     public static void removeForExport(@Nonnull AuthoredElementValues configuration) {
         configuration.remove(NewRecipient.EMAIL_ADDRESS_FIELD_ID);

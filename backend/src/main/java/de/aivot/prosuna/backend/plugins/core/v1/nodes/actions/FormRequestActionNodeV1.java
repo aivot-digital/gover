@@ -469,11 +469,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
             try {
                 var recipient = resolveRecipient(configuration, context.getThisProcessInstance());
                 if (recipient.isNew()) {
-                    var recipientField = new TextInputElement();
-                    recipientField.setId(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID);
-                    recipientField.setLabel("E-Mail-Adresse für die Einladung");
-                    recipientField.setDisabled(true);
-                    root.getChildren().addFirst(recipientField);
+                    root.getChildren().addFirst(RecipientIdentityConfig.createEmailAddressField(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID));
                     taskViewData.putLiteral(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID, recipient.requireEmailAddress());
                 }
             } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {

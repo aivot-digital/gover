@@ -815,6 +815,21 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void staffSeeWhereTheInvitationGoesBeforeTheySendTheirMessage() throws Exception {
+        useManualMessage();
+        requestCityCorrection();
+        assertTrue(staffView().layout().findChild(MESSAGE_RECIPIENT_FIELD_ID).isEmpty());
+        staffEvent(EVENT_BACK_TO_REVIEW, staffView().data());
+
+        useNewParticipant("invitee@example.test");
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data());
+        assertEquals("invitee@example.test", staffView().data().getLiteral(MESSAGE_RECIPIENT_FIELD_ID));
+        // The address only informs staff, so an edited value changes nothing.
+        var sent = staffEvent(EVENT_SEND_MESSAGE, staffView().data().putLiteral(MESSAGE_RECIPIENT_FIELD_ID, "other@example.test"));
+        assertEquals("invitee@example.test", sent.getCommunicationRequest().recipientEmailAddress());
+    }
+
+    @Test
     void aNewParticipantNeedsAValidInvitationAddress() throws Exception {
         useNewParticipant(null);
         assertEquals(Set.of("recipientEmailAddress"), validateConfiguration().keySet());

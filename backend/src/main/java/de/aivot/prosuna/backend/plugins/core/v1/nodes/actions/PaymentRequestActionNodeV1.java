@@ -596,11 +596,7 @@ public class PaymentRequestActionNodeV1 implements ProcessNodeDefinition<Payment
             try {
                 var recipient = resolveRecipient(context.getConfigurationOfExecutingNode(), context.getThisProcessInstance());
                 if (recipient.isNew()) {
-                    var recipientField = new TextInputElement();
-                    recipientField.setId(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID);
-                    recipientField.setLabel("E-Mail-Adresse für die Einladung");
-                    recipientField.setDisabled(true);
-                    root.getChildren().add(1, recipientField);
+                    root.getChildren().add(1, RecipientIdentityConfig.createEmailAddressField(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID));
                     taskViewData.putLiteral(STAFF_TASK_RECIPIENT_EMAIL_FIELD_ID, recipient.requireEmailAddress());
                 }
             } catch (ProcessNodeExecutionExceptionInvalidConfiguration e) {
