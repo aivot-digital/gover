@@ -468,6 +468,10 @@ public class ProcessNodeExecutionResultHandler {
             context.result.getSentCommunicationLog().run();
             return;
         }
+        if (context.result instanceof ProcessNodeExecutionResultPaymentRequested requested && hasPaymentEnded(requested)) {
+            // The task continues at once, so the message would ask for a payment that is already paid or cancelled.
+            return;
+        }
 
         IdentityData recipientIdentity = null;
         if (communicationRequest.recipientIdentityId() != null) {
@@ -829,12 +833,16 @@ public class ProcessNodeExecutionResultHandler {
                 StringUtils.quote(context.result.getPaymentProviderName())
         );
 
-        // The payment can already have ended while the task could not be resumed yet, or with the answer of the provider.
-        if (payments.findById(context.result.getTransactionKey())
-                .filter(payment -> payment.getStatus() != XBezahldienstStatus.INITIAL)
-                .isPresent()) {
+        if (hasPaymentEnded(context.result)) {
             workRequestService.enqueueResume(context.processInstance.getId(), context.processInstanceTask.getId());
         }
+    }
+
+    /** The payment can already have ended while the task could not be resumed yet, or with the answer of the provider. */
+    private boolean hasPaymentEnded(@Nonnull ProcessNodeExecutionResultPaymentRequested result) {
+        return payments.findById(result.getTransactionKey())
+                .filter(payment -> payment.getStatus() != XBezahldienstStatus.INITIAL)
+                .isPresent();
     }
 
     /** Hands the task over to the call that {@link ProcessWorker#prepareStaffCall} runs after the commit. */

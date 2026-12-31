@@ -1898,6 +1898,10 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.AwaitingPayment), taskStatuses(id));
         assertEquals(status == XBezahldienstStatus.INITIAL ? 0 : 1, resumeRequests(id));
+        // Nobody is asked to pay what is already paid or cancelled.
+        verify(communication, times(status == XBezahldienstStatus.INITIAL ? 1 : 0)).sendMessageToEmail(anyString(), any());
+        assertEquals(status == XBezahldienstStatus.INITIAL ? List.of("Nachricht versendet", "Zahlung angefordert") : List.of("Zahlung angefordert"),
+                historyTitles(id));
     }
 
     /** The attempt failed after its result was stored, e.g. because the payment was cancelled. */
