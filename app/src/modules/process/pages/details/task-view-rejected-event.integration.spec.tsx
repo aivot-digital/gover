@@ -132,6 +132,12 @@ describe.each<Audience>(['staff', 'customer'])('Inputs that the server replaced 
         });
     };
 
+    /** The form is also enabled for a moment before it derives its inputs for the first time. Only the derivation locks the school. */
+    const waitForDerivedForm = () => waitFor(() => {
+        expect(screen.getByRole('textbox', {name: /Schule/})).toBeDisabled();
+        expect(screen.getByRole('textbox', {name: /Bewertung/})).toBeEnabled();
+    });
+
     beforeEach(() => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
     });
@@ -139,7 +145,7 @@ describe.each<Audience>(['staff', 'customer'])('Inputs that the server replaced 
     it('shows the fields of the replaced inputs before the next decision', async () => {
         const {deriveTask, send} = openTask(audience, [institution, choice], initial, deriveLikeTheServer);
         await waitFor(() => expect(screen.getByRole('textbox', {name: /Schule/})).toHaveValue('A-1'));
-        await waitFor(() => expect(screen.getByRole('textbox', {name: /Bewertung/})).toBeEnabled());
+        await waitForDerivedForm();
         const derivation = Promise.withResolvers<void>();
         deriveTask.mockImplementationOnce(async (values) => {
             await derivation.promise;
@@ -169,7 +175,7 @@ describe.each<Audience>(['staff', 'customer'])('Inputs that the server replaced 
 
     it('keeps the inputs of the shown fields if they cannot be derived again', async () => {
         const {deriveTask, send} = openTask(audience, [institution, choice], initial, deriveLikeTheServer);
-        await waitFor(() => expect(screen.getByRole('textbox', {name: /Bewertung/})).toBeEnabled());
+        await waitForDerivedForm();
         deriveTask.mockRejectedValueOnce(new Error('network'));
         send.mockRejectedValue(rejection({replacedInputs}));
 
