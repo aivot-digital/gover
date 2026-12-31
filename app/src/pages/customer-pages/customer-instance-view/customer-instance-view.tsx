@@ -315,7 +315,8 @@ export function CustomerInstanceView() {
 
                                 {
                                     showTaskView &&
-                                    <Outlet key={selectedTask?.paymentConfirmationAvailable ? 'paid' : 'task'} context={outletContext}/>
+                                    // Load the view again when its payment is confirmed or replaced, so it no longer offers the payment link.
+                                    <Outlet key={selectedTask?.paymentConfirmationAvailable ? 'paid' : selectedTask?.status === ProcessTaskStatus.Restarted ? 'replaced' : 'task'} context={outletContext}/>
                                 }
                             </Box>
                         </PageWrapper>
