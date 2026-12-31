@@ -1061,6 +1061,7 @@ class ProcessExecutionPostgresTest {
         var paused = new CountDownLatch(1);
         var resumed = new CountDownLatch(1);
         var firstAttempt = new AtomicBoolean(true);
+        var readableAfterwards = new CopyOnWriteArrayList<Long>();
         Runnable pause = () -> {
             paused.countDown();
             awaitLatch(resumed);
@@ -1068,8 +1069,12 @@ class ProcessExecutionPostgresTest {
         slow.storing = context -> {
             var first = firstAttempt.getAndSet(false);
             onUpload = first && duringUpload ? pause : () -> {};
-            storeAttachment(context);
-            if (first && !duringUpload) pause.run();
+            try {
+                storeAttachment(context);
+                if (first && !duringUpload) pause.run();
+            } finally {
+                if (first) readableAfterwards.addAll(tasksOfReadableAttachments(slow.lastInstanceId));
+            }
         };
         slow.answer.countDown();
         var id = instance(slowNodeId);
@@ -1087,6 +1092,7 @@ class ProcessExecutionPostgresTest {
         resumed.countDown();
         finishCalls();
 
+        assertEquals(completed, readableAfterwards);
         assertEquals(completed, tasksOfReadableAttachments(id));
         assertEquals(completed, attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
         assertEquals(1, attachmentSets.count());
