@@ -338,6 +338,32 @@ describe('ElementDerivationContext', () => {
         expect(screen.queryByText('Steuer')).not.toBeInTheDocument();
     });
 
+    it('keeps external task validation but drops old calculation failures for fields omitted by a later derivation', async () => {
+        const element = createRootElement();
+        element.children.push({id: 'amount', type: ElementType.Text, label: 'Betrag'});
+        const errors = {
+            field: {error: 'Bitte wählen Sie eine andere Person aus.'},
+            amount: {error: 'Berechnung fehlgeschlagen.', derivationFailed: true},
+        };
+        const derived = createDerivedRuntimeElementData({elementStates: {root: {}}});
+        const finished = vi.fn();
+        render(<ElementDerivationContext
+            element={element}
+            authoredElementValues={{}}
+            onAuthoredElementValuesChange={vi.fn()}
+            computedErrors={errors}
+            onDerive={async () => derived}
+            onDerivationFinished={finished}
+            taskViewMode="staff"
+            showErrorSummary
+        />);
+
+        await waitFor(() => expect(finished).toHaveBeenCalledOnce());
+        expect(screen.getByTestId('field-error')).toHaveTextContent(errors.field.error);
+        expect(screen.getByRole('alert')).toHaveTextContent(errors.field.error);
+        expect(screen.queryByText('Betrag')).not.toBeInTheDocument();
+    });
+
     it('keeps task validation errors by row ID without masking fresh calculations on edited rows', async () => {
         const element = createRootElementWithReplicatingContainer();
         const row = (id: string, rowField: ComputedElementErrors[string]) => ({id, states: {rowField}});

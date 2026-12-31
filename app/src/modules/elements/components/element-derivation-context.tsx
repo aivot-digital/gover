@@ -43,7 +43,6 @@ import {
     type ElementErrorSuppressionTarget,
     mergeElementErrorSuppressionTargets,
     normalizeReplicatingContainerValues,
-    preserveComputedElementStateErrors,
     preserveDerivedErrors,
 } from '../../../utils/element-data-utils';
 import {ViewDispatcherComponent} from '../../../components/view-dispatcher/view-dispatcher.component';
@@ -203,9 +202,11 @@ export const ElementDerivationContext = forwardRef<
             {
                 ...baseDerivedData,
                 // A rejected submission wins until a later derivation supersedes its calculation results.
-                elementStates: computedErrors === recalculatedTaskErrors
-                    ? preserveComputedElementStateErrors(computedErrors, baseDerivedData.elementStates)
-                    : applyComputedErrors(computedErrors, baseDerivedData.elementStates),
+                elementStates: applyComputedErrors(
+                    computedErrors,
+                    baseDerivedData.elementStates,
+                    computedErrors === recalculatedTaskErrors ? 'validationFallback' : 'replace',
+                ),
             };
 
         if (errorSuppressionTargets.length === 0) {

@@ -142,7 +142,7 @@ export function preserveDerivedErrors(
     };
 }
 
-export function preserveComputedElementStateErrors(
+function preserveComputedElementStateErrors(
     previousElementStates: ComputedElementStates,
     nextElementStates: ComputedElementStates,
 ): ComputedElementStates {

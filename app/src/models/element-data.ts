@@ -265,13 +265,19 @@ export function hasAuthoredElementValuesSomeInput(authoredElementValues: Authore
 /**
  * Apply computed errors to a computed element state container.
  * The computed errors will be applied recursively to all sub-states of the computed element states.
- * Computed errors have a higher precedence than existing errors.
+ * A fresh submission overrides existing errors. After recalculation, only use its validation
+ * messages to fill gaps, including fields for which the server returned no state.
  *
  * @param {ComputedElementErrors} computedErrors The computed errors.
  * @param {ComputedElementStates} computedElementStates The existing element states.
+ * @param mode Whether the supplied errors are current or predate the latest derivation.
  * @return {ComputedElementStates} The updated element states.
  */
-export function applyComputedErrors(computedErrors: ComputedElementErrors, computedElementStates: ComputedElementStates): ComputedElementStates {
+export function applyComputedErrors(
+    computedErrors: ComputedElementErrors,
+    computedElementStates: ComputedElementStates,
+    mode: 'replace' | 'validationFallback' = 'replace',
+): ComputedElementStates {
     const nextComputedElementStates: ComputedElementStates = {
         ...computedElementStates,
     };
@@ -285,21 +291,30 @@ export function applyComputedErrors(computedErrors: ComputedElementErrors, compu
         }
 
         const previousState = computedElementStates[elementId];
+        const applyError = mode === 'replace' ||
+            (computedError.error != null && !computedError.derivationFailed && previousState?.error == null);
+        const applyRows = mode === 'replace'
+            ? Object.prototype.hasOwnProperty.call(computedError, 'subStates')
+            : previousState?.subStates != null && computedError.subStates != null;
+        if (!applyError && !applyRows) {
+            continue;
+        }
+
         const nextState: ComputedElementState = {
             ...(previousState ?? {}),
         };
 
-        if (Object.prototype.hasOwnProperty.call(computedError, 'error')) {
+        if (applyError && Object.prototype.hasOwnProperty.call(computedError, 'error')) {
             nextState.error = computedError.error ?? null;
             // Submission errors replace the previous error and its origin together.
             nextState.derivationFailed = computedError.derivationFailed;
         }
 
-        if (Object.prototype.hasOwnProperty.call(computedError, 'errorDetails')) {
+        if (applyError && Object.prototype.hasOwnProperty.call(computedError, 'errorDetails')) {
             nextState.errorDetails = computedError.errorDetails ?? null;
         }
 
-        if (Object.prototype.hasOwnProperty.call(computedError, 'subStates')) {
+        if (applyRows) {
             const computedSubStates = computedError.subStates;
             const previousSubStates = previousState?.subStates;
             // Error snapshots can lag behind authored row changes, so the current derived row structure wins.
@@ -321,6 +336,7 @@ export function applyComputedErrors(computedErrors: ComputedElementErrors, compu
                             applyComputedErrors(
                                 resolveComputedElementSubStateStates(computedSubState),
                                 resolveComputedElementSubStateStates(previousSubState),
+                                mode,
                             ),
                     );
                 });
