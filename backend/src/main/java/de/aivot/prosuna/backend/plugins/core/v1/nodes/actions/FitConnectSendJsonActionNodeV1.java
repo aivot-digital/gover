@@ -449,6 +449,9 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
      * The default client of the SDK, except that every request passes the gate. The SDK fetches a token and the
      * destination first and repeats failed requests, even if its thread was interrupted. The gate therefore has to be
      * where all of them pass, or a request could still be sent after the task has ended or the limit has expired.
+     *
+     * <p>A follow-up that the server asks for with a redirect or with {@code Retry-After: 0} still belongs to the running
+     * request: OkHttp sends it on its own, and neither it nor the SDK offers a check in between.
      */
     @Nonnull
     static HttpService createHttpService(@Nonnull Runnable onHandIn) {
