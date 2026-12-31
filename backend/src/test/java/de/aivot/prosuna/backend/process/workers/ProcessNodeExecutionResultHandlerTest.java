@@ -2415,6 +2415,11 @@ class ProcessNodeExecutionResultHandlerTest {
         public void logException(Exception exception) {
             exceptionCount++;
         }
+
+        @Override
+        public void logNotificationFailure(ProcessNodeExecutionException exception) {
+            logException(exception);
+        }
     }
 
     private record RecordedLogEvent(

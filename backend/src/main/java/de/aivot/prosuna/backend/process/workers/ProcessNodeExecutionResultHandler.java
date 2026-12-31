@@ -1003,7 +1003,7 @@ public class ProcessNodeExecutionResultHandler {
      * Waiting for a second one could exhaust the pool while the mail server is down, so another thread stores the entry.
      */
     private void logMailFailure(@Nonnull HandlerContext<?, ?> context, @Nonnull ProcessNodeExecutionException failure) {
-        Thread.ofVirtual().name("mail-failure").start(() -> context.logger.logException(failure));
+        Thread.ofVirtual().name("mail-failure").start(() -> context.logger.logNotificationFailure(failure));
     }
 
     private static boolean isSameUser(@Nullable UserEntity user1, @Nullable UserEntity user2) {
@@ -1167,7 +1167,7 @@ public class ProcessNodeExecutionResultHandler {
                         previousAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -1186,7 +1186,7 @@ public class ProcessNodeExecutionResultHandler {
                         newlyAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(

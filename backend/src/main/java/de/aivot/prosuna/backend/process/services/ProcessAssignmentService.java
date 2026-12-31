@@ -353,7 +353,7 @@ public class ProcessAssignmentService {
             try {
                 instanceMails.sendAssigned(actor, assignedUser, instance, previousUser != null);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -367,7 +367,7 @@ public class ProcessAssignmentService {
             try {
                 instanceMails.sendUnassigned(actor, previousUser, instance, assignedUser != null);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -393,7 +393,7 @@ public class ProcessAssignmentService {
         var node = nodes.findById(task.getProcessNodeId()).orElse(null);
         var nodeDefinition = node != null ? nodeDefinitions.getProcessNodeDefinition(node).orElse(null) : null;
         if (instance == null || node == null || nodeDefinition == null) {
-            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                     "Die E-Mail-Benachrichtigung über eine zugewiesene Aufgabe konnte nicht versendet werden, weil das Prozesselement der Aufgabe nicht geladen werden konnte."
             ));
             return;
@@ -402,7 +402,7 @@ public class ProcessAssignmentService {
         try {
             taskMails.sendAssigned(actor, assignedUser, instance, task, node, nodeDefinition, previousUser != null);
         } catch (Exception e) {
-            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
             ).setHistoryMessage(
@@ -415,7 +415,7 @@ public class ProcessAssignmentService {
             try {
                 taskMails.sendUnassigned(actor, previousUser, instance, task, node, nodeDefinition);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(

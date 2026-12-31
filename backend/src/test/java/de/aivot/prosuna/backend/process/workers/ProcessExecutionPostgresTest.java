@@ -1746,7 +1746,31 @@ class ProcessExecutionPostgresTest {
     /** Another thread records the failure. */
     private void assertRecordsTheFailedNotification(long id) {
         await().untilAsserted(() -> assertEquals(List.of("Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an „Erika Muster“ konnte nicht versendet werden."),
-                sql.queryForList("select message from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id)));
+                sql.queryForList("select message from process_instance_events where process_instance_id = ? and title = 'E-Mail-Benachrichtigung nicht versendet' and level = ? and is_history_relevant",
+                        String.class, id, ProcessNodeExecutionLogLevel.Warn.ordinal())));
+    }
+
+    /** The assignee can continue while the notification is still being sent, and the history shows the latest error of a failed task as its reason. */
+    @Test
+    void failedNotificationIsNotShownAsTheReasonOfATaskThatFailedMeanwhile() throws Exception {
+        slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
+        doAnswer(call -> {
+            ProcessInstanceTaskEntity task = call.getArgument(3);
+            Thread.ofVirtual().start(() -> {
+                sql.update("update process_instance_tasks set status = ? where id = ?", ProcessTaskStatus.Failed.getDatabaseValue(), task.getId());
+                new ProcessNodeExecutionLoggerFactory(events, null).create(task.getProcessInstanceId(), task.getId(), null, null)
+                        .logException(new ProcessNodeExecutionExceptionUnknown("Das Dokument konnte nicht geprüft werden."));
+            }).join();
+            throw new IllegalStateException("unavailable");
+        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        var id = startSlowCall();
+
+        finishCalls();
+
+        assertRecordsTheFailedNotification(id);
+        assertEquals(List.of("Das Dokument konnte nicht geprüft werden."), sql.queryForList(
+                "select message from process_instance_events where process_instance_id = ? and process_instance_task_id is not null and level = ?",
+                String.class, id, ProcessNodeExecutionLogLevel.Error.ordinal()));
     }
 
     /** Staff can continue with an assigned task as soon as it is committed, so before the next attempt to store it. */
