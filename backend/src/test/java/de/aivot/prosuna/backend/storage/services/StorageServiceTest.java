@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEvent
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
@@ -54,6 +55,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -187,6 +189,46 @@ class StorageServiceTest {
             assertTrue(disconnected.await(5, TimeUnit.SECONDS));
             released.countDown();
         }
+    }
+
+    /** Operators can disable the timeouts of the HTTP client, so opening a file can wait forever as well. */
+    @Test
+    void aFileThatIsNeverOpenedIsGivenUp() throws Exception {
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+        ReflectionTestUtils.setField(storageService, "readLimit", Duration.ofMillis(300));
+        var interrupted = new CountDownLatch(1);
+        when(storageProviderDefinition.retrieveDocumentContent(any(), eq("/report.txt"))).thenAnswer(call -> {
+            try {
+                return new CompletableFuture<InputStream>().get();
+            } catch (InterruptedException exception) {
+                interrupted.countDown();
+                throw new StorageException(exception, "interrupted");
+            }
+        });
+
+        var failure = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> assertThrows(IOException.class, () -> storageService.readDocument(1, "/report.txt")));
+
+        assertEquals("Das Lesen der Datei wurde nach 0 Minuten abgebrochen.", failure.getMessage());
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+    }
+
+    /** The file is opened on a thread of its own, which must pass the gate of the element as well. */
+    @Test
+    void aFileIsNotReadAfterTheTaskHasEnded() throws Exception {
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> storageService.readDocument(1, "/report.txt"));
+            assertThrows(ExternalRequestGuard.RefusedException.class, ExternalRequestGuard::requireNoneRefused);
+        }
+        verify(storageProviderDefinition, never()).retrieveDocumentContent(any(), any());
     }
 
     @Test

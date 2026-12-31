@@ -34,11 +34,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,10 +53,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class StorageService {
@@ -456,29 +457,41 @@ public class StorageService {
 
     /**
      * Reads a file into memory, but at most the given number of bytes. A provider can stall in the middle of a file, and
-     * the limit of its client can end with the start of the answer. The file is therefore read within a time limit, so a
-     * task does not occupy its place for execution forever.
+     * the limit of its client can be disabled or end with the start of the answer. The file is therefore opened and read
+     * within a time limit, so a task does not occupy its place for execution forever. Within a transaction, the limit
+     * only covers reading.
      *
      * @throws IOException if the file cannot be read, also if the limit has expired or this thread was interrupted
      */
     @Nonnull
     public byte[] readDocument(@Nonnull Integer providerId, @Nonnull String path, int maxBytes) throws ResponseException, IOException {
-        try (var content = getDocumentContent(providerId, path)) {
-            var bytes = new FutureTask<>(() -> content.readNBytes(maxBytes));
-            Thread.ofVirtual().name("document-read").start(bytes);
-            try {
-                return bytes.get(readLimit.toMillis(), TimeUnit.MILLISECONDS);
-            } catch (TimeoutException exception) {
-                throw new IOException("Das Lesen der Datei wurde nach %d Minuten abgebrochen.".formatted(readLimit.toMinutes()), exception);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Das Lesen der Datei wurde unterbrochen.", exception);
-            } catch (ExecutionException exception) {
-                if (exception.getCause() instanceof IOException failure) throw failure;
-                throw new IOException(exception.getCause());
-            } finally {
-                // Ends a read that still waits. Closing the file afterwards ends the request as well.
-                bytes.cancel(true);
+        var opened = new AtomicReference<InputStream>();
+        // This thread keeps the connection of its transaction, and another one would need a second to load the password.
+        if (TransactionSynchronizationManager.isActualTransactionActive()) opened.set(getDocumentContent(providerId, path));
+        var bytes = ExternalRequestGuard.task(() -> {
+            if (opened.get() == null) opened.set(getDocumentContent(providerId, path));
+            try (var content = opened.get()) {
+                return content.readNBytes(maxBytes);
+            }
+        }, readLimit);
+        Thread.ofVirtual().name("document-read").start(bytes);
+        // Ends a read that still waits. Closing the file afterwards ends the request as well.
+        try (Closeable ignored = () -> {
+            bytes.cancel(true);
+            if (opened.get() != null) opened.get().close();
+        }) {
+            return bytes.get();
+        } catch (CancellationException exception) {
+            throw new IOException("Das Lesen der Datei wurde nach %d Minuten abgebrochen.".formatted(readLimit.toMinutes()), exception);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Das Lesen der Datei wurde unterbrochen.", exception);
+        } catch (ExecutionException exception) {
+            switch (exception.getCause()) {
+                case IOException failure -> throw failure;
+                case ResponseException failure -> throw failure;
+                case RuntimeException failure -> throw failure;
+                default -> throw new IOException(exception.getCause());
             }
         }
     }

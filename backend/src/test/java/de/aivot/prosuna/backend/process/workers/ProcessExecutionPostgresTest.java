@@ -641,6 +641,9 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, pendingTransitions(id));
         assertEquals(0, commits.remaining.get());
         assertEquals(List.of("Vorgang manuell beendet", "Ergebnis nicht übernommen"), historyTitles(id));
+        assertEquals("Das Ergebnis des Prozesselements „Element“ ist erst eingetroffen, nachdem die Aufgabe beendet war, und wurde nicht übernommen. "
+                + "Eine externe Aktion, etwa ein Versand, kann trotzdem stattgefunden haben.", sql.queryForObject(
+                "select message from process_instance_events where process_instance_id = ? and title = 'Ergebnis nicht übernommen'", String.class, id));
         assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", Integer.class, id));
     }
 
@@ -1248,11 +1251,7 @@ class ProcessExecutionPostgresTest {
     @Test
     void mailElementAssignsItsReviewWithoutSending() throws Exception {
         var sent = new AtomicInteger();
-        var config = (EMailActionNodeV1.EMailActionNodeConfig) runElement("mail", sent::incrementAndGet);
-        config.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
-        config.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
-        config.messageConfig.manualContent.subject = "Bescheid";
-        config.messageConfig.manualContent.content = "Guten Tag";
+        runManualMailElement(sent::incrementAndGet);
         var id = instance(slowNodeId);
 
         deliver(id);
@@ -1360,11 +1359,7 @@ class ProcessExecutionPostgresTest {
     /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
     @Test
     void mailReviewGoesToThePersonWhoIsResponsibleForTheInstanceByThen() throws Exception {
-        var config = (EMailActionNodeV1.EMailActionNodeConfig) runElement("mail", () -> {});
-        config.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
-        config.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
-        config.messageConfig.manualContent.subject = "Bescheid";
-        config.messageConfig.manualContent.content = "Guten Tag";
+        var config = runManualMailElement(() -> {});
         // Prefers the person who is responsible for the instance.
         when(assignees.resolveAssignee(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> Optional.of(call.getArgument(6)));
         var previousOwner = UUID.randomUUID().toString();
@@ -1384,6 +1379,41 @@ class ProcessExecutionPostgresTest {
         handler.finishAssignmentMails();
         verify(mails).sendAssigned(any(), argThat(user -> userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
         verify(mails, never()).sendAssigned(any(), argThat(user -> !userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
+    }
+
+    /** The mail would only have been sent after the review, so there is nothing for staff to check outside Prosuna. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void mailReviewThatNobodyGetsDoesNotAskToCheckForAnExternalAction(boolean terminated) throws Exception {
+        var config = runManualMailElement(() -> {});
+        when(assignees.resolveAssignee(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        var id = instance(slowNodeId);
+        when(nodeService.deriveRuntimeConfiguration(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            if (terminated) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+            return new ProcessNodeService.ProcessConfigurationDetails<>(config, DerivedRuntimeElementData.empty());
+        });
+
+        consumer.consumeExecution(startRequest(id));
+
+        assertEquals(List.of(terminated ? ProcessTaskStatus.Aborted : ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(terminated
+                        ? "Das Ergebnis des Prozesselements „Element“ ist erst eingetroffen, nachdem die Aufgabe beendet war, und wurde nicht übernommen."
+                        : "Für die E-Mail-Aufgabe „Element“ konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                sql.queryForObject("select message from process_instance_events where process_instance_id = ? and title = ?", String.class, id,
+                        terminated ? "Ergebnis nicht übernommen" : "Prozessausführungsfehler"));
+        if (terminated) return;
+        // The next attempt has a reviewer, so its history must not repeat the message as a notice.
+        assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and details ->> 'executionNotice' = 'true'",
+                Integer.class, id));
+    }
+
+    private EMailActionNodeV1.EMailActionNodeConfig runManualMailElement(Runnable request) throws Exception {
+        var config = (EMailActionNodeV1.EMailActionNodeConfig) runElement("mail", request);
+        config.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_MANUAL;
+        config.messageConfig.manualContent = new SemiAutomaticMessageConfig.ManualContent();
+        config.messageConfig.manualContent.subject = "Bescheid";
+        config.messageConfig.manualContent.content = "Guten Tag";
+        return config;
     }
 
     /** These elements render templates themselves and report the exceptions of their scripts as other errors. */
