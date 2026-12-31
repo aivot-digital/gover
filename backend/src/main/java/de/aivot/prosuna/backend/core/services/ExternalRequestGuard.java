@@ -3,10 +3,11 @@ package de.aivot.prosuna.backend.core.services;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.FutureTask;
-import java.util.function.BooleanSupplier;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Keeps an element that runs without a transaction from sending requests after its task has ended. Its scripts and
@@ -24,8 +25,8 @@ import java.util.function.BooleanSupplier;
  * scripts in forms, pass it without a check.
  */
 public final class ExternalRequestGuard {
-    private static final Gate OPEN = new Gate(null, () -> false);
-    private static final Gate CHECKED = new Gate(null, () -> false);
+    private static final Gate OPEN = new Gate(null, null);
+    private static final Gate CHECKED = new Gate(null, null);
     // The element is configured and prepared on a single thread, including its scripts and templates.
     private static final ThreadLocal<Gate> GATE = ThreadLocal.withInitial(() -> OPEN);
 
@@ -36,7 +37,7 @@ public final class ExternalRequestGuard {
     @Nonnull
     public static Scope startWith(@Nonnull Starter starter) {
         var scope = new Scope(starter);
-        GATE.set(new Gate(scope, () -> false));
+        GATE.set(new Gate(scope, null));
         return scope;
     }
 
@@ -78,19 +79,17 @@ public final class ExternalRequestGuard {
      */
     @Nonnull
     public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call) {
-        var gate = gate();
-        if (gate == CHECKED) throw new IllegalStateException("The task must be created before the call that starts it");
-        return new FutureTask<>(() -> send(call)) {
-            @Override
-            public void run() {
-                GATE.set(new Gate(gate.scope, () -> isDone() || gate.abandoned.getAsBoolean()));
-                try {
-                    super.run();
-                } finally {
-                    GATE.remove();
-                }
-            }
-        };
+        return new Call<>(call, null);
+    }
+
+    /**
+     * Like {@link #task(Request)}, but cancels the task once the call has taken longer than the limit. That does not
+     * depend on a thread that waits for the answer. The time at the gate does not count: it can pass while another
+     * action holds the lock on the instance, and nothing is sent meanwhile.
+     */
+    @Nonnull
+    public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call, @Nonnull Duration limit) {
+        return new Call<>(call, limit);
     }
 
     /** Runs a request that was checked under the lock this thread still holds. The gate would wait for that lock forever. */
@@ -121,22 +120,83 @@ public final class ExternalRequestGuard {
         T send() throws E;
     }
 
+    private static final class Call<T> extends FutureTask<T> {
+        private final Gate creator;
+        private long remainingNanos;
+        private long resumedAt;
+        @Nullable
+        private CompletableFuture<Void> timer;
+
+        private Call(@Nonnull Request<T, ?> call, @Nullable Duration limit) {
+            super(() -> send(call));
+            creator = gate();
+            if (creator == CHECKED) throw new IllegalStateException("The task must be created before the call that starts it");
+            remainingNanos = limit == null ? Long.MAX_VALUE : limit.toNanos();
+        }
+
+        @Override
+        public void run() {
+            GATE.set(new Gate(creator.scope, this));
+            resume();
+            try {
+                super.run();
+            } finally {
+                GATE.remove();
+            }
+        }
+
+        @Override
+        protected void done() {
+            pause();
+        }
+
+        private boolean isAbandoned() {
+            return isDone() || creator.isAbandoned();
+        }
+
+        private synchronized void resume() {
+            if (remainingNanos == Long.MAX_VALUE || timer != null || isDone()) return;
+            resumedAt = System.nanoTime();
+            timer = new CompletableFuture<Void>().orTimeout(remainingNanos, TimeUnit.NANOSECONDS);
+            timer.whenComplete((ignored, timeout) -> {
+                if (timeout != null) cancel(true);
+            });
+        }
+
+        private synchronized void pause() {
+            if (timer == null) return;
+            timer.complete(null);
+            timer = null;
+            remainingNanos -= System.nanoTime() - resumedAt;
+        }
+    }
+
     public static final class Gate {
         @Nullable
         private final Scope scope;
-        private final BooleanSupplier abandoned;
+        @Nullable
+        private final Call<?> call;
 
-        private Gate(@Nullable Scope scope, @Nonnull BooleanSupplier abandoned) {
+        private Gate(@Nullable Scope scope, @Nullable Call<?> call) {
             this.scope = scope;
-            this.abandoned = abandoned;
+            this.call = call;
         }
 
         /** Does the same as {@link #beforeDispatch}, but on any thread. */
         public void pass() {
             if (scope == null) return;
-            // An ended task never runs again, so there is no need to ask a second time.
-            if (!scope.refused && !check(scope.starter)) scope.refused = true;
-            if (scope.refused || abandoned.getAsBoolean()) throw new RefusedException();
+            if (call != null) call.pause();
+            try {
+                // An ended task never runs again, so there is no need to ask a second time.
+                if (!scope.refused && !check(scope.starter)) scope.refused = true;
+                if (scope.refused || isAbandoned()) throw new RefusedException();
+            } finally {
+                if (call != null) call.resume();
+            }
+        }
+
+        private boolean isAbandoned() {
+            return call != null && call.isAbandoned();
         }
 
         private static boolean check(@Nonnull Starter starter) {
