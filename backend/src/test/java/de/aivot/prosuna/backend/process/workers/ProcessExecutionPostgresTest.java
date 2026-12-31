@@ -501,7 +501,7 @@ class ProcessExecutionPostgresTest {
         var derivation = mock(ElementDerivationService.class);
         when(derivation.derive(any(ElementDerivationRequest.class))).thenAnswer(call -> DerivedRuntimeElementData.empty());
         var inputs = mock(FileUploadMultipartInputService.class);
-        when(inputs.normalizeInputs(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(call ->
+        when(inputs.normalizeInputs(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(call ->
                 new FileUploadMultipartInputService.NormalizationResult(call.getArgument(1), List.of()));
         staffView = new StaffProcessInstanceTaskViewController(instanceService, new ProcessInstanceTaskService(tasks, mock(PermissionService.class)),
                 definitions, nodeService, handler, users, new ProcessNodeExecutionLoggerFactory(events, null), derivation, inputs, data,

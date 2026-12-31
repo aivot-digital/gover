@@ -373,7 +373,7 @@ describe('ReviewFrameView', () => {
         const frame = screen.getByRole('group', {name: 'Bewertung: Name'});
         const bar = screen.getByRole('button', {name: /Nächste offene/}).parentElement!;
         frame.scrollIntoView = vi.fn();
-        const link = screen.getByRole('button', {name: 'Bewertung: Name'});
+        const link = screen.getByRole('link', {name: 'Bewertung: Name'});
         for (const height of [48, 96]) {
             Object.defineProperty(bar, 'offsetHeight', {value: height, configurable: true});
             fireEvent.click(link);
@@ -460,7 +460,7 @@ describe('ReviewFrameView', () => {
         const bello = screen.getByRole('group', {name: 'Haustier 1'});
         expect(within(bello).getByRole('textbox', {name: /Tiername/})).toBeDisabled();
         expect(within(bello).queryByText('Bitte Mia prüfen')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: 'Kind 1 › Haustier 2 › Tiername'}));
+        fireEvent.click(screen.getByRole('link', {name: 'Kind 1 › Haustier 2 › Tiername'}));
         expect(within(mia).getByRole('textbox', {name: /Tiername/})).toHaveFocus();
         expect(within(mia).getByRole('group', {name: 'Bewertung: Tiername'})).toHaveAttribute('data-review-highlight');
 
