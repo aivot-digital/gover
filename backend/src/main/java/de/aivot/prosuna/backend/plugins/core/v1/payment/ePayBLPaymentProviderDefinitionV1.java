@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.payment;
 import com.nimbusds.common.contenttype.ContentType;
 import de.aivot.prosuna.backend.asset.repositories.VStorageIndexItemWithAssetRepository;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.AssetVisibility;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -283,11 +284,13 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
 
         // We need to use a custom HttpClient to provide the client certificate for mutual TLS authentication and cannot use the common http service.
         // We need to pay attention to close the client after the request to avoid resource leaks.
-        var client = HttpClient
+        var sslContext = getSslContext(paymentProviderEntity, config);
+        var client = new GuardedHttpClient(() -> HttpClient
                 .newBuilder()
                 .connectTimeout(Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds()))
-                .sslContext(getSslContext(paymentProviderEntity, config))
-                .build();
+                .sslContext(sslContext)
+                .version(HttpClient.Version.HTTP_1_1)
+                .build(), false);
 
         HttpResponse<String> response;
         try {
@@ -340,11 +343,13 @@ public class ePayBLPaymentProviderDefinitionV1 implements PaymentProviderDefinit
 
         // We need to use a custom HttpClient to provide the client certificate for mutual TLS authentication and cannot use the common http service.
         // We need to pay attention to close the client after the request to avoid resource leaks.
-        var client = HttpClient
+        var sslContext = getSslContext(paymentProviderEntity, config);
+        var client = new GuardedHttpClient(() -> HttpClient
                 .newBuilder()
                 .connectTimeout(Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds()))
-                .sslContext(getSslContext(paymentProviderEntity, config))
-                .build();
+                .sslContext(sslContext)
+                .version(HttpClient.Version.HTTP_1_1)
+                .build(), false);
 
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID, transaction.getPaymentInformation().getTransactionId());

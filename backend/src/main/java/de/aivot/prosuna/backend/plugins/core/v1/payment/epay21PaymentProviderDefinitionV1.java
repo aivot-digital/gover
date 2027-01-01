@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.payment;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.nimbusds.common.contenttype.ContentType;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
@@ -235,10 +236,11 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
         }
         var request = requestBuilder.build();
 
-        var client = HttpClient
+        var client = new GuardedHttpClient(() -> HttpClient
                 .newBuilder()
                 .connectTimeout(Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds()))
-                .build();
+                .version(HttpClient.Version.HTTP_1_1)
+                .build(), false);
 
         HttpResponse<String> response;
         try {
@@ -305,10 +307,11 @@ public class epay21PaymentProviderDefinitionV1 implements PaymentProviderDefinit
         var auth = Base64.getEncoder().encodeToString((username + ":" + password).getBytes());
         var normalizedPaymentTransactionUrl = getNormalizedPaymentTransactionUrl(paymentProviderEntity, config);
 
-        var client = HttpClient
+        var client = new GuardedHttpClient(() -> HttpClient
                 .newBuilder()
                 .connectTimeout(Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds()))
-                .build();
+                .version(HttpClient.Version.HTTP_1_1)
+                .build(), false);
 
         var paymentPath = String
                 .format("%spaymenttransaction/%s/%s/%s", normalizedPaymentTransactionUrl, originatorID, endpointID, transaction.getPaymentInformation().getTransactionId());

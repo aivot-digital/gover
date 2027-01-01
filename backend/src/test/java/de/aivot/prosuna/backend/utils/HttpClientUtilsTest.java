@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.utils;
 
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
@@ -60,8 +61,9 @@ class HttpClientUtilsTest {
         }
     }
 
-    private static HttpClient client() {
-        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+    private static GuardedHttpClient client() {
+        return new GuardedHttpClient(() -> HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1))
+                .version(HttpClient.Version.HTTP_1_1).build(), false);
     }
 
     private static HttpRequest request(ServerSocket server) {

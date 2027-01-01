@@ -1,10 +1,9 @@
 package de.aivot.prosuna.backend.utils;
 
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import jakarta.annotation.Nonnull;
 
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -23,14 +22,13 @@ public final class HttpClientUtils {
      */
     @Nonnull
     public static HttpResponse<String> sendWithDeadline(
-            @Nonnull HttpClient client,
+            @Nonnull GuardedHttpClient client,
             @Nonnull HttpRequest request
     ) throws IOException, InterruptedException {
         var deadline = client.connectTimeout().orElse(Duration.ZERO)
                 .plus(request.timeout().orElseThrow(() -> new IllegalArgumentException("The request needs a timeout")));
 
-        // The payment providers with a client of their own send all their requests here.
-        var future = ExternalRequestGuard.dispatch(() -> client.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        var future = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
         try {
             return future.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
