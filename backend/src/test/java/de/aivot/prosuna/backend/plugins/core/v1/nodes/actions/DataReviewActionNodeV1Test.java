@@ -2835,6 +2835,27 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** Nobody rated the row in the other list, because it did not exist when staff reviewed it. */
+    @Test
+    void participantsCannotChangeARecordThatStaffAddedThroughAnotherList() throws Exception {
+        for (var fields : listsOfTheSameChildren()) {
+            startRounds(Map.of("children", List.of(child("Kim", 1))), fields);
+            configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED;
+            staffRound(EVENT_REQUEST_CORRECTION, update -> editedRows(update, "first").add(newRow("firstName", "Tom")));
+            var view = participantView();
+            var answer = view.data().putLiteral(choice("request"), "kept").putLiteral(note("request"), "Stimmt so");
+            listRows(answer, "first").forEach(row -> row.getValues().putLiteral(choice("firstName"), "kept"));
+            listRows(answer, "second").getLast().getValues().putLiteral("otherName", "Thomas");
+            answer.putLiteral(choice("first"), "kept");
+            participantEvent(view, answer);
+            var update = staffView().data();
+            assertEquals(List.of("Kim", "Tom"), values(update, "second", "otherName"));
+            assertNull(listRows(update, "second").getLast().getValues().getLiteral(choice("otherName")), "Staff have to rate the row that they see for the first time");
+            staffRound(EVENT_ACCEPT, other -> { });
+            assertEquals(json(Map.of("children", List.of(child("Kim", 1), Map.of("firstName", "Tom")))), json(task.getProcessData()));
+        }
+    }
+
     @Test
     void aDefaultThatSomebodyClearedStaysEmpty() throws Exception {
         var country = text("country", "Land");

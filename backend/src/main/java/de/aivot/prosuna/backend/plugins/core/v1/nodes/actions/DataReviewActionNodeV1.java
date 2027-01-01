@@ -1992,15 +1992,17 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
             putMissingInputs(definition, states, trusted, inputs);
             var lastRows = removeComputedLists(definition, state, trusted, states);
+            var unratedRows = new HashSet<String>();
+            DataReviewForm.fields(definition, states).forEach(field -> collectUnratedRows(field, "", trusted, states, currentState, unratedRows));
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
             options.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.displayed(definition, states),
                             field -> DataReviewForm.rowContainer(field) != null
-                                    || isUnlocked(configuration, currentState, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
+                                    || isUnlocked(configuration, currentState, unratedRows, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
                     .collect(Collectors.toSet()))
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(definition, states, field -> participantFrame(configuration, state, field), field -> participantFrame(configuration, currentState, field)));
-            lockRows(configuration, currentState, inputs, options, trusted, states);
+            lockRows(configuration, currentState, unratedRows, inputs, options, trusted, states);
             var computedRows = new HashMap<String, Object>();
             var shownRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
@@ -2008,7 +2010,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             if (followTrustedRows(DataReviewForm.fields(definition, states), "", null, bindings, computedRows.keySet(), trusted, inputs, states, Action.Changed,
                     replacedFields, shownRows)) {
-                lockRows(configuration, currentState, inputs, options, trusted, states);
+                lockRows(configuration, currentState, unratedRows, inputs, options, trusted, states);
             }
             return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
         });
@@ -2016,15 +2018,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     private static void lockRows(@Nonnull DataReviewActionNodeV1Config configuration,
                                  @Nonnull DataReviewState state,
+                                 @Nonnull Set<String> unratedRows,
                                  @Nonnull AuthoredElementValues inputs,
                                  @Nonnull ElementDerivationOptions options,
                                  @Nonnull AuthoredElementValues trusted,
                                  @Nonnull ComputedElementStates states) {
         var fields = DataReviewForm.fields(configuration.dataDefinition, states);
         options.setFixedRowContainerIds(fixedRowContainerIds(fields, "", inputs,
-                        (key, choice) -> isUnlocked(configuration, state, key, choice)))
+                        (key, choice) -> isUnlocked(configuration, state, unratedRows, key, choice)))
                 .setRowOptions(rowOptions(fields, "", trusted, inputs, states,
-                        (key, choice) -> isUnlocked(configuration, state, key, choice),
+                        (key, choice) -> isUnlocked(configuration, state, unratedRows, key, choice),
                         (field, key) -> participantFrame(configuration, state, field, key, true)));
     }
 
@@ -2147,12 +2150,24 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return (rating == Action.Corrected || rating == Action.CorrectionNeeded) && !state.proposals(key).isEmpty();
     }
 
+    /** Finds the rows that staff did not see in this list, because they added the record in another list. */
+    private static void collectUnratedRows(@Nonnull BaseFormElement field, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues trusted,
+                                           @Nonnull ComputedElementStates states, @Nonnull DataReviewState state, @Nonnull Set<String> found) {
+        forEachRow(field, keyPrefix, trusted, states, (rowFields, rowId, key, values, rowStates) -> {
+            if (state.rating(keyPrefix + field.getId()) != null && state.inputFields().keySet().stream().noneMatch(input -> input.startsWith(key))) {
+                found.add(key);
+            }
+            rowFields.forEach(rowField -> collectUnratedRows(rowField, key, values, rowStates, state, found));
+        });
+    }
+
     /** A field that was hidden at the last hand-over needs no choice, because there is no value yet to keep or change. */
     private static boolean isUnlocked(@Nonnull DataReviewActionNodeV1Config configuration,
                                       @Nonnull DataReviewState state,
+                                      @Nonnull Set<String> unratedRows,
                                       @Nonnull String key,
                                       @Nullable Object choice) {
-        return state.rating(key) == null
+        return state.rating(key) == null && unratedRows.stream().noneMatch(key::startsWith)
                 || canAnswer(configuration, state, key) && Action.Changed.key().equals(choice);
     }
 
