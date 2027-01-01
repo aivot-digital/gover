@@ -2606,6 +2606,33 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
+    void aLockedComputedTableKeepsTheEditsOfEarlierRounds() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var guests = withDefault(table("computed", "firstName"), "people", true);
+        guests.setDestinationKey("guests");
+
+        var data = Map.<String, Object>of("people", people("Kim", "Robin"), "guests", people("Kim", "Robin"));
+        var expected = Map.<String, Object>of("people", people("Kim", "Robyn"), "guests", people("Kimberly", "Robin"));
+        ReviewEdit correctGuest = update -> correct(update, "first", "Kimberly");
+        ReviewEdit correctSource = update -> correct(update, "people", people("Kim", "Robyn"));
+        for (var fields : inBothOrders(table("people", "firstName"), text("first", "Erster Gast", "guests[0].firstName"), guests)) {
+            assertSavedAfterRounds(data, expected, fields, update -> {
+                correctGuest.apply(update);
+                correctSource.apply(update);
+            });
+            assertSavedAfterRounds(data, expected, fields, correctGuest, correctSource, nothing);
+            assertSavedAfterRounds(data, expected, fields, correctSource, correctGuest, nothing);
+        }
+
+        ReviewEdit remove = update -> editedRows(update, "list").clear();
+        for (var fields : inBothOrders(table("people", "firstName"), list("list", "guests", text("firstName", "Vorname")), guests)) {
+            var removed = Map.<String, Object>of("people", people("Kim"), "guests", List.of());
+            assertSavedAfterRounds(Map.of("people", people("Kim"), "guests", List.of(child("Robin", 7))), removed, fields, remove);
+            assertSavedAfterRounds(Map.of("people", people("Kim"), "guests", List.of(child("Robin", 7))), removed, fields, remove, nothing, nothing);
+        }
+    }
+
+    @Test
     void aNewOrderInOneOfTwoListsIsSaved() throws Exception {
         var fields = new BaseFormElement[]{list("first", "children", text("firstName", "Vorname")), list("second", null, text("otherName", "Rufname", "children[*].firstName"))};
         var kim = child("Kim", 1);
@@ -3103,6 +3130,48 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** Only the input through which somebody made a change can lose it. */
+    @Test
+    void aCorrectionStaysWithItsMovedRecordWhenAnotherFieldIsHidden() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var robin = Map.<String, Object>of("name", "Robin", "age", "8");
+        var data = Map.<String, Object>of("kind", "a", "people", List.of(Map.of("name", "Kimm", "age", "7", "jobs", List.of(Map.of("title", "Koch"))), robin));
+        ReviewEdit move = update -> Collections.reverse(editedRows(update, "ages"));
+        ReviewEdit hide = update -> correct(update, "kind", "b");
+        var ages = list("ages", null, text("age", "Alter", "people[*].age"));
+        var jobs = list("jobs", "people[0].jobs", text("title", "Titel"));
+        for (var hidden : List.<BaseFormElement>of(list("names", "people", text("listName", "Name", "name")), text("second", "Zweite Person", "people[1].name"))) {
+            var form = List.of(text("kind", "Art"), text("first", "Erste Person", "people[0].name"), jobs, ages, visibleFor(hidden, "kind", "a"));
+            for (var fields : List.of(form, form.reversed())) {
+                for (var id : List.of("first", "jobs", "title")) {
+                    ReviewEdit edit = update -> {
+                        switch (id) {
+                            case "first" -> correct(update, "first", "Kim");
+                            case "jobs" -> editedRows(update, "jobs").add(newRow("title", "Ärztin"));
+                            default -> correct(listRows(update, "jobs").getFirst().getValues(), "title", "Köchin");
+                        }
+                    };
+                    var person = Map.<String, Object>of("name", id.equals("first") ? "Kim" : "Kimm", "age", "7", "jobs", switch (id) {
+                        case "first" -> List.of(Map.of("title", "Koch"));
+                        case "jobs" -> List.of(Map.of("title", "Koch"), Map.of("title", "Ärztin"));
+                        default -> List.of(Map.of("title", "Köchin"));
+                    });
+                    var expected = Map.<String, Object>of("kind", "b", "people", List.of(robin, person));
+                    assertSavedAfterRounds(data, expected, fields, update -> {
+                        edit.apply(update);
+                        move.apply(update);
+                        hide.apply(update);
+                    });
+                    assertSavedAfterRounds(data, expected, fields, edit, move, hide);
+                    assertSavedAfterRounds(data, expected, fields, edit, move, hide, nothing, nothing);
+                }
+            }
+        }
+        // The input of the correction itself is hidden, so nobody would see what is saved.
+        var fields = List.<BaseFormElement>of(text("kind", "Art"), visibleFor(text("first", "Erste Person", "people[0].name"), "kind", "a"), ages);
+        assertSavedAfterRounds(data, Map.of("kind", "b", "people", List.of(robin, ((List<?>) data.get("people")).getFirst())), fields, update -> correct(update, "first", "Kim"), move, hide);
+    }
+
     @Test
     void aValueKeepsTheIndexOfItsField() throws Exception {
         ReviewEdit nothing = update -> { };
@@ -3269,6 +3338,168 @@ class DataReviewActionNodeV1Test {
                     assertEquals(Map.of("kind", "firma", "name", answerChoice.equals("agreed") ? "Kimberly" : "Kimba"), task.getProcessData());
                 }
             }
+        }
+    }
+
+    /** The records stay changed as long as the form shows anything in their array, so a field for it has to ask for the consent. */
+    @Test
+    void aDisputedChangeOfTheRecordsMovesToAFieldForTheSameArray() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var kim = Map.<String, Object>of("name", "Kim", "ref", 1);
+        var robin = Map.<String, Object>of("name", "Robin", "ref", 2);
+        var changes = Map.<String, ReviewEdit>of(
+                "add", update -> editedRows(update, "people").add(newRow("name", "Tom", "age", "7")),
+                "remove", update -> editedRows(update, "people").removeFirst(),
+                "move", update -> Collections.reverse(editedRows(update, "people")));
+        for (var key : List.of("people[0].name", "people[1].name", "people[*].status")) {
+            for (var fields : inBothOrders(text("fixed", "Feste Angabe", key), visibleFor(list("people", "people", text("name", "Name"), text("age", "Alter")), "kind", "person"))) {
+                var form = Stream.concat(Stream.of(text("kind", "Art")), fields.stream()).toList();
+                for (var change : changes.entrySet()) {
+                    for (var isSameTurn : List.of(true, false)) {
+                        var name = key + " " + change.getKey() + " " + isSameTurn;
+                        startRounds(Map.of("kind", "person", "people", List.of(kim, robin)), form);
+                        staffRound(EVENT_REQUEST_CORRECTION, change.getValue());
+                        participantAnswers(answer -> {
+                            answer.putLiteral(note("people"), "Das stimmt nicht");
+                            if (isSameTurn) {
+                                answer.putLiteral("kind", "firma").putLiteral(choice("kind"), "changed");
+                            }
+                        });
+                        ReviewEdit presentAgain = update -> update.putLiteral(choice("fixed"), "correction_needed").putLiteral(note("fixed"), "Laut Register");
+                        if (!isSameTurn) {
+                            staffRound(EVENT_REQUEST_CORRECTION, update -> presentAgain.apply(correct(update, "kind", "firma")));
+                            participantAnswers(answer -> answer.putLiteral(choice("kind"), "agreed").putLiteral(note("fixed"), "Das stimmt nicht"));
+                        }
+                        var accept = staffView().data();
+                        rateOthersCorrect(configuration.dataDefinition.getChildren(), accept);
+                        assertErrors(staffErrors(EVENT_ACCEPT, accept), choice("fixed"));
+
+                        staffRound(EVENT_REQUEST_CORRECTION, presentAgain);
+                        participantAnswers(answer -> answer.putLiteral(choice("fixed"), "agreed"));
+                        staffRound(EVENT_ACCEPT, update -> { });
+                        // The new record also keeps the values that the form no longer shows.
+                        var people = switch (change.getKey()) {
+                            case "add" -> List.of(kim, robin, Map.of("name", "Tom", "age", "7"));
+                            case "remove" -> List.of(robin);
+                            default -> List.of(robin, kim);
+                        };
+                        assertEquals(json(Map.of("kind", "firma", "people", people)), json(task.getProcessData()), name);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The table only shows the order and the names, so what else the hidden list changed is not saved. That is no answer to what is still saved. */
+    @Test
+    void hidingAListIsNoAnswerToItsCorrection() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var kim = Map.of("name", "Kim");
+        var robin = Map.of("name", "Robin");
+        var pets = List.of(Map.of("pet", "Hund"), Map.of("pet", "Katze"));
+        for (var fields : inBothOrders(visibleFor(list("both", null, text("firstName", "Name", "people[*].name"), text("city", "Ort", "people[*].city"), text("pet", "Tier", "pets[*].pet")), "kind", "person"),
+                visibleFor(table("people", "name"), "kind", "firma"))) {
+            for (var start : List.of("person", "firma")) {
+                startRounds(Map.of("kind", start, "people", List.of(kim, robin), "pets", pets), Stream.concat(Stream.of(text("kind", "Art")), fields.stream()).toList());
+                staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                    // If the list only appears in this turn, each of its rows counts as corrected.
+                    Collections.reverse(editedRows(start.equals("person") ? update : correct(update, "kind", "person"), "both"));
+                    listRows(update, "both").forEach(row -> correct(row.getValues(), "city", "Musterstadt"));
+                });
+                participantAnswers(answer -> answer.putLiteral("kind", "firma").putLiteral(choice("kind"), "changed"));
+                var accept = staffView().data();
+                rateOthersCorrect(configuration.dataDefinition.getChildren(), accept);
+                assertErrors(staffErrors(EVENT_ACCEPT, accept), choice("people"));
+
+                staffRound(EVENT_REQUEST_CORRECTION, update -> update.putLiteral(choice("people"), "correction_needed").putLiteral(note("people"), "Laut Register"));
+                participantAnswers(answer -> answer.putLiteral(choice("people"), "agreed"));
+                staffRound(EVENT_ACCEPT, update -> { });
+                assertEquals(json(Map.of("kind", "firma", "people", List.of(robin, kim), "pets", pets)), json(task.getProcessData()), start);
+            }
+        }
+    }
+
+    /** The record moved, and the fixed list shows the jobs of another person. The correction is still saved, so it still needs the consent. */
+    @Test
+    void aDisputedCorrectionInARowStaysOpenWhenItsListShowsAnotherRecord() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        for (var robin : List.of(Map.<String, Object>of("name", "Robin", "jobs", List.of(Map.of("title", "Lehrer"))), Map.<String, Object>of("name", "Robin"))) {
+            for (var fields : inBothOrders(list("people", "people", text("name", "Name")), list("jobs", "people[0].jobs", text("title", "Titel")))) {
+                startRounds(Map.of("people", List.of(Map.of("name", "Kim", "jobs", List.of(Map.of("title", "Arzt"), Map.of("title", "Koch"))), robin)), fields);
+                staffRound(EVENT_REQUEST_CORRECTION, update -> correct(listRows(update, "jobs").getLast().getValues(), "title", "Köchin"));
+                participantAnswers(answer -> {
+                    listRows(answer, "jobs").getLast().getValues().putLiteral(note("title"), "Das stimmt nicht");
+                    Collections.reverse(listRows(answer.putLiteral(choice("people"), "changed"), "people"));
+                });
+                var accept = staffView().data();
+                assertEquals(robin.containsKey("jobs") ? List.of("Lehrer") : List.of(), values(accept, "jobs", "title"));
+                rateOthersCorrect(configuration.dataDefinition.getChildren(), accept);
+                var errors = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, accept).getDetails()).getElementStates();
+                assertTrue(errors.get(choice("jobs")).getError().contains("nicht zugestimmt"));
+
+                staffRound(EVENT_REQUEST_CORRECTION, update -> update.putLiteral(choice("jobs"), "correction_needed").putLiteral(note("jobs"), "Laut Vertrag"));
+                participantAnswers(answer -> answer.putLiteral(choice("jobs"), "agreed"));
+                staffRound(EVENT_ACCEPT, update -> { });
+                assertEquals(json(Map.of("people", List.of(robin, Map.of("name", "Kim", "jobs", List.of(Map.of("title", "Arzt"), Map.of("title", "Köchin")))))), json(task.getProcessData()));
+            }
+        }
+    }
+
+    /** Nobody asks the participant about the internal information, so it must not keep what they disputed. */
+    @Test
+    void theInternalInformationDoesNotKeepADisputedCorrection() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var kim = Map.<String, Object>of("name", "Kim", "ref", 1);
+        ReviewEdit hide = update -> correct(update, "kind", "firma");
+        ReviewEdit agree = answer -> answer.putLiteral(choice("kind"), "agreed");
+        for (var isHiddenLater : List.of(true, false)) {
+            for (var id : List.of("firstName", "listName", "people")) {
+                var isField = id.equals("firstName");
+                configuration.internalInformation = group("internal", list("internalList", "people", text("internalName", "Interner Name", "name"), text("remark", "Vermerk")),
+                        text("internalFirst", "Erste Person", "people[0].name"));
+                startRounds(Map.of("kind", "person", "people", List.of(kim)), List.of(text("kind", "Art"),
+                        visibleFor(isField ? text("firstName", "Vorname", "people[0].name") : list("people", "people", text("listName", "Name", "name")), "kind", "person")));
+                staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                    switch (id) {
+                        case "firstName" -> correct(update, "firstName", "Kimberly");
+                        case "listName" -> correct(listRows(update, "people").getFirst().getValues(), "listName", "Kimberly");
+                        default -> editedRows(update, "people").addFirst(newRow("listName", "Tom"));
+                    }
+                });
+                ReviewEdit object = answer -> (id.equals("listName") ? listRows(answer, "people").getFirst().getValues() : answer).putLiteral(note(id), "Das stimmt nicht");
+                participantAnswers(object);
+                assertEquals(id.equals("people") ? "Tom" : "Kimberly", staffView().data().getLiteral("internalFirst"));
+                staffRound(EVENT_REQUEST_CORRECTION, hide);
+                participantAnswers(isHiddenLater ? agree : answer -> answer.putLiteral("kind", "person").putLiteral(choice("kind"), "changed"));
+                staffRound(EVENT_ACCEPT, update -> assertEquals("Kim", update.getLiteral("internalFirst")));
+                assertEquals(json(Map.of("kind", isHiddenLater ? "firma" : "person", "people", List.of(kim))), json(task.getProcessData()), id);
+            }
+        }
+
+        // An edit in the internal information of a record that is gone with the list would get lost. All others stay.
+        configuration.internalInformation = group("internal", list("internalList", "people", text("internalName", "Interner Name", "name"), text("remark", "Vermerk")));
+        startRounds(Map.of("kind", "person", "people", List.of(kim)), List.of(text("kind", "Art"), visibleFor(list("people", "people", text("listName", "Name", "name")), "kind", "person")));
+        staffRound(EVENT_REQUEST_CORRECTION, update -> editedRows(update, "people").addFirst(newRow("listName", "Tom")));
+        participantAnswers(answer -> answer.putLiteral(note("people"), "Das stimmt nicht"));
+        var nodeData = json(task.getNodeData());
+        assertStaffStopped(EVENT_REQUEST_CORRECTION, update -> listRows(correct(update, "kind", "firma"), "internalList").getFirst().getValues().putLiteral("remark", "Wichtig"),
+                "Interne Zusatzinformationen › internalList › Vermerk");
+        var edits = Map.<String, ReviewEdit>of(
+                "remark", update -> listRows(update, "internalList").getLast().getValues().putLiteral("remark", "Wichtig"),
+                "add", update -> listRows(update, "internalList").add(newRow("internalName", "Ada")),
+                "remove", update -> listRows(update, "internalList").removeLast());
+        for (var edit : edits.entrySet()) {
+            startReview(Map.of("kind", "person", "people", List.of(kim)));
+            task.setNodeData(json(nodeData));
+            staffRound(EVENT_REQUEST_CORRECTION, update -> edit.getValue().apply(correct(update, "kind", "firma")));
+            participantAnswers(agree);
+            staffRound(EVENT_ACCEPT, update -> { });
+            var people = switch (edit.getKey()) {
+                case "remark" -> List.of(Map.of("name", "Kim", "ref", 1, "remark", "Wichtig"));
+                case "add" -> List.of(kim, Map.of("name", "Ada"));
+                default -> List.of();
+            };
+            assertEquals(json(Map.of("kind", "firma", "people", people)), json(task.getProcessData()), edit.getKey());
         }
     }
 

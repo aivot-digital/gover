@@ -47,20 +47,20 @@ final class DataReviewScope {
     private final List<Object> path;
     /** The rows around the level from the outside in, which stand for the wildcards in the data keys. */
     private final List<Row> rows;
-    /** The steps of the path that come from an index in a data key. */
-    private final Set<Integer> indexes;
+    /** See {@link #locateByIndex}. The same as the path if no data key around the level contains an index. */
+    private final List<Object> indexPath;
     private final Map<ReplicatingContainerLayoutElement, KnownRows> knownRows = new IdentityHashMap<>();
 
-    private DataReviewScope(@Nonnull DataReviewChanges.Work work, @Nonnull List<Object> path, @Nonnull List<Row> rows, @Nonnull Set<Integer> indexes) {
+    private DataReviewScope(@Nonnull DataReviewChanges.Work work, @Nonnull List<Object> path, @Nonnull List<Row> rows, @Nonnull List<Object> indexPath) {
         this.work = work;
         this.path = path;
         this.rows = rows;
-        this.indexes = indexes;
+        this.indexPath = indexPath;
     }
 
     @Nonnull
     static DataReviewScope of(@Nonnull DataReviewChanges.Work work) {
-        return new DataReviewScope(work, List.of(), List.of(), Set.of());
+        return new DataReviewScope(work, List.of(), List.of(), List.of());
     }
 
     @Nonnull
@@ -81,19 +81,21 @@ final class DataReviewScope {
         return List.copyOf(located);
     }
 
-    /** After how many steps the path for this data key reaches an index, or one of these steps if it is a part of the level. */
-    @Nonnull
-    private Set<Integer> indexes(@Nonnull String dataKey) {
-        var segments = ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true);
-        return Stream.concat(indexes.stream(), IntStream.range(0, segments.size()).filter(index -> segments.get(index).matches("\\d+")).mapToObj(index -> path.size() + index))
-                .collect(Collectors.toSet());
-    }
-
-    /** The path of a value with this data key, with {@link #ALL_RECORDS} for each record that the data keys name by its index. */
-    @Nonnull
-    List<Object> withoutIndexes(@Nonnull List<Object> located, @Nonnull String dataKey) {
-        var steps = indexes(dataKey);
-        return IntStream.range(0, located.size()).mapToObj(index -> steps.contains(index) ? ALL_RECORDS : located.get(index)).toList();
+    /**
+     * The path with the index that a data key names instead of the record there, for example {@code people, [2], name}. It
+     * finds the input again after another record got this index. {@link #ALL_RECORDS} stands for the rows in such a record.
+     *
+     * @return {@code null} without an index
+     */
+    @Nullable
+    List<Object> locateByIndex(@Nonnull String dataKey) {
+        var located = locate(dataKey);
+        var byIndex = new ArrayList<>(indexPath);
+        for (var segment : ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true)) {
+            var isInIndex = !byIndex.equals(located.subList(0, byIndex.size()));
+            byIndex.add(segment.matches("\\d+") ? "[" + segment + "]" : isInIndex && segment.equals(ALL_RECORDS) ? ALL_RECORDS : located.get(byIndex.size()));
+        }
+        return byIndex.equals(located) ? null : List.copyOf(byIndex);
     }
 
     /** Whether one path is the same as the other one or a part of it. {@link #ALL_RECORDS} stands for any record. */
@@ -120,13 +122,14 @@ final class DataReviewScope {
     @Nonnull
     private DataReviewScope inRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Row row) {
         var rowPath = path;
-        var rowIndexes = indexes;
+        var rowIndexPath = indexPath;
         if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
-            rowPath = new ArrayList<>(locate(list.getDestinationKey()));
-            rowPath.add(record(row, rowPath));
-            rowIndexes = indexes(list.getDestinationKey());
+            var array = locate(list.getDestinationKey());
+            var arrayByIndex = locateByIndex(list.getDestinationKey());
+            rowPath = append(array, record(row, array));
+            rowIndexPath = arrayByIndex == null ? rowPath : append(arrayByIndex, ALL_RECORDS);
         }
-        return new DataReviewScope(work, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList(), rowIndexes);
+        return new DataReviewScope(work, rowPath, Stream.concat(rows.stream(), Stream.of(row)).toList(), rowIndexPath);
     }
 
     /** What is at this path, or {@code null} without such a value. */

@@ -2291,6 +2291,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var collected = DataReviewChanges.collect(context.getThisTask().getProcessData(), review.state().startChanges(),
                 List.of(form(context, review.state(), configuration.dataDefinition, configuration.dataDefinition, derivedDefinition, deriveUneditedForParticipant(context),
                         context.getCurrentProcessExecutionData(), false)), false);
+        // Without what the form lost with a hidden field, which is no answer either.
+        var keptWork = collected.kept().apply(context.getThisTask().getProcessData(), false);
         var changedWork = collected.changes().apply(context.getThisTask().getProcessData(), false);
         var shownPaths = DataReviewScope.of(work).shownPaths(configuration.dataDefinition, review.derived().getElementStates());
         var openProposals = review.state().proposalsIn(configuration.dataDefinition, review.derived().getElementStates(), work);
@@ -2305,7 +2307,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var isKept = keptFieldIds.contains(proposal.decidedBy());
             if (!proposal.isShownByItsInput(key, shownPaths)) {
                 // The participant saw the correction in another field.
-                return !isKept && proposal.paths().stream().anyMatch(path -> work.differsFrom(changedWork, path));
+                return !isKept && proposal.paths().stream().anyMatch(path -> keptWork.differsFrom(changedWork, path));
             }
             if (proposal.openParts().isEmpty()) {
                 return !isKept && isChanged(key, proposal, trusted, current, addedRows);
@@ -2716,7 +2718,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     data.put(id, last.get(id));
                 }
             } else if (!data.containsKey(id)) {
-                if (last.containsKey(id)) {
+                // Without a default, the last rows were records that are gone or that the list no longer shows, because its data key contains an index.
+                if (last.containsKey(id) && (list.getValue() != null || DataReviewForm.dataKey(list).isEmpty())) {
                     data.put(id, last.get(id));
                 }
             } else {
