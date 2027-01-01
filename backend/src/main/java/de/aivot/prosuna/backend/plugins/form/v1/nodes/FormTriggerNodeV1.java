@@ -781,6 +781,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         }
 
         ProcessInstanceAttachmentEntity attachment;
+        context.reportStep(ProcessTaskExecutionStep.StoringAttachments);
         try {
             attachment = processInstanceAttachmentService.create(
                     new ProcessInstanceAttachmentSetEntity()

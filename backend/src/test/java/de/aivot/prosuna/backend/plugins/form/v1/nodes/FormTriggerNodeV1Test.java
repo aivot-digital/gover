@@ -8,6 +8,7 @@ import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.elements.enums.ValidationFunctionType;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
@@ -105,11 +106,13 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1080,6 +1083,25 @@ class FormTriggerNodeV1Test {
         assertNull(error.getDetails());
         assertNotNull(error.getCause());
         verifyNoInteractions(items);
+    }
+
+    /** Checking and uploading the file can take long, and the history shows the current step meanwhile. */
+    @Test
+    void reportsThatTheCopyIsStoredBeforeItsAttachmentIsCreated() throws Exception {
+        var steps = new ArrayList<ProcessTaskExecutionStep>();
+        when(pdfService.renderCustomerSummary(any(), any(), any(), any(), any(), any())).thenReturn(new PdfHtmlSections("Angaben", "", ""));
+        when(pdfService.generatePdfFromHtml(any(), any(), any())).thenReturn(new byte[]{1});
+        when(processInstanceAttachmentService.create(any(), any())).thenAnswer(call -> {
+            assertEquals(List.of(ProcessTaskExecutionStep.CreatingDocument, ProcessTaskExecutionStep.StoringAttachments), steps);
+            return call.getArgument(1, ProcessInstanceAttachmentEntity.class).setKey(UUID.randomUUID()).setStorageProviderId(7).setStoragePathFromRoot("summary.pdf");
+        });
+
+        node.init(new ProcessNodeExecutionInitContext<>(mock(ProcessNodeExecutionLogger.class), processNode(),
+                processInstance(Map.of(FormTriggerNodeV1.DATA_KEY_PAYLOAD, Map.of(), FormTriggerNodeV1.DATA_KEY_UNMAPPED, Map.of())),
+                task(), null, new ProcessExecutionData(), configuration("antrag-online", validFormLayout()), new EffectiveElementValues(),
+                (nodeData, call) -> call.run(), (step, current, total) -> steps.add(step), Supplier::get));
+
+        verify(processInstanceAttachmentService).create(any(), any());
     }
 
     private void prepareSummaryStorage() throws Exception {
