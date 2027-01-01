@@ -209,6 +209,45 @@ describe('UiDefinitionInputFieldComponent', () => {
         expect(value.children![0].type).toBe(11);
     });
 
+    it('lets authors locate the field and expand its diagnostic in the embedded preview', async () => {
+        const user = userEvent.setup();
+        const value: GroupLayout = {
+            ...generateElementWithDefaultValues(ElementType.GroupLayout),
+            id: 'root',
+            children: [{...generateElementWithDefaultValues(ElementType.Text), id: 'name', label: 'Name'}],
+        };
+        const hint = 'Prüfen Sie die Einstellungen unter „Sichtbarkeit“.';
+        render(<UiDefinitionInputFieldComponent
+            label="Testoberfläche"
+            value={value}
+            onChange={vi.fn()}
+            displayContext={ElementDisplayContext.StaffFacing}
+            onDerive={async () => ({
+                effectiveValues: {},
+                elementStates: {
+                    root: {visible: true},
+                    name: {
+                        visible: true, error: hint, derivationFailed: true,
+                        errorDetails: {derivation: {step: 'Visibility', message: 'Invalid expression'}},
+                    },
+                },
+            })}
+        />);
+
+        await user.click(screen.getByRole('button', {name: 'Bearbeiten'}));
+        const summary = await screen.findByRole('listitem');
+        expect(summary).toHaveTextContent(hint);
+        expect(screen.getByRole('textbox', {name: /Name/})).toHaveAccessibleDescription(hint);
+        const field = document.getElementById('name')!;
+        field.scrollIntoView = vi.fn();
+        await user.click(within(summary).getByRole('link', {name: 'Name'}));
+        expect(field.scrollIntoView).toHaveBeenCalledOnce();
+        const diagnostic = within(summary).getByText('Invalid expression');
+        expect(diagnostic).not.toBeVisible();
+        await user.click(within(summary).getByRole('button', {name: 'Technische Details für Name'}));
+        expect(diagnostic).toBeVisible();
+    });
+
     it('validates current inputs and modeling only on request and clears edited errors in both places', async () => {
         const user = userEvent.setup();
         const value: GroupLayout = {

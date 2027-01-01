@@ -516,12 +516,11 @@ public class FormTriggerControllerV1 {
                         paymentProvider.getPaymentProviderDefinitionVersion()
                 ));
 
-        var options = new ElementDerivationOptions()
+        var options = ElementDerivationOptions.forCustomer()
                 .setSkipValuesForElementIds(List.of())
                 .setSkipOverridesForElementIds(List.of())
                 .setSkipErrorsForElementIds(List.of(ElementDerivationOptions.ALL_ELEMENTS))
-                .setSkipVisibilitiesForElementIds(List.of())
-                .setIgnoreAuthoredValuesOfNonEditableInputs(true);
+                .setSkipVisibilitiesForElementIds(List.of());
 
         var request = new ElementDerivationRequest(
                 config.formLayout,
@@ -571,7 +570,8 @@ public class FormTriggerControllerV1 {
             summary = "Derive element data based on input for a form",
             description = "Derive the element data for a form based on the provided input data. " +
                     "This process evaluates the form's logic, visibility rules, and calculations to produce the derived data. " +
-                    "Options are available to skip certain derivation aspects for specific elements."
+                    "Options are available to skip certain derivation aspects for specific elements. " +
+                    "The public form returns no diagnostic log entries, including for authenticated requests."
     )
     public ElementDerivationResponse derive(@Nullable @AuthenticationPrincipal Jwt jwt,
                                             @Nonnull @PathVariable String processSlug,
@@ -591,12 +591,11 @@ public class FormTriggerControllerV1 {
         var config = getConfigurationDetails(node, provider, execUser);
         requireVisibleFormContent(node, identitySessionId, config);
 
-        var options = new ElementDerivationOptions()
+        var options = ElementDerivationOptions.forCustomer()
                 .setSkipValuesForElementIds(skipValuesFor)
                 .setSkipOverridesForElementIds(skipOverridesFor)
                 .setSkipErrorsForElementIds(skipErrorsFor)
-                .setSkipVisibilitiesForElementIds(skipVisibilitiesFor)
-                .setIgnoreAuthoredValuesOfNonEditableInputs(true);
+                .setSkipVisibilitiesForElementIds(skipVisibilitiesFor);
 
         var request = new ElementDerivationRequest(
                 config.configuration().formLayout,
@@ -611,8 +610,7 @@ public class FormTriggerControllerV1 {
         var derivedElementData = elementDerivationService
                 .derive(request, identities, derivationLogger);
 
-        return ElementDerivationResponse
-                .from(derivedElementData, derivationLogger, jwt != null);
+        return ElementDerivationResponse.forCustomer(derivedElementData);
     }
 
     @PostMapping("submit/")
@@ -663,15 +661,12 @@ public class FormTriggerControllerV1 {
         var derivationRequest = new ElementDerivationRequest(
                 config.configuration().formLayout,
                 inputs,
-                new ElementDerivationOptions()
-                        .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                ElementDerivationOptions.forCustomer()
         );
         var derivedRuntimeElementData = elementDerivationService
                 .derive(derivationRequest, identities, logger);
 
-        if (derivedRuntimeElementData.hasAnyError()) {
-            throw ResponseException.badRequest(derivedRuntimeElementData);
-        }
+        ElementDerivationResponse.requireValidCustomerForm(derivedRuntimeElementData);
 
         var effectiveValues = derivedRuntimeElementData.getEffectiveValues();
 
@@ -799,16 +794,13 @@ public class FormTriggerControllerV1 {
                     new ElementDerivationRequest(
                             form,
                             normalizedInputs,
-                            new ElementDerivationOptions()
-                                    .setIgnoreAuthoredValuesOfNonEditableInputs(true)
+                            ElementDerivationOptions.forCustomer()
                     ),
                     identities,
                     new ElementDerivationLogger()
             );
 
-            if (normalizedDerivedRuntimeElementData.hasAnyError()) {
-                throw ResponseException.badRequest(normalizedDerivedRuntimeElementData);
-            }
+            ElementDerivationResponse.requireValidCustomerForm(normalizedDerivedRuntimeElementData);
 
             var normalizedEffectiveValues = normalizedDerivedRuntimeElementData.getEffectiveValues();
             var attachments = normalizationResult.createdAttachments();

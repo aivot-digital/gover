@@ -185,6 +185,10 @@ export const ElementDerivationContext = forwardRef<
         controlledDerivedData ?? createDerivedRuntimeElementData(),
     );
     const [errorSuppressionTargets, setErrorSuppressionTargets] = useState<ElementErrorSuppressionTarget[]>([]);
+    const [lastDerivation, setLastDerivation] = useState<{
+        requestId: number;
+        computedErrors?: ComputedElementErrors | null;
+    }>({requestId: 0});
     const deriveRequestIdRef = useRef(0);
 
     const allElements = useMemo(() => {
@@ -200,15 +204,20 @@ export const ElementDerivationContext = forwardRef<
             baseDerivedData :
             {
                 ...baseDerivedData,
-                elementStates: applyComputedErrors(computedErrors, baseDerivedData.elementStates),
+                // A later derivation supersedes calculation failures from a submission or saved configuration.
+                elementStates: applyComputedErrors(
+                    computedErrors,
+                    baseDerivedData.elementStates,
+                    computedErrors === lastDerivation.computedErrors ? 'validationFallback' : 'replace',
+                ),
             };
 
         if (errorSuppressionTargets.length === 0) {
             return derivedDataWithComputedErrors;
         }
 
-        return applyElementErrorSuppressions(derivedDataWithComputedErrors, errorSuppressionTargets);
-    }, [computedErrors, baseDerivedData, suppressErrors, errorSuppressionTargets]);
+        return applyElementErrorSuppressions(derivedDataWithComputedErrors, errorSuppressionTargets, lastDerivation.requestId);
+    }, [computedErrors, lastDerivation, baseDerivedData, suppressErrors, errorSuppressionTargets]);
 
     const contextValue = useMemo<ElementDerivationContextType>(() => {
         const allElements = flattenElementsWithParents(element, [], false);
@@ -310,9 +319,11 @@ export const ElementDerivationContext = forwardRef<
         );
 
         if (changedErrorSuppressionTargets.length > 0) {
+            // Requests already in flight still use the previous value.
+            const editedAfterRequestId = deriveRequestIdRef.current;
             setErrorSuppressionTargets((current) => mergeElementErrorSuppressionTargets(
                 current,
-                changedErrorSuppressionTargets,
+                changedErrorSuppressionTargets.map(target => ({...target, editedAfterRequestId})),
             ));
         }
 
@@ -383,6 +394,8 @@ export const ElementDerivationContext = forwardRef<
             }
 
             if (requestId === deriveRequestIdRef.current) {
+                // Only supersede external errors that were present when this request started.
+                setLastDerivation({requestId, computedErrors});
                 setInternalDerivedData(derivedRuntimeElementData);
                 onDerivedDataChange?.(derivedRuntimeElementData);
 

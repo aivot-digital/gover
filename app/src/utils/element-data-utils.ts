@@ -226,6 +226,7 @@ export interface ElementErrorSuppressionRow {
 export interface ElementErrorSuppressionTarget {
     elementId: string;
     parentRows: ElementErrorSuppressionRow[];
+    editedAfterRequestId?: number;
 }
 
 export function collectChangedElementErrorSuppressionTargets(
@@ -350,11 +351,13 @@ function createElementErrorSuppressionTargetKey(target: ElementErrorSuppressionT
 export function applyElementErrorSuppressions(
     derivedData: DerivedRuntimeElementData,
     targets: ElementErrorSuppressionTarget[],
+    appliedRequestId = 0,
 ): DerivedRuntimeElementData {
     let elementStates = derivedData.elementStates;
 
     for (const target of targets) {
-        elementStates = clearComputedElementStateErrorAtTarget(elementStates, target, 0);
+        const recalculated = appliedRequestId > (target.editedAfterRequestId ?? 0);
+        elementStates = clearComputedElementStateErrorAtTarget(elementStates, target, 0, recalculated);
     }
 
     return elementStates === derivedData.elementStates ?
@@ -369,10 +372,13 @@ function clearComputedElementStateErrorAtTarget(
     elementStates: ComputedElementStates,
     target: ElementErrorSuppressionTarget,
     parentRowIndex: number,
+    recalculated: boolean,
 ): ComputedElementStates {
     if (parentRowIndex >= target.parentRows.length) {
         const elementState = elementStates[target.elementId];
-        if (elementState == null || (elementState.error == null && elementState.errorDetails == null)) {
+        // Change-driven derivations recalculate failures but skip ordinary validation.
+        if (elementState == null || (elementState.derivationFailed && recalculated) ||
+            (elementState.error == null && elementState.errorDetails == null)) {
             return elementStates;
         }
 
@@ -382,6 +388,7 @@ function clearComputedElementStateErrorAtTarget(
                 ...elementState,
                 error: null,
                 errorDetails: null,
+                derivationFailed: undefined,
             },
         };
     }
@@ -405,6 +412,7 @@ function clearComputedElementStateErrorAtTarget(
         currentSubStateStates,
         target,
         parentRowIndex + 1,
+        recalculated,
     );
     if (nextSubStateStates === currentSubStateStates) {
         return elementStates;
