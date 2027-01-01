@@ -2855,7 +2855,11 @@ class DataReviewActionNodeV1Test {
     @Test
     void participantsCannotChangeARecordThatStaffAddedThroughAnotherList() throws Exception {
         for (var fields : listsOfTheSameChildren()) {
-            startRounds(Map.of("children", List.of(child("Kim", 1))), fields);
+            // The participant cannot fill it in the new row, but staff have to do so before they accept.
+            var age = text("age", "Alter", "children[*].age");
+            age.setRequired(true);
+            fields.stream().filter(field -> field.getId().equals("second")).forEach(field -> ((ReplicatingContainerLayoutElement) field).addChild(age));
+            startRounds(Map.of("children", List.of(Map.of("firstName", "Kim", "age", "7"))), fields);
             configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_MARKED;
             staffRound(EVENT_REQUEST_CORRECTION, update -> editedRows(update, "first").add(newRow("firstName", "Tom")));
             var view = participantView();
@@ -2867,8 +2871,10 @@ class DataReviewActionNodeV1Test {
             var update = staffView().data();
             assertEquals(List.of("Kim", "Tom"), values(update, "second", "otherName"));
             assertNull(listRows(update, "second").getLast().getValues().getLiteral(choice("otherName")), "Staff have to rate the row that they see for the first time");
-            staffRound(EVENT_ACCEPT, other -> { });
-            assertEquals(json(Map.of("children", List.of(child("Kim", 1), Map.of("firstName", "Tom")))), json(task.getProcessData()));
+            rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+            assertEquals("Bitte prüfen Sie die markierten Felder.", staffErrors(EVENT_ACCEPT, update).getMessage());
+            staffRound(EVENT_ACCEPT, other -> correct(listRows(other, "second").getLast().getValues(), "age", "3"));
+            assertEquals(json(Map.of("children", List.of(Map.of("firstName", "Kim", "age", "7"), Map.of("firstName", "Tom", "age", "3")))), json(task.getProcessData()));
         }
     }
 

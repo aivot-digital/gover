@@ -951,7 +951,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             // A removed row that comes back with another choice for its list is the one of the last hand-over, ratings included.
             putCorrectRatings(DataReviewForm.fields(definition, states), "", currentState, trusted, states);
-            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
+            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of(), Set.of());
         });
     }
 
@@ -2031,7 +2031,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     replacedFields, shownRows)) {
                 lockRows(configuration, currentState, unratedRows, inputs, lockedOptions, trusted, states);
             }
-            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
+            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of(), unratedRows);
         });
     }
 
@@ -2200,6 +2200,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             requireShownInputs(inputs);
         }
         var errors = new DerivedRuntimeElementData();
+        var locked = lockParticipantInputs(context, inputs.clone(), new ElementDerivationOptions());
         var review = reviewByParticipant(context, inputs, derived);
         var state = review.state();
         for (var field : review.fields()) {
@@ -2215,7 +2216,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, choiceId, "Wählen Sie, ob Sie die Angabe ändern oder beibehalten.");
             }
             // Fields that the participant neither changes nor sees for the first time may stay as incomplete as staff left them.
-            if (!field.readOnly() && (field.choice() == Action.Changed || field.previousRating() == null)) {
+            // In a row that they only see because staff added the record in another list, they cannot change anything.
+            if (!field.readOnly() && (field.choice() == Action.Changed || field.previousRating() == null && locked.unratedRows().stream().noneMatch(field.id()::startsWith))) {
                 states.putAll(field.errors());
             }
             if (field.choice() == Action.Changed && field.changes().isEmpty()) {
@@ -2230,7 +2232,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, DataReviewForm.noteId(field.element()), "Begründen Sie Ihren Widerspruch.");
             }
         }
-        checkRowIds(review, inputFields(configuration, review), lockParticipantInputs(context, inputs.clone(), new ElementDerivationOptions()).unknownRecords(), errors);
+        checkRowIds(review, inputFields(configuration, review), locked.unknownRecords(), errors);
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", errors);
         }
@@ -2571,7 +2573,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var unknownRecords = new HashSet<String>();
         nameRecords(ElementStreamUtils.collectRuntimeInputs(layout, locked.states()).getChildren(), "", inputs,
                 Objects.requireNonNull(options.getTrustedAuthoredValues()), DataReviewScope.of(work), unknownRecords);
-        return new LockedInputs(locked.states(), current, locked.computedRows(), unknownRecords);
+        return new LockedInputs(locked.states(), current, locked.computedRows(), unknownRecords, locked.unratedRows());
     }
 
     private static boolean hasComputedList(@Nonnull BaseElement layout) {
@@ -2586,9 +2588,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * @param bindings     what the inputs stand for now
      * @param computedRows the rows of the defaults by the key of their list, see {@link DataReviewState}
      * @param unknownRecords see {@link #nameRecords}
+     * @param unratedRows    see {@link #collectUnratedRows}. Empty for staff.
      */
     private record LockedInputs(@Nonnull ComputedElementStates states, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, Object> computedRows,
-                                @Nonnull Set<String> unknownRecords) {
+                                @Nonnull Set<String> unknownRecords, @Nonnull Set<String> unratedRows) {
     }
 
     @FunctionalInterface
