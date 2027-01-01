@@ -3,8 +3,12 @@ package de.aivot.prosuna.backend.storage.services;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.plugins.core.v1.storage.WebDavStorageProviderDefinitionV1;
+import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
+import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
@@ -15,12 +19,14 @@ import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import com.sun.net.httpserver.HttpServer;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
@@ -30,17 +36,24 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -144,7 +157,7 @@ class StorageServiceTransactionTest {
             record("read");
             return Optional.ofNullable(stored.get());
         });
-        service = new StorageService(
+        service = withTransactionAdvice(new StorageService(
                 providers,
                 definitions,
                 configurations,
@@ -154,7 +167,15 @@ class StorageServiceTransactionTest {
                 avService,
                 transactionManager,
                 DataSize.ofMegabytes(500)
-        );
+        ));
+    }
+
+    /** Applies the annotations of the service like Spring does. */
+    private StorageService withTransactionAdvice(StorageService target) {
+        var proxy = new ProxyFactory(target);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
+        return (StorageService) proxy.getProxy();
     }
 
     @Test
@@ -369,6 +390,53 @@ class StorageServiceTransactionTest {
         var metadata = StorageItemMetadata.empty();
         metadata.put("author", author);
         return metadata;
+    }
+
+    /** Every request of an element is checked, and a transaction around the upload would prevent that. */
+    @Test
+    void anElementStoresAFileOnAWebDavStorage() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            var path = exchange.getRequestURI().getPath();
+            received.add(exchange.getRequestMethod() + " " + path);
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            var answer = """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop>%s</d:prop></d:propstat></d:response></d:multistatus>
+                    """.formatted(path, path.endsWith("/") ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:getcontentlength>4</d:getcontentlength>")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(exchange.getRequestMethod().equals("PUT") ? 201 : 207, answer.length);
+            exchange.getResponseBody().write(answer);
+            exchange.close();
+        });
+        server.start();
+        var secret = new SecretEntity();
+        var secrets = mock(SecretService.class);
+        when(secrets.retrieve(any(UUID.class))).thenReturn(Optional.of(secret));
+        when(secrets.decrypt(secret)).thenReturn("password");
+        var connection = new HttpServiceProperties();
+        connection.setConnectionTimeoutSeconds(1);
+        connection.setReadTimeoutSeconds(5);
+        var webDav = new WebDavStorageProviderDefinitionV1(secrets, mock(KnownExtensionsService.class), mock(StorageProviderRepository.class), connection);
+        var config = new WebDavStorageProviderDefinitionV1.Config();
+        config.baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        config.basePath = "/";
+        config.username = "user";
+        config.passwordSecret = UUID.randomUUID().toString();
+        doAnswer(call -> webDav.storeDocument(config, call.getArgument(1), call.getArgument(2), call.getArgument(3)))
+                .when(definition).storeDocument(any(), any(), any(), any());
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            request.run();
+            return true;
+        })) {
+            store();
+        } finally {
+            server.stop(0);
+        }
+
+        assertEquals(List.of("PROPFIND /", "PUT /report.pdf", "PROPFIND /report.pdf"), received);
+        assertEquals(Map.of("index", 1L, "assets", 1L), storedRows());
     }
 
     private void record(String request) {

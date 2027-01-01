@@ -155,6 +155,48 @@ class GuardedHttpClientTest {
         }
     }
 
+    /** The client of the JDK also repeats these requests on a new connection if the server has not answered at all. */
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "HEAD", "POST"})
+    void doesNotRepeatARequestThatTheServerDropsWithoutAnAnswer(String method) throws Exception {
+        try (var socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                while (true) {
+                    try (var connection = socket.accept()) {
+                        readHead(connection.getInputStream());
+                        received.add(method);
+                    } catch (IOException exception) {
+                        if (socket.isClosed()) return;
+                    }
+                }
+            });
+            var body = method.equals("POST") ? HttpRequest.BodyPublishers.ofString("Akte") : HttpRequest.BodyPublishers.noBody();
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + socket.getLocalPort() + "/")).method(method, body).build();
+            var checks = new AtomicInteger();
+            // The task has ended once the server has seen the first request.
+            ExternalRequestGuard.Starter endsAfterTheFirst = handoff -> {
+                if (checks.incrementAndGet() > 1) return false;
+                handoff.run();
+                return true;
+            };
+            try (var ignored = ExternalRequestGuard.startWith(endsAfterTheFirst)) {
+                assertThrows(IOException.class, () -> client.send(request, HttpResponse.BodyHandlers.ofString()));
+            }
+            assertEquals(1, checks.get());
+            assertEquals(List.of(method), received);
+
+            checks.set(0);
+            received.clear();
+            try (var ignored = ExternalRequestGuard.startWith(endsAfterTheFirst)) {
+                // Callers treat this like any other broken connection.
+                assertInstanceOf(IOException.class, assertThrows(ExecutionException.class,
+                        () -> client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).get()).getCause());
+            }
+            assertEquals(1, checks.get());
+            assertEquals(List.of(method), received);
+        }
+    }
+
     /** These are the rules of the client of the JDK for {@link HttpClient.Redirect#NORMAL}. */
     @ParameterizedTest
     @CsvSource({
