@@ -307,3 +307,38 @@ describe('Rating errors of a rejected event in list rows', () => {
         expect(screen.getAllByText('Bewertung fehlt (Schule).')).not.toHaveLength(0);
     });
 });
+
+describe.each<Audience>(['staff', 'customer'])('Errors of a rejected event on displayed defaults (%s)', (audience) => {
+    const field = {id: 'code', type: ElementType.Text, label: 'Kürzel'};
+    const error = 'Kürzel ist zu kurz.';
+
+    it.each([
+        ['a field', [field], {}, {code: 'XY'}, {code: {}}, {code: {error}}],
+        [
+            'a field that a stored row lacks',
+            [{id: 'children', type: ElementType.ReplicatingContainer, label: 'Kinder', children: [field]}],
+            {children: literalAuthoredValue([{id: 'row-1', values: {}}])},
+            {children: [{id: 'row-1', values: {code: 'XY'}}]},
+            {children: {subStates: [{id: 'row-1', states: {code: {}}}]}},
+            {children: {subStates: [{id: 'row-1', states: {code: {error}}}]}},
+        ],
+    ])('clears the error when the default of %s is removed', async (
+        _, children: unknown[], data: AuthoredElementValues, effectiveValues: Record<string, unknown>,
+        elementStates: ComputedElementStates, errors: ComputedElementStates,
+    ) => {
+        const {send} = openTask(audience, children, data, async () => createDerivedRuntimeElementData({effectiveValues, elementStates}));
+        const input = await screen.findByRole('textbox', {name: /Kürzel/});
+        await waitFor(() => expect(input).toHaveValue('XY'));
+        await waitFor(() => expect(input).toBeEnabled());
+        send.mockRejectedValueOnce(rejection({elementStates: errors}));
+        fireEvent.click(screen.getByRole('button', {name: 'Akzeptieren'}));
+        await waitFor(() => expect(screen.getAllByText(error)).not.toHaveLength(0));
+        await waitFor(() => expect(screen.getByRole('button', {name: 'Akzeptieren'}).closest('[inert]')).toBeNull());
+
+        fireEvent.change(screen.getByRole('textbox', {name: /Kürzel/}), {target: {value: ''}});
+        fireEvent.blur(screen.getByRole('textbox', {name: /Kürzel/}));
+
+        await waitFor(() => expect(screen.queryByText(error)).not.toBeInTheDocument());
+        expect(screen.getByRole('textbox', {name: /Kürzel/})).toHaveValue('');
+    });
+});

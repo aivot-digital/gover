@@ -297,8 +297,10 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
 
-    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out.
-    const isStillEmpty = [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
+    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out. An input
+    // that was left out can also have shown a default, which an authored null removes.
+    const isStillEmpty = showsNothing(displayedData.effectiveValues[currentElement.id]) &&
+        [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
     if (!isStillEmpty && !deepEquals(previousValue, nextValue)) {
         targets.push({
             elementId: currentElement.id,
@@ -385,6 +387,12 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     return targets;
+}
+
+/** An empty text, an unchecked box and an empty list look the same as no value. */
+function showsNothing(effectiveValue: unknown): boolean {
+    return effectiveValue == null || effectiveValue === '' || effectiveValue === false ||
+        Array.isArray(effectiveValue) && effectiveValue.length === 0;
 }
 
 /** Rows that only the server computed so far contain plain values, also in the lists of a row, unlike entered ones. */

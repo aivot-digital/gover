@@ -630,6 +630,31 @@ describe('replicating container error suppression', () => {
         expect(derivedData.elementStates.rows?.error).toBe('Container error');
     });
 
+    it.each([
+        ['a text', 'XY', true],
+        ['a checked box', true, true],
+        ['the number zero', 0, true],
+        ['a list', ['A'], true],
+        ['nothing', null, false],
+        ['an empty text', '', false],
+        ['an unchecked box', false, false],
+        ['an empty list', [], false],
+    ])('should compare an authored null with the displayed default of an input: %s', (_, displayedDefault, isChanged) => {
+        const field = {id: 'field', type: ElementType.Text} as AnyElement;
+        const rows = {id: 'rows', type: ElementType.ReplicatingContainer, children: [field]} as AnyElement;
+        const root = {id: 'root', type: ElementType.GroupLayout, children: [{...field, id: 'top'}, rows]} as AnyElement;
+        const other = literalAuthoredValue('Kim');
+
+        expect(collectChangedElementErrorSuppressionTargets(
+            root,
+            {rows: literalAuthoredValue([{id: 'row-1', values: {other}}])},
+            {top: literalAuthoredValue(null), rows: literalAuthoredValue([{id: 'row-1', values: {other, field: literalAuthoredValue(null)}}])},
+            createDerivedRuntimeElementData({
+                effectiveValues: {top: displayedDefault, rows: [{id: 'row-1', values: {other: 'Kim', field: displayedDefault}}]},
+            }),
+        ).map(({elementId}) => elementId)).toEqual(isChanged ? ['top', 'rows', 'field'] : ['rows']);
+    });
+
     it('should collect nested container changes without marking children of a newly appended nested row', () => {
         const nestedField = {
             id: 'nestedField',
