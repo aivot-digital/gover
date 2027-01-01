@@ -1,7 +1,6 @@
 package de.aivot.prosuna.backend.xrepository.services;
 
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElementOption;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -42,8 +41,8 @@ public class XRepositoryCodeListService {
 
         HttpResponse<String> response;
         try {
-            response = ExternalRequestGuard.send(() -> httpService
-                    .get(uri));
+            response = httpService
+                    .get(uri);
         } catch (HttpConnectionException e) {
             throw ResponseException
                     .internalServerError(e, "Die Codeliste mit der URN %s konnte nicht abgerufen werden.", codeListUrn);

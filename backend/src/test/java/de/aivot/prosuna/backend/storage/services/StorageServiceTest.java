@@ -4,7 +4,6 @@ import de.aivot.prosuna.backend.TestData;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionPropertiesV1;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionV1;
@@ -108,24 +107,6 @@ class StorageServiceTest {
         var failure = new ProcessNodeExecutionExceptionUnknown(error, "Die Anlage konnte nicht geladen werden.");
         new ProcessNodeExecutionLogger(42L, 9L, null, null, history).logException(failure);
         verify(history).save(argThat(event -> event.getTechnical() && reason.equals(event.getDetails().get("causeMessage"))));
-    }
-
-    /** An element that runs without a transaction reads its attachments from the storage before it sends its request. */
-    @Test
-    void readsNothingFromTheProviderAfterTheTaskHasEnded() throws Exception {
-        var provider = createWritableProvider();
-        var content = new ByteArrayInputStream(new byte[0]);
-        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
-        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
-        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
-        when(storageProviderDefinition.retrieveDocumentContent(any(), eq("/report.txt"))).thenReturn(content);
-
-        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
-            assertThrows(ExternalRequestGuard.RefusedException.class, () -> storageService.getDocumentContent(1, "/report.txt"));
-        }
-        verify(storageProviderDefinition, never()).retrieveDocumentContent(any(), any());
-
-        assertSame(content, storageService.getDocumentContent(1, "/report.txt"));
     }
 
     @Test

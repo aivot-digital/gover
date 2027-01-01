@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import com.sun.net.httpserver.HttpServer;
 import de.aivot.prosuna.backend.TestData;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
@@ -17,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.channels.UnresolvedAddressException;
@@ -27,6 +29,7 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -463,12 +466,23 @@ class WebDavStorageProviderDefinitionV1Test {
 
     /** An upload first asks for the folder. */
     @Test
-    void sendsNoFurtherRequestOfAnUploadAfterTheTaskHasEnded() {
-        var client = new FakeWebDavClient();
-        client.propfindResponses.put("/", Optional.of(List.of(new WebDavStorageProviderDefinitionV1.WebDavRemoteResource("/", true, 0L))));
-        var provider = createProvider(client, mock(KnownExtensionsService.class));
+    void sendsNoFurtherRequestOfAnUploadAfterTheTaskHasEnded() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.createContext("/", exchange -> {
+            received.add(exchange.getRequestMethod());
+            var folder = """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop>
+                    <d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(207, folder.length);
+            exchange.getResponseBody().write(folder);
+            exchange.close();
+        });
+        storage.start();
+        var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
         var config = createConfig();
-        config.baseUrl = "https://example.test/";
+        config.baseUrl = "http://127.0.0.1:" + storage.getAddress().getPort() + "/";
         config.basePath = "/";
         var checks = new AtomicInteger();
 
@@ -479,10 +493,12 @@ class WebDavStorageProviderDefinitionV1Test {
         })) {
             assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.storeDocument(
                     config, "/akte.txt", new ByteArrayInputStream(new byte[0]), StorageItemMetadata.empty()));
+        } finally {
+            storage.stop(0);
         }
 
         assertEquals(2, checks.get());
-        assertNull(client.putUri);
+        assertEquals(List.of("PROPFIND"), received);
     }
 
     private static WebDavStorageProviderDefinitionV1.WebDavClient realClient() {

@@ -72,7 +72,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
      *     once and remains if the execution is interrupted,</li>
      *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}. Requests that
-     *     only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send} instead.</li>
+     *     only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch} instead.</li>
      * </ul>
      * An interrupted execution is never repeated automatically, because its external effects are unknown.
      */

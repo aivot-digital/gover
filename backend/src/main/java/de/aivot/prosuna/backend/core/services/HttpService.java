@@ -9,7 +9,6 @@ import de.aivot.prosuna.backend.utils.MultipartUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.boot.http.client.HttpRedirects;
@@ -21,7 +20,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.ResourceAccessException;
@@ -29,13 +27,11 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -45,7 +41,6 @@ import java.util.stream.Collectors;
 @Primary
 @Service
 public class HttpService {
-    private static final Consumer<HttpClient.Builder> HTTP_1_1 = builder -> builder.version(HttpClient.Version.HTTP_1_1);
     // The largest array the JVM reliably allocates.
     private static final int MAX_RESPONSE_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
 
@@ -60,17 +55,27 @@ public class HttpService {
 
     protected HttpService(@Nonnull HttpClientSettings settings) {
         this.settings = settings;
-        this.httpClient = restClient(clientHttpRequestFactory(settings));
-        this.httpClientWithoutRedirects = restClient(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)));
+        this.httpClient = restClient(jdkClient(settings, true));
+        this.httpClientWithoutRedirects = restClient(jdkClient(settings, false));
     }
 
-    /** The gate comes last, when the headers and the body are ready. */
     @Nonnull
-    private static RestClient restClient(@Nonnull ClientHttpRequestFactory requestFactory) {
+    private static HttpClient jdkClient(@Nonnull HttpClientSettings settings, boolean followRedirects) {
+        var builder = new JdkHttpClientBuilder().withCustomizer(client -> client.version(HttpClient.Version.HTTP_1_1));
+        // The request factory applies the read timeout, which the client does not know.
+        var transportSettings = settings.withReadTimeout(null).withRedirects(HttpRedirects.DONT_FOLLOW);
+        return new GuardedHttpClient(() -> builder.build(transportSettings), followRedirects);
+    }
+
+    @Nonnull
+    private RestClient restClient(@Nonnull HttpClient client) {
+        var requestFactory = new JdkClientHttpRequestFactory(client);
+        if (settings.readTimeout() != null) {
+            requestFactory.setReadTimeout(settings.readTimeout());
+        }
         return RestClient
                 .builder()
                 .requestFactory(requestFactory)
-                .defaultRequest(spec -> spec.httpRequest(request -> ExternalRequestGuard.beforeDispatch()))
                 .build();
     }
 
@@ -85,13 +90,6 @@ public class HttpService {
                 .withConnectTimeout(Duration.ofSeconds(httpConfig.getConnectionTimeoutSeconds()))
                 .withReadTimeout(Duration.ofSeconds(httpConfig.getReadTimeoutSeconds()));
         return addressFilter == null ? settings : settings.withInetAddressFilter(addressFilter);
-    }
-
-    static ClientHttpRequestFactory clientHttpRequestFactory(HttpClientSettings settings) {
-        return ClientHttpRequestFactoryBuilder
-                .jdk()
-                .withHttpClientCustomizer(HTTP_1_1)
-                .build(settings);
     }
 
     // region HTTP-Get
@@ -391,8 +389,9 @@ public class HttpService {
      * @param clientCertificate the key material for servers that require a client certificate (mutual TLS), or
      *                          {@code null}
      * @param followRedirects   {@code false} for requests with a client certificate or secrets in headers. When a
-     *                          redirect leads to another origin, the JDK client drops only Authorization and Cookie
-     *                          and would send everything else there. Without following, the redirect is the response.
+     *                          redirect leads to another origin, {@link GuardedHttpClient} drops only the standard
+     *                          headers for credentials and would send everything else there. Without following, the
+     *                          redirect is the response.
      * @throws HttpResponseTooLargeException if the response is larger than {@code maxResponseBytes}
      */
     @Nonnull
@@ -410,16 +409,8 @@ public class HttpService {
 
         // The JDK client takes its key material when it is built, so a client certificate needs a client of its own.
         // shortcut: one client per call; cache clients per certificate if calls with certificates become frequent.
-        var certificateSettings = (followRedirects ? settings : settings.withRedirects(HttpRedirects.DONT_FOLLOW))
-                .withSslBundle(clientCertificate);
-        try (var jdkClient = new JdkHttpClientBuilder()
-                .withCustomizer(HTTP_1_1)
-                .build(certificateSettings.withReadTimeout(null))) {
-            var requestFactory = new JdkClientHttpRequestFactory(jdkClient);
-            if (certificateSettings.readTimeout() != null) {
-                requestFactory.setReadTimeout(certificateSettings.readTimeout());
-            }
-            return exchangeWithinLimit(restClient(requestFactory), method, uri, body, headers, maxResponseBytes);
+        try (var certificateClient = jdkClient(settings.withSslBundle(clientCertificate), followRedirects)) {
+            return exchangeWithinLimit(restClient(certificateClient), method, uri, body, headers, maxResponseBytes);
         }
     }
 
@@ -467,10 +458,7 @@ public class HttpService {
             });
         } catch (ResourceAccessException e) {
             // Its message quotes the URL with user info and path, which can hold credentials; the cause names the failure.
-            // An argument error among the causes means that the server redirected to an invalid URL, which it quotes.
-            throw new HttpConnectionException(e.contains(IllegalArgumentException.class)
-                    ? new ProtocolException("The server redirected to an invalid URL.")
-                    : e.getCause());
+            throw new HttpConnectionException(e.getCause());
         } catch (RestClientException | FilteredHostException e) {
             throw new HttpConnectionException(e);
         }

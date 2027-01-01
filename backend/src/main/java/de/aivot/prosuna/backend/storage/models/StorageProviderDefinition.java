@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.storage.models;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugin.enums.PluginComponentType;
@@ -29,6 +30,9 @@ import java.util.Optional;
  * Jede Implementierung von StorageProviderDefinition muss die Methoden definieren, um die Verbindung zum Speichersystem zu testen, Dokumente und Ordner zu verwalten und die
  * Unterstützung von Metadatenattributen anzugeben. Darüber hinaus müssen sie die Konfigurationsklasse und das Layout für die Konfiguration bereitstellen, um die Integration in das
  * System zu ermöglichen.
+ * <p>
+ * Prozesselemente, die ohne Datenbanktransaktion laufen, greifen ebenfalls auf Speicheranbieter zu. Damit nach dem Ende ihrer Aufgabe keine Anfrage mehr gesendet wird, muss jede
+ * Anfrage an ein entferntes Speichersystem den Regeln von {@link ExternalRequestGuard} folgen.
  *
  * @param <T> Der Typ der Konfigurationsdaten, die für die Initialisierung und Verwaltung des Speicheranbieters verwendet werden. Diese Konfigurationsdaten werden aus
  *            Prosuna-UI-Definitionen abgeleitet und enthalten alle notwendigen Informationen, um eine Verbindung zum Speichersystem herzustellen und es zu verwalten.

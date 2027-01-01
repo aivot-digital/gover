@@ -210,6 +210,30 @@ class AuthoredTargetHttpServiceTest {
         assertEquals(1, requests.get());
     }
 
+    /** The server answers with a redirect after the task has ended. Each variant of the client must check the next request. */
+    @Test
+    void request_ShouldNotFollowARedirectAfterTheTaskHasEnded() {
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.0/8"), List.of()));
+        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/other-origin");
+        List<Executable> calls = List.of(
+                () -> service.get(uri),
+                () -> service.post(uri, "Akte"),
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, null, true),
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, SslBundle.of(null), true));
+        for (var call : calls) {
+            requests.set(0);
+            var checks = new AtomicInteger();
+            try (var ignored = ExternalRequestGuard.startWith(request -> {
+                if (checks.incrementAndGet() > 1) return false;
+                request.run();
+                return true;
+            })) {
+                assertThrows(ExternalRequestGuard.RefusedException.class, call);
+            }
+            assertEquals(1, requests.get());
+        }
+    }
+
     private ResponseEntity<byte[]> get(HttpService service, String path) throws HttpConnectionException {
         return get(service, path, null, true);
     }
