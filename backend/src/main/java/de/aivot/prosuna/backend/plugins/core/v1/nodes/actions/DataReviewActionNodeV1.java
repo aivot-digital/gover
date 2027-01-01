@@ -917,7 +917,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var layout = staffLayout(definition, internalInformation);
         var sections = internalInformation == null ? Map.of(DataReviewBindings.REVIEWED, definition)
                 : Map.of(DataReviewBindings.REVIEWED, definition, DataReviewBindings.INTERNAL, internalInformation);
-        return lockInputs(layout, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, true), (bindings, states, replacedFields) -> {
+        return lockInputs(layout, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, true), (lockedOptions, bindings, states, replacedFields) -> {
             var trusted = staffData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(sections, states, inputs, replacedFields);
             var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
@@ -927,26 +927,26 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var locked = DataReviewForm.lockedElementIds(DataReviewForm.displayed(definition, states),
                     field -> DataReviewForm.rowContainer(field) != null
                             || Action.Corrected.key().equals(inputs.getLiteral(DataReviewForm.choiceId(field))));
-            options.setLockedElementIds(locked.collect(Collectors.toSet()))
+            lockedOptions.setLockedElementIds(locked.collect(Collectors.toSet()))
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(definition, states, field -> staffFrame(context, state, field), field -> staffFrame(context, currentState, field)));
-            lockRows(context, currentState, inputs, options, trusted, states, Map.of());
+            lockRows(context, currentState, inputs, lockedOptions, trusted, states, Map.of());
             var computedRows = new HashMap<String, Object>();
             var shownRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
-                addDefaultRows(definition, state, inputs, options, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
+                addDefaultRows(definition, state, inputs, lockedOptions, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
             }
             if (followTrustedRows(DataReviewForm.fields(definition, states), "", null, bindings, computedRows.keySet(), trusted, inputs, states, Action.Corrected,
                     replacedFields, shownRows)) {
                 var changedRows = changedRows(context, state, bindings, inputs, trusted, states);
-                lockRows(context, currentState, inputs, options, trusted, states, changedRows);
-                var replaced = new HashMap<>(options.getReplacedElements());
+                lockRows(context, currentState, inputs, lockedOptions, trusted, states, changedRows);
+                var replaced = new HashMap<>(lockedOptions.getReplacedElements());
                 DataReviewForm.fields(definition, states).stream().filter(list -> changedRows.containsKey(list.getId())).forEach(list -> {
                     var frame = withChangedRows(staffFrame(context, currentState, list), list.getId(), changedRows);
                     replaced.put(frame.getId(), frame);
                 });
-                options.setReplacedElements(replaced);
+                lockedOptions.setReplacedElements(replaced);
             }
             // A removed row that comes back with another choice for its list is the one of the last hand-over, ratings included.
             putCorrectRatings(DataReviewForm.fields(definition, states), "", currentState, trusted, states);
@@ -1986,7 +1986,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var configuration = context.getConfigurationOfExecutingNode();
         var definition = configuration.dataDefinition;
         var state = DataReviewState.from(context.getThisTask().getNodeData());
-        return lockInputs(definition, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, false), (bindings, states, replacedFields) -> {
+        return lockInputs(definition, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, false), (lockedOptions, bindings, states, replacedFields) -> {
             var trusted = participantData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(Map.of(DataReviewBindings.REVIEWED, definition), states, inputs, replacedFields);
             var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
@@ -1995,22 +1995,22 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var unratedRows = new HashSet<String>();
             DataReviewForm.fields(definition, states).forEach(field -> collectUnratedRows(field, "", trusted, states, currentState, unratedRows));
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
-            options.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.displayed(definition, states),
+            lockedOptions.setLockedElementIds(DataReviewForm.lockedElementIds(DataReviewForm.displayed(definition, states),
                             field -> DataReviewForm.rowContainer(field) != null
                                     || isUnlocked(configuration, currentState, unratedRows, field.getId(), inputs.getLiteral(DataReviewForm.choiceId(field))))
                     .collect(Collectors.toSet()))
                     .setIgnoreAuthoredValuesOfNonEditableInputs(true)
                     .setTrustedAuthoredValues(trusted)
                     .setReplacedElements(replacedFrames(definition, states, field -> participantFrame(configuration, state, field), field -> participantFrame(configuration, currentState, field)));
-            lockRows(configuration, currentState, unratedRows, inputs, options, trusted, states);
+            lockRows(configuration, currentState, unratedRows, inputs, lockedOptions, trusted, states);
             var computedRows = new HashMap<String, Object>();
             var shownRows = new HashMap<String, Object>();
             if (hasDefaultLists(DataReviewForm.fields(definition, states), trusted, states)) {
-                addDefaultRows(definition, state, inputs, options, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
+                addDefaultRows(definition, state, inputs, lockedOptions, trusted, lastRows, states, context.getCurrentProcessExecutionData(), computedRows);
             }
             if (followTrustedRows(DataReviewForm.fields(definition, states), "", null, bindings, computedRows.keySet(), trusted, inputs, states, Action.Changed,
                     replacedFields, shownRows)) {
-                lockRows(configuration, currentState, unratedRows, inputs, options, trusted, states);
+                lockRows(configuration, currentState, unratedRows, inputs, lockedOptions, trusted, states);
             }
             return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
         });
@@ -2536,7 +2536,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             inputs.clear();
             inputs.putAll(original.clone());
             replacedFields.clear();
-            result.set(lock.apply(bindings, states, replacedFields));
+            result.set(lock.apply(options, bindings, states, replacedFields));
         });
         var locked = result.get();
         var current = locked.bindings().withComputedRows(rowIds(locked.computedRows()));
@@ -2566,9 +2566,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     @FunctionalInterface
     private interface InputLock {
-        /** @param replacedFields receives the fields with other data than the form showed */
+        /**
+         * @param lockedOptions  receives the locks
+         * @param replacedFields receives the fields with other data than the form showed
+         */
         @Nonnull
-        LockedInputs apply(@Nonnull DataReviewBindings bindings, @Nonnull ComputedElementStates states, @Nonnull Set<String> replacedFields);
+        LockedInputs apply(@Nonnull ElementDerivationOptions lockedOptions, @Nonnull DataReviewBindings bindings, @Nonnull ComputedElementStates states, @Nonnull Set<String> replacedFields);
     }
 
     /**

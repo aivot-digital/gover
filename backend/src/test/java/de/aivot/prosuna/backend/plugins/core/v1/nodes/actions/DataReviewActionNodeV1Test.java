@@ -2915,6 +2915,39 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    private static <T extends BaseInputElement<?>> T withDefault(T element, String elementId, boolean isLocked) {
+        element.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference(elementId)));
+        element.setDisabled(isLocked);
+        return element;
+    }
+
+    /** Without a dynamic structure, the inputs do not tell which data they stand for, see {@link DataReviewBindings}. */
+    @Test
+    void aComputedListNeedsNoDynamicStructure() throws Exception {
+        for (var isLocked : List.of(false, true)) {
+            var copy = withDefault(list("copy", "copy", text("name", "Name")), "people", isLocked);
+            var storedCopy = Map.<String, Object>of("copy", List.of(Map.of("name", "Kim", "ref", 2)));
+            // The rows of an open list that are not stored are part of the bindings.
+            for (var stored : isLocked ? List.of(Map.<String, Object>of(), storedCopy) : List.of(storedCopy)) {
+                for (var fields : List.<List<BaseFormElement>>of(List.of(table("people", "name"), text("city", "Ort"), copy), List.of(table("people", "name"), copy, text("city", "Ort")))) {
+                    var data = new HashMap<String, Object>(Map.of("people", List.of(Map.of("name", "Kim", "ref", 1)), "city", "Musterstadt"));
+                    data.putAll(stored);
+                    startRounds(data, fields);
+                    var view = staffView();
+                    assertNull(DataReviewBindings.of(view.data()));
+                    assertEquals(List.of("Kim"), DataReviewForm.rows(deriveStaffInputs(view, view.data()).getEffectiveValues().get("copy")).stream().map(row -> row.getValues().get("name")).toList());
+
+                    staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update, "city", "Neustadt"));
+                    participantRound(answer -> { });
+                    staffRound(EVENT_ACCEPT, update -> { });
+                    data.put("city", "Neustadt");
+                    data.putIfAbsent("copy", List.of(Map.of("name", "Kim")));
+                    assertEquals(json(data), json(task.getProcessData()));
+                }
+            }
+        }
+    }
+
     /** A record can contain more than the form shows, for example an internal note or a key of another system. */
     @Test
     void dataThatTheFormDoesNotShowStayOnTheServer() throws Exception {
