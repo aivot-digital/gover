@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
@@ -2054,7 +2055,8 @@ class ProcessNodeExecutionResultHandlerTest {
                 mock(UserDeputyService.class),
                 prosunaConfig,
                 mock(VDepartmentShadowedService.class), null,
-                mock(PaymentTransactionRepository.class)
+                mock(PaymentTransactionRepository.class),
+                mock(PaymentTaskAttemptService.class)
         );
     }
 

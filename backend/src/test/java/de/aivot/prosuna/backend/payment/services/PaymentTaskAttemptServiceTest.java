@@ -41,6 +41,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,6 +52,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -235,6 +237,54 @@ class PaymentTaskAttemptServiceTest {
         verify(transactions, never()).initiate(any(), any());
     }
 
+    /** Staff repeat an action of the same task if the message of the first one could not be sent. */
+    @ParameterizedTest
+    @CsvSource({"INITIAL,true", "PAYED,true", "FAILED,false", "CANCELED,false"})
+    void usesThePaymentThatTheTaskHasAlreadyRequested(XBezahldienstStatus status, boolean used) throws Exception {
+        var own = transaction("tx-1", status);
+        when(transactions.prepare(any(), any(), any())).thenReturn(payment("tx-2"));
+        when(transactions.initiate(any(), any())).thenReturn(payment("tx-2"));
+
+        var result = request(context(attempt(2L, null, "tx-1"), (nodeData, call) -> call.run(), Supplier::get));
+
+        assertNull(result.earlier());
+        assertEquals(used ? "tx-1" : "tx-2", result.transaction().getKey());
+        if (used) assertSame(own, result.transaction());
+        verify(transactions, times(used ? 0 : 1)).initiate(any(), any());
+    }
+
+    @Test
+    void requestsNoOtherPaymentUntilStaffHaveCheckedOneWithAnUnknownOutcome() throws Exception {
+        transaction("tx-1", XBezahldienstStatus.INITIAL).setPaymentInformation(null).setPaymentError("timeout");
+        var task = attempt(2L, null, "tx-1");
+
+        assertTrue(service.findExistingPayment(task).orElseThrow().isOutcomeUnknown());
+        var failure = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> request(context(task, (nodeData, call) -> call.run(), Supplier::get)));
+
+        assertTrue(failure.getMessage().contains("Request-ID „request-tx-1“"), failure.getMessage());
+        verify(transactions, never()).prepare(any(), any(), any());
+        verify(transactions, never()).store(any());
+        verify(transactions, never()).initiate(any(), any());
+    }
+
+    /** Both are paid in the second case. Staff are then told to refund the earlier payment. */
+    @ParameterizedTest
+    @CsvSource({"INITIAL,true", "PAYED,false"})
+    void prefersThePaidPaymentOfAnEarlierAttemptToAnOpenOneOfTheTask(XBezahldienstStatus own, boolean earlierUsed) {
+        var earlier = stored(attempt(1L, null, "tx-1"));
+        transaction("tx-1", XBezahldienstStatus.PAYED);
+        transaction("tx-2", own);
+        var task = attempt(2L, 1L, "tx-2");
+
+        var existing = service.findExistingPayment(task).orElseThrow();
+
+        assertEquals(earlierUsed ? "tx-1" : "tx-2", existing.transaction().getKey());
+        assertSame(earlierUsed ? earlier : null, existing.earlier() == null ? null : existing.earlier().attempt());
+        assertEquals(earlierUsed, service.isPaidByEarlierAttempt(task));
+        // Without a payment of its own, nobody can pay twice.
+        assertFalse(service.isPaidByEarlierAttempt(attempt(3L, 1L, null)));
+    }
+
     @Test
     void failuresOfTheProviderNameThePurposeAndWhetherTheOutcomeIsKnown() throws Exception {
         when(transactions.prepare(any(), any(), any())).thenReturn(payment("tx-1"));
@@ -254,6 +304,7 @@ class PaymentTaskAttemptServiceTest {
                 unanswered.getMessage());
 
         ProcessNodeExecutionInitContext<?> slow = mock(ProcessNodeExecutionInitContext.class);
+        when(slow.getThisTask()).thenReturn(attempt(1L, null, null));
         when(slow.runExternalCall(any(), any(), any(), any())).thenThrow(new TimeoutException(), new InterruptedException());
         var timeout = assertThrows(ProcessNodeExecutionExceptionTimeout.class, () -> request(slow));
         assertEquals(unanswered.getMessage(), timeout.getMessage());

@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.controllers;
 
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.process.entities.ProcessEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -61,6 +62,7 @@ class CustomerProcessInstanceViewControllerTest {
     private ThemeService themeService;
     private CustomerProcessInstanceViewController controller;
     private final ProcessTaskPaymentService payments = mock(ProcessTaskPaymentService.class);
+    private final PaymentTaskAttemptService paymentAttempts = mock(PaymentTaskAttemptService.class);
     private final ProcessInstanceAttachmentService attachments = mock(ProcessInstanceAttachmentService.class);
 
     @BeforeEach
@@ -123,7 +125,7 @@ class CustomerProcessInstanceViewControllerTest {
                 processService,
                 themeService,
                 assetService,
-                processSubmissionBindingService, payments, attachments
+                processSubmissionBindingService, payments, paymentAttempts, attachments
         );
     }
 
@@ -222,6 +224,22 @@ class CustomerProcessInstanceViewControllerTest {
         assertFalse(response.tasks().getFirst().paymentConfirmationAvailable());
         assertTrue(response.tasks().getLast().paymentConfirmationAvailable());
         assertEquals(List.of("third", "first"), accessKeys(controller.retrieve(INSTANCE_ACCESS_KEY, "first", SUBMISSION_SECRET)));
+    }
+
+    /** A later element or another browser only gets the task of its own link, so it learns nothing about the paid attempt. */
+    @ParameterizedTest
+    @CsvSource({"AwaitingPayment,true,true", "AwaitingPayment,false,false", "Executing,true,false", "Completed,true,false"})
+    void retrieveShouldReportAnEarlierPaymentWithoutTheSubmittingBrowser(ProcessTaskStatus status, boolean earlierPaid, boolean reported) throws ResponseException {
+        var current = createTask(10L, "current").setStatus(status).setRestartForTaskId(9L).setPreviousProcessNodeId(5);
+        when(processInstanceTaskService.retrieveByProcessInstanceIdAndAccessKey(instance.getId(), "current")).thenReturn(Optional.of(current));
+        when(paymentAttempts.isPaidByEarlierAttempt(current)).thenReturn(earlierPaid);
+
+        var tasks = controller.retrieve(INSTANCE_ACCESS_KEY, "current", null).tasks();
+
+        assertEquals(1, tasks.size());
+        assertEquals("current", tasks.getFirst().accessKey());
+        assertEquals(reported, tasks.getFirst().paymentReconciliationRequired());
+        assertFalse(tasks.getFirst().paymentConfirmationAvailable());
     }
 
     private ProcessInstanceTaskEntity mockAttemptsOfTheFirstTask() throws ResponseException {

@@ -49,8 +49,9 @@ public class ProcessTaskPaymentService {
             if (key == null) continue;
             switch (task.getStatus()) {
                 case Completed -> completed.add(key);
-                // Keep the original attempt stable across reads, even if a failed retry copied its runtime data.
-                case AwaitingPayment, Failed, Restarted, DeadlineExceeded -> attempts.merge(key, task.getId(), Long::min);
+                // Keep the original attempt stable across reads, even if a failed retry copied its runtime data. A task of
+                // staff refers to a payment if its dispatch failed.
+                case AwaitingPayment, AwaitingStaff, InProgress, Failed, Restarted, DeadlineExceeded -> attempts.merge(key, task.getId(), Long::min);
                 case Executing -> {
                     executing.add(task.getId());
                     attempts.merge(key, task.getId(), Long::min);

@@ -199,7 +199,7 @@ public class ProcessWorker {
     public void resumeLocked(@Nonnull Long instanceId, @Nonnull Long taskId) {
         var task = processInstanceTaskRepository.findById(taskId).orElse(null);
         // A payment can still have requested this during a staff action that then failed. Its task has returned to the
-        // staff member without the payment, so resuming it would fail the task.
+        // staff member, who decides how it continues. Repeating the action uses the payment and its current status.
         if (task == null || task.getStatus() == ProcessTaskStatus.AwaitingStaff || task.getStatus() == ProcessTaskStatus.InProgress) {
             return;
         }
@@ -676,14 +676,19 @@ public class ProcessWorker {
             if (staffCall != null && outcome.failure() == null) throw new UnusableStaffResultException(failure);
             logger.logException(failure);
             // Handling the result logged the message in this transaction, unless the failure comes from an earlier one.
-            logUnusedResult(outcome, task, logger, outcome.failure() == null);
+            logUnusedResult(outcome, task, logger, outcome.failure() == null, staffCall != null);
             instance.setStatus(instanceStatus);
             if (staffCall == null) {
                 failExecutionLocked(instance, task, logger);
             } else {
-                // Restores the data stored by the event, which includes the inputs but nothing that the call recorded.
+                // Restores the data stored by the event, which includes the inputs. Of what the call recorded, only the
+                // payment stays: repeating the action must not create another one before the first is resolved.
+                var runtimeData = new HashMap<>(pending.task().getRuntimeData());
+                for (var key : List.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID)) {
+                    if (task.getRuntimeData().get(key) != null) runtimeData.put(key, task.getRuntimeData().get(key));
+                }
                 processInstanceTaskRepository.save(task.setStatus(staffCall.previousStatus()).setUpdated(Instant.now())
-                        .setRuntimeData(pending.task().getRuntimeData()).setNodeData(pending.task().getNodeData()));
+                        .setRuntimeData(runtimeData).setNodeData(pending.task().getNodeData()));
                 processInstanceRepository.save(instance);
             }
         }
@@ -710,7 +715,7 @@ public class ProcessWorker {
 
     /** Tells staff what the task did outside Prosuna although its result is not used, because a repetition does it again. */
     private static void logUnusedResult(@Nonnull ExecutionOutcome<?> outcome, @Nonnull ProcessInstanceTaskEntity task,
-                                        @Nonnull ProcessNodeExecutionLogger logger, boolean messageLogged) {
+                                        @Nonnull ProcessNodeExecutionLogger logger, boolean messageLogged, boolean returnedToStaff) {
         if (outcome.result() != null && outcome.result().getSentCommunicationLog() != null) {
             if (!messageLogged) outcome.result().getSentCommunicationLog().run();
             logNotice(logger, "Nachricht trotz Fehler versendet", noticeDetails(task),
@@ -720,7 +725,9 @@ public class ProcessWorker {
         if (paymentRequestId(task) != null) {
             logNotice(logger, "Zahlung prüfen", noticeDetails(task),
                     ("Die Zahlung mit der Request-ID „%s“ kann beim Zahlungsanbieter bereits angelegt sein, obwohl die Aufgabe sie nicht übernommen hat. "
-                            + "Prüfen Sie dies dort, bevor Sie die Zahlung erneut anfordern.").formatted(paymentRequestId(task)));
+                            + (returnedToStaff
+                            ? "Die Aufgabe zeigt, ob sie diese Zahlung bei einer erneuten Ausführung verwendet oder ob Sie die Zahlung vorher beim Zahlungsanbieter prüfen müssen."
+                            : "Prüfen Sie dies dort, bevor Sie die Zahlung erneut anfordern.")).formatted(paymentRequestId(task)));
         }
     }
 
@@ -771,7 +778,7 @@ public class ProcessWorker {
                     attachments.deleteAttachmentsOfAttempt(task);
                 }
                 logger.logException(failure);
-                logUnusedResult(outcome, task, logger, false);
+                logUnusedResult(outcome, task, logger, false, false);
                 return failure;
             });
         } catch (ResponseException ignored) {
@@ -834,7 +841,7 @@ public class ProcessWorker {
                 message
         );
         // A conflict means that the task had ended before the request was sent.
-        if (!(failure instanceof ProcessNodeExecutionExceptionTaskConflict)) logUnusedResult(outcome, task, logger, false);
+        if (!(failure instanceof ProcessNodeExecutionExceptionTaskConflict)) logUnusedResult(outcome, task, logger, false, false);
         attachments.deleteAttachmentsOfAttempt(task);
     }
 

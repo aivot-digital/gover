@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.mail.services.ProcessTaskMailService;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -44,6 +45,7 @@ import de.aivot.prosuna.backend.utils.DatabaseFailureUtils;
 import de.aivot.prosuna.backend.utils.MapUtils;
 import de.aivot.prosuna.backend.utils.RandomUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -90,6 +92,7 @@ public class ProcessNodeExecutionResultHandler {
     private final UserDeputyService deputyService;
     private final ProsunaConfig prosunaConfig;
     private final PaymentTransactionRepository payments;
+    private final PaymentTaskAttemptService paymentAttempts;
 
     @Autowired
     public ProcessNodeExecutionResultHandler(ProcessAssignmentService assignmentService,
@@ -112,7 +115,8 @@ public class ProcessNodeExecutionResultHandler {
                                              ProsunaConfig prosunaConfig,
                                              VDepartmentShadowedService shadowedDepartmentService,
                                              ProcessTaskExecutionService execution,
-                                             PaymentTransactionRepository payments) {
+                                             PaymentTransactionRepository payments,
+                                             PaymentTaskAttemptService paymentAttempts) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
         this.communicationService = communicationService;
@@ -135,6 +139,7 @@ public class ProcessNodeExecutionResultHandler {
         this.prosunaConfig = prosunaConfig;
         this.execution = execution;
         this.payments = payments;
+        this.paymentAttempts = paymentAttempts;
     }
 
     /** Assignments that were stored shortly before a shutdown are still announced. */
@@ -255,6 +260,10 @@ public class ProcessNodeExecutionResultHandler {
                 additionalIdentities,
                 selectedDeadline
         );
+
+        if (executionResult instanceof ProcessNodeExecutionResultPaymentRequested paymentRequested) {
+            requireNoPaidEarlierAttempt(context.withResult(paymentRequested));
+        }
 
         // Customer assignments validate the new assignee before dispatching any communication.
         if (!(executionResult instanceof ProcessNodeExecutionResultTaskAssignedCustomer)) {
@@ -854,6 +863,23 @@ public class ProcessNodeExecutionResultHandler {
         if (hasPaymentEnded(context.result)) {
             workRequestService.enqueueResume(context.processInstance.getId(), context.processInstanceTask.getId());
         }
+    }
+
+    /**
+     * An earlier attempt can be paid while the provider creates the new payment. Nobody has been asked to pay the new one
+     * yet, so the task fails or returns to staff, and its next execution takes over the earlier payment. A confirmation
+     * takes the same instance lock, so none can be missed between this check and the message.
+     */
+    private void requireNoPaidEarlierAttempt(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context)
+            throws ProcessNodeExecutionException {
+        if (context.result.getSentCommunicationLog() != null || hasPaymentEnded(context.result)) return;
+        var earlier = paymentAttempts.findPaidEarlierAttempt(context.processInstanceTask).orElse(null);
+        if (earlier == null) return;
+        throw new ProcessNodeExecutionExceptionUnknown(
+                "Die Zahlung mit der Request-ID „%s“ aus einem früheren Versuch wurde inzwischen bestätigt. Deshalb wurde niemand zu einer neuen Zahlung aufgefordert. "
+                        + "Führen Sie die Aufgabe erneut aus, um die frühere Zahlung zu übernehmen.",
+                earlier.transaction().getPaymentRequest().getRequestId()
+        ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
     }
 
     /** The payment can already have ended while the task could not be resumed yet, or with the answer of the provider. */

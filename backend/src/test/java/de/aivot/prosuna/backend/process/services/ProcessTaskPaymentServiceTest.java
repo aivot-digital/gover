@@ -44,8 +44,8 @@ class ProcessTaskPaymentServiceTest {
     void onlyUnprocessedPaymentsRequireReview() {
         for (var status : ProcessTaskStatus.values()) {
             var paid = service.review(List.of(task.setStatus(status))).paid();
-            assertEquals(Set.of(ProcessTaskStatus.Executing, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.Failed,
-                    ProcessTaskStatus.Restarted, ProcessTaskStatus.DeadlineExceeded).contains(status)
+            assertEquals(Set.of(ProcessTaskStatus.Executing, ProcessTaskStatus.AwaitingPayment, ProcessTaskStatus.AwaitingStaff,
+                    ProcessTaskStatus.InProgress, ProcessTaskStatus.Failed, ProcessTaskStatus.Restarted, ProcessTaskStatus.DeadlineExceeded).contains(status)
                     ? Map.of(9L, transaction) : Map.of(), paid, status.name());
         }
         when(transaction.getStatus()).thenReturn(XBezahldienstStatus.INITIAL);
@@ -71,7 +71,7 @@ class ProcessTaskPaymentServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"AwaitingPayment", "DeadlineExceeded", "Failed", "Restarted"})
+    @EnumSource(value = ProcessTaskStatus.class, names = {"AwaitingPayment", "AwaitingStaff", "InProgress", "DeadlineExceeded", "Failed", "Restarted"})
     void onlyInitialTransactionsCanStillBePaidEvenWhenTheTaskHasEnded(ProcessTaskStatus status) {
         task.setStatus(status);
         for (var paymentStatus : List.of(XBezahldienstStatus.INITIAL, XBezahldienstStatus.CANCELED, XBezahldienstStatus.FAILED)) {

@@ -67,6 +67,7 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultNoop;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultPaymentRequested;
@@ -610,6 +611,84 @@ class PaymentRequestActionNodeV1Test {
         assertEquals("Bearbeitet {{ $.name }}", savedStaffData.getLiteral("subject"));
         assertEquals("Manuell **{{ $.name }}**", savedStaffData.getLiteral("body"));
         verify(paymentPayloadCreationService, never()).createRequest(any(), any(), any());
+    }
+
+    /** Sending the message failed after the payment was created, so the task has returned to staff. */
+    @ParameterizedTest
+    @CsvSource({
+            "INITIAL,Zahlung bereits angelegt,legt keine neue an",
+            "PAYED,Zahlung bereits bestätigt,versendet keine Nachricht",
+    })
+    void staffTask_SendsAgainWithThePaymentThatItHasAlreadyRequested(XBezahldienstStatus status, String title, String explanation) throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var configuration = nodeConfiguration(paymentConfig(paymentProviderKey), "manual");
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider(paymentProviderKey)));
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(paymentProviderKey, status)));
+        var task = returnedStaffTask();
+
+        var view = node.getStaffTaskView(staffContext(configuration, new ProcessExecutionData(), processInstance(recipientIdentity()), task));
+        var alert = view.layout().findChild("existing-payment", AlertContentElement.class).orElseThrow();
+        assertEquals(title, alert.getTitle());
+        assertTrue(alert.getText().contains("Request-ID „request-1“") && alert.getText().contains(explanation), alert.getText());
+        assertEquals(List.of("send"), view.events().stream().map(TaskViewEvent::event).toList());
+
+        var result = assertInstanceOf(ProcessNodeExecutionResultPaymentRequested.class, sendAgain(configuration, task, "send"));
+
+        assertEquals("tx-1", result.getTransactionKey());
+        assertEquals("tx-1", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        verify(paymentTransactionService, never()).store(any());
+        verify(paymentTransactionService, never()).initiate(any(), any());
+    }
+
+    @Test
+    void staffTask_RequestsAnotherPaymentOnlyAfterStaffHaveCheckedTheUnansweredOne() throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var configuration = nodeConfiguration(paymentConfig(paymentProviderKey), "manual");
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider(paymentProviderKey)));
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(
+                paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL).setPaymentInformation(null)));
+        var task = returnedStaffTask();
+
+        var view = node.getStaffTaskView(staffContext(configuration, new ProcessExecutionData(), processInstance(recipientIdentity()), task));
+        var alert = view.layout().findChild("existing-payment", AlertContentElement.class).orElseThrow();
+        assertEquals("Zahlung beim Zahlungsanbieter prüfen", alert.getTitle());
+        assertTrue(alert.getText().contains("Request-ID „request-1“"), alert.getText());
+        assertEquals(List.of(new TaskViewEvent("Nach Prüfung erneut versenden", "send-after-review:request-1")), view.events());
+
+        // A page that was opened before only knows the other event.
+        assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> sendAgain(configuration, task, "send"));
+        assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> sendAgain(configuration, task, "send-after-review:request-0"));
+        for (var outdated : List.of("send", "send-after-review:request-0")) {
+            var conflict = node.unavailableStaffTaskEvent(outdated, new AuthoredElementValues());
+            assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+            assertTrue(conflict.getMessage().startsWith("Der Stand der Zahlung"), conflict.getMessage());
+        }
+        verify(paymentTransactionService, never()).prepare(any(), any(), any());
+
+        var prepared = new PaymentTransactionEntity().setKey("tx-2").setPaymentRequest(paymentRequest());
+        when(paymentTransactionService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(paymentTransactionService.initiate(any(), same(prepared))).thenReturn(
+                paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL).setKey("tx-2"));
+        var result = assertInstanceOf(ProcessNodeExecutionResultPaymentRequested.class, sendAgain(configuration, task, "send-after-review:request-1"));
+
+        assertEquals("tx-2", result.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+        verify(paymentTransactionService).initiate(any(), any());
+    }
+
+    private static ProcessInstanceTaskEntity returnedStaffTask() {
+        return task(Map.of(
+                PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload(),
+                PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1",
+                PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, "request-1"
+        ), Map.of(), Map.of()).setStatus(ProcessTaskStatus.AwaitingStaff);
+    }
+
+    private ProcessNodeExecutionResult sendAgain(PaymentRequestActionNodeV1.PaymentRequestActionNodeConfig configuration,
+                                                 ProcessInstanceTaskEntity task, String event) throws Exception {
+        var instance = processInstance(recipientIdentity());
+        var result = assertInstanceOf(ProcessNodeExecutionResultExternalCall.class, node.onEventFromStaffTaskView(
+                staffContext(configuration, new ProcessExecutionData(), instance, task), authored("subject", "Betreff", "body", "Inhalt"), event).orElseThrow());
+        return result.getCall().run(context(configuration, new ProcessExecutionData(), instance, task.setRuntimeData(result.getRuntimeData())));
     }
 
     /** The task can wait for staff for days, and the link of the earlier attempt can be paid meanwhile. */
@@ -1192,6 +1271,51 @@ class PaymentRequestActionNodeV1Test {
         assertEquals(replaced, layout.findChild("replaced-payment", AlertContentElement.class).isPresent());
         assertEquals(!replaced && payment == XBezahldienstStatus.INITIAL, layout.findChild("pay", LinkButtonContentElement.class).isPresent());
         assertEquals(payment == XBezahldienstStatus.PAYED, layout.findChild("download", LinkButtonContentElement.class).isPresent());
+    }
+
+    /** The recipient of a later element only holds this link, so the page must not depend on knowing the earlier attempt. */
+    @ParameterizedTest
+    @CsvSource({"PAYED,true", "INITIAL,false"})
+    void customerTaskView_OffersNoOpenPaymentOnceAnEarlierAttemptIsPaid(XBezahldienstStatus earlier, boolean suppressed) throws Exception {
+        var paymentProviderKey = UUID.randomUUID();
+        var transaction = paymentTransaction(paymentProviderKey, XBezahldienstStatus.INITIAL).setKey("tx-2");
+        transaction.getPaymentInformation().setTransactionRedirectUrl(java.net.URI.create("https://payment.example/tx-2"));
+        when(paymentTransactionService.retrieve("tx-2")).thenReturn(Optional.of(transaction));
+        when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(paymentTransaction(paymentProviderKey, earlier)));
+        when(processInstanceTaskRepository.findById(TASK_ID - 1)).thenReturn(Optional.of(
+                task(Map.of(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-1"), Map.of(), Map.of())
+                        .setId(TASK_ID - 1).setAccessKey("earlier-access").setStatus(ProcessTaskStatus.Restarted)));
+        var paymentProvider = paymentProvider(paymentProviderKey);
+        when(paymentProviderRepository.findById(paymentProviderKey)).thenReturn(Optional.of(paymentProvider));
+        var paymentProviderDefinition = mock(PaymentProviderDefinition.class);
+        when(paymentProviderDefinition.getProviderName()).thenReturn("Testprovider");
+        when(paymentProviderDefinitionsService.getProviderDefinition(
+                paymentProvider.getPaymentProviderDefinitionKey(),
+                paymentProvider.getPaymentProviderDefinitionVersion()
+        )).thenReturn(Optional.of(paymentProviderDefinition));
+
+        var layout = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
+                logger(),
+                processNode(),
+                processInstance(recipientIdentity()),
+                task(Map.of(
+                        PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, "tx-2",
+                        PaymentTaskRuntimeDataKeys.PAYMENT_PAYLOAD, paymentPayload()
+                ), Map.of(), Map.of()).setRestartForTaskId(TASK_ID - 1).setStatus(ProcessTaskStatus.AwaitingPayment),
+                null,
+                null,
+                nodeConfiguration(paymentConfig(paymentProviderKey), "automatic"),
+                null
+        )).layout();
+
+        var alert = layout.findChild("replaced-payment", AlertContentElement.class);
+        assertEquals(suppressed, alert.isPresent());
+        assertEquals(!suppressed, layout.findChild("pay", LinkButtonContentElement.class).isPresent());
+        if (suppressed) {
+            assertEquals("Bitte bezahlen Sie nicht erneut", alert.orElseThrow().getTitle());
+            // Whoever holds this link may not be the person who has paid.
+            assertFalse(JsonMapperTestUtils.createMapper().writeValueAsString(layout).contains("earlier-access"));
+        }
     }
 
     @Test

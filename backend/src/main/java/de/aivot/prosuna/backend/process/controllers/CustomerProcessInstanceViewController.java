@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.controllers;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.openApi.OpenApiConstants;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
@@ -49,6 +50,7 @@ public class CustomerProcessInstanceViewController {
     private final ProcessService processService;
     private final ThemeService themeService;
     private final ProcessTaskPaymentService payments;
+    private final PaymentTaskAttemptService paymentAttempts;
     private final AssetService assetService;
     private final ProcessSubmissionBindingService processSubmissionBindingService;
     private final ProcessInstanceAttachmentService attachments;
@@ -61,8 +63,10 @@ public class CustomerProcessInstanceViewController {
                                                  AssetService assetService,
                                                  ProcessSubmissionBindingService processSubmissionBindingService,
                                                  @Nonnull ProcessTaskPaymentService payments,
+                                                 @Nonnull PaymentTaskAttemptService paymentAttempts,
                                                  @Nonnull ProcessInstanceAttachmentService attachments) {
         this.payments = payments;
+        this.paymentAttempts = paymentAttempts;
         this.attachments = attachments;
         this.processInstanceService = processInstanceService;
         this.processInstanceTaskService = processInstanceTaskService;
@@ -81,6 +85,8 @@ public class CustomerProcessInstanceViewController {
                     "instance, its first task. If that task was restarted, its latest attempt is listed first, followed " +
                     "by earlier attempts with a payment confirmation. The tasks of other participants are never listed. " +
                     "paymentConfirmationAvailable indicates a read-only PDF download for the original payment link. " +
+                    "paymentReconciliationRequired indicates that an earlier attempt of a task that waits for its payment " +
+                    "was already paid, so nobody should pay again. The earlier attempt is only listed as described above. " +
                     "submissionCopyAvailable indicates that the PDF copy of the submitted form can be downloaded."
     )
     public ProcessInstanceStatusResponse retrieve(
@@ -105,6 +111,7 @@ public class CustomerProcessInstanceViewController {
                 .map(task -> ProcessInstanceTaskStatusResponse.of(
                         task,
                         payments.hasPaymentConfirmation(instance, task),
+                        task.getStatus() == ProcessTaskStatus.AwaitingPayment && paymentAttempts.isPaidByEarlierAttempt(task),
                         // The copy is the only attachment that the first task stores under its own ID.
                         task.getPreviousProcessNodeId() == null && attachments.hasAvailableAttachmentsOfTask(task.getId())
                 ))
@@ -206,13 +213,14 @@ public class CustomerProcessInstanceViewController {
             @Nullable
             String statusOverride,
             boolean paymentConfirmationAvailable,
+            boolean paymentReconciliationRequired,
             boolean submissionCopyAvailable
     ) {
         @Nonnull
         public static ProcessInstanceTaskStatusResponse of(@Nonnull ProcessInstanceTaskEntity task, boolean paymentConfirmationAvailable,
-                                                           boolean submissionCopyAvailable) {
+                                                           boolean paymentReconciliationRequired, boolean submissionCopyAvailable) {
             return new ProcessInstanceTaskStatusResponse(task.getAccessKey(), task.getStatus(),
-                    task.getStatusOverride(), paymentConfirmationAvailable, submissionCopyAvailable);
+                    task.getStatusOverride(), paymentConfirmationAvailable, paymentReconciliationRequired, submissionCopyAvailable);
         }
     }
 }

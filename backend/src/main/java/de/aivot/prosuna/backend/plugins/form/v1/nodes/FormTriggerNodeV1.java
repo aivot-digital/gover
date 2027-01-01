@@ -859,7 +859,7 @@ public class FormTriggerNodeV1 implements ProcessNodeDefinition<FormTriggerConfi
         var transaction = paymentTransactionService
                 .retrieve(String.valueOf(paymentTransactionKey));
 
-        var replacedView = transaction.map(payment -> PaymentTaskAttemptService.replacedPaymentView(context, payment)).orElse(null);
+        var replacedView = transaction.map(payment -> paymentTaskAttemptService.replacedPaymentView(context, payment)).orElse(null);
         if (replacedView != null) {
             return replacedView;
         }

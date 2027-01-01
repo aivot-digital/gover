@@ -43,10 +43,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
- * Requests the payment of a task and finds payments of earlier attempts of a rerun task.
+ * Requests the payment of a task and finds payments that the task or its earlier attempts requested before.
  *
  * <p>A task can fail after its payment succeeded, e.g. while the payment confirmation is processed. Rerunning the task
- * must not ask the customer to pay again for the same request.
+ * must not ask the customer to pay again for the same request. The same applies if staff repeat an action of a task.
  */
 @Service
 public class PaymentTaskAttemptService {
@@ -69,6 +69,37 @@ public class PaymentTaskAttemptService {
                 .findFirst();
     }
 
+    /**
+     * Finds the payment that a task uses instead of requesting a new one: the one that an action of this task has already
+     * requested, or the paid one of an earlier attempt. If the outcome of its own request is unknown, the task can neither
+     * use this payment nor request another one until staff have checked it and removed the reference from the task.
+     */
+    @Nonnull
+    public Optional<RequestedPayment> findExistingPayment(@Nonnull ProcessInstanceTaskEntity task) {
+        var own = findPayment(task).map(transaction -> new RequestedPayment(transaction, null));
+        // Staff are told to refund the earlier payment once the new one is confirmed.
+        if (own.isPresent() && own.get().transaction().getStatus() == XBezahldienstStatus.PAYED) return own;
+        return findPaidEarlierAttempt(task)
+                .map(earlier -> new RequestedPayment(earlier.transaction(), earlier))
+                // Nobody can pay a failed or cancelled payment anymore.
+                .or(() -> own.filter(payment -> payment.transaction().getStatus() == XBezahldienstStatus.INITIAL));
+    }
+
+    /**
+     * Whether an earlier attempt of the task was paid while its own payment is still open. Nobody should pay that one,
+     * because the task would be paid twice.
+     */
+    public boolean isPaidByEarlierAttempt(@Nonnull ProcessInstanceTaskEntity task) {
+        return findPayment(task).filter(own -> own.getStatus() == XBezahldienstStatus.INITIAL).isPresent()
+                && findPaidEarlierAttempt(task).isPresent();
+    }
+
+    @Nonnull
+    private Optional<PaymentTransactionEntity> findPayment(@Nonnull ProcessInstanceTaskEntity task) {
+        var transactionKey = task.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY);
+        return transactionKey == null ? Optional.empty() : transactions.retrieve(String.valueOf(transactionKey));
+    }
+
     /** Returns the earlier attempts that have a payment, latest first. */
     @Nonnull
     private List<PaidAttempt> findEarlierAttempts(@Nonnull ProcessInstanceTaskEntity task) {
@@ -83,11 +114,7 @@ public class PaymentTaskAttemptService {
                     || !Objects.equals(attempt.getProcessNodeId(), task.getProcessNodeId())) {
                 break;
             }
-            var transactionKey = attempt.getRuntimeData().get(PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY);
-            if (transactionKey != null) {
-                transactions.retrieve(String.valueOf(transactionKey))
-                        .ifPresent(transaction -> attempts.add(new PaidAttempt(attempt, transaction)));
-            }
+            findPayment(attempt).ifPresent(transaction -> attempts.add(new PaidAttempt(attempt, transaction)));
             attemptId = attempt.getRestartForTaskId();
         }
         return attempts;
@@ -137,9 +164,9 @@ public class PaymentTaskAttemptService {
     }
 
     /**
-     * Creates the payment of a task at the provider, unless an earlier attempt has been paid meanwhile. The task refers
-     * to the payment before the provider is called, so staff can look for it if the call is interrupted, and
-     * notifications of the provider find the task.
+     * Creates the payment of a task at the provider, unless {@link #findExistingPayment} finds one that the task uses
+     * instead. The task refers to the payment before the provider is called, so staff can look for it if the call is
+     * interrupted, and notifications of the provider find the task.
      *
      * @param nodeData       creates the node data to store with the payment before the call
      * @param failureMessage what staff see if the provider did not create the payment
@@ -151,6 +178,14 @@ public class PaymentTaskAttemptService {
                                            @Nonnull String redirectUrl,
                                            @Nonnull Function<PaymentTransactionEntity, Map<String, Object>> nodeData,
                                            @Nonnull String failureMessage) throws ProcessNodeExecutionException {
+        var existing = findExistingPayment(context.getThisTask()).orElse(null);
+        if (existing != null) {
+            if (!existing.isOutcomeUnknown()) return existing;
+            throw new ProcessNodeExecutionExceptionUnknown(
+                    "Es ist nicht bekannt, ob die Zahlung mit der Request-ID „%s“ beim Zahlungsanbieter angelegt wurde. Prüfen Sie dies dort, bevor Sie eine neue Zahlung anfordern.",
+                    existing.transaction().getPaymentRequest().getRequestId()
+            );
+        }
         try {
             var prepared = transactions.prepare(provider, payload, redirectUrl);
             var earlier = new AtomicReference<PaidAttempt>();
@@ -182,23 +217,30 @@ public class PaymentTaskAttemptService {
     }
 
     /**
-     * Returns what participants see instead of the open payment of a replaced attempt, or null if the payment may be shown.
-     * The new attempt can request its own payment, so nobody should pay the earlier one anymore. A failed task still
-     * offers its payment, because nothing else has been requested yet and the next attempt takes over a confirmed one.
+     * Returns what participants see instead of an open payment that nobody should pay anymore, or null if the payment may
+     * be shown. This applies to the payment of a replaced attempt, because the new one can request its own, and to the
+     * payment of a new attempt once an earlier one was paid. A failed task still offers its payment, because nothing else
+     * has been requested yet and the next attempt takes over a confirmed one.
      */
     @Nullable
-    public static ProcessNodeCustomerView replacedPaymentView(@Nonnull ProcessNodeExecutionContextUICustomer<?> context,
-                                                              @Nonnull PaymentTransactionEntity transaction) {
-        if (context.getThisTask().getStatus() != ProcessTaskStatus.Restarted || transaction.getStatus() != XBezahldienstStatus.INITIAL) {
+    public ProcessNodeCustomerView replacedPaymentView(@Nonnull ProcessNodeExecutionContextUICustomer<?> context,
+                                                       @Nonnull PaymentTransactionEntity transaction) {
+        if (transaction.getStatus() != XBezahldienstStatus.INITIAL) return null;
+        var alert = new AlertContentElement().setAlertType(AlertType.Warning);
+        if (context.getThisTask().getStatus() == ProcessTaskStatus.Restarted) {
+            alert.setTitle("Zahlungsaufforderung nicht mehr aktuell")
+                    .setText("Bitte bezahlen Sie nicht mehr über diese Seite. Wenn weiterhin eine Zahlung erforderlich ist, finden Sie den neuen Link "
+                            + "in der neuesten Nachricht zu Ihrem Vorgang oder auf der Seite, die Sie nach der Übermittlung Ihrer Angaben gesehen haben. "
+                            + "Wenn Sie bereits bezahlt haben oder keinen neuen Link finden, wenden Sie sich bitte an die verantwortliche Stelle. "
+                            + "Öffnen Sie „Hilfe“ am Ende der Seite. Dort finden Sie die Kontaktinformationen.");
+        } else if (findPaidEarlierAttempt(context.getThisTask()).isPresent()) {
+            // The link to the earlier receipt stays with its own access key, which the holder of this one may not know.
+            alert.setTitle("Bitte bezahlen Sie nicht erneut")
+                    .setText("Eine frühere Zahlung für diese Aufgabe wurde bereits bestätigt. Bitte wenden Sie sich an die verantwortliche Stelle, "
+                            + "damit sie die Zahlung zuordnen kann. Öffnen Sie „Hilfe“ am Ende der Seite. Dort finden Sie die Kontaktinformationen.");
+        } else {
             return null;
         }
-        var alert = new AlertContentElement()
-                .setTitle("Zahlungsaufforderung nicht mehr aktuell")
-                .setText("Bitte bezahlen Sie nicht mehr über diese Seite. Wenn weiterhin eine Zahlung erforderlich ist, finden Sie den neuen Link "
-                        + "in der neuesten Nachricht zu Ihrem Vorgang oder auf der Seite, die Sie nach der Übermittlung Ihrer Angaben gesehen haben. "
-                        + "Wenn Sie bereits bezahlt haben oder keinen neuen Link finden, wenden Sie sich bitte an die verantwortliche Stelle. "
-                        + "Öffnen Sie „Hilfe“ am Ende der Seite. Dort finden Sie die Kontaktinformationen.")
-                .setAlertType(AlertType.Warning);
         alert.setId("replaced-payment");
         var layout = new GroupLayoutElement();
         layout.setId("replaced-payment-view");
@@ -231,8 +273,12 @@ public class PaymentTaskAttemptService {
                               @Nonnull PaymentTransactionEntity transaction) {
     }
 
-    /** @param earlier the paid attempt whose payment the task uses, or null if a new payment was created */
+    /** @param earlier the paid attempt whose payment the task uses, or null if this task requested the payment itself */
     public record RequestedPayment(@Nonnull PaymentTransactionEntity transaction,
                                    @Nullable PaidAttempt earlier) {
+        /** The provider can have created the payment without an answer that has arrived, so staff have to check it there. */
+        public boolean isOutcomeUnknown() {
+            return transaction.getPaymentInformation() == null;
+        }
     }
 }

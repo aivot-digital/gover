@@ -39,7 +39,7 @@ The node invites a customer and waits until they submit data or pay. Customer ta
 5. **Payment variant:**
    - Follow `PaymentRequestActionNodeV1` for the payment view. Use the shorter view overload only when access via the task link is sufficient for the data shown.
    - The node runs outside the transaction, see „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md). `init` returns `PaymentRequested`, and the platform sets `AwaitingPayment`. A staff event returns `ProcessNodeExecutionResultExternalCall`, whose call returns `PaymentRequested`.
-   - Create the payment with `PaymentTaskAttemptService.requestPayment(...)`. It stores the payment key on the task before it calls the provider. If an earlier attempt was paid meanwhile, it creates no payment and returns that attempt as `earlier`: complete the task with it.
+   - Create the payment with `PaymentTaskAttemptService.requestPayment(...)`. It stores the payment key on the task before it calls the provider. If an earlier attempt was paid meanwhile, it creates no payment and returns that attempt as `earlier`: complete the task with it. If staff repeat an event of the same task, it returns the payment that the task has already requested. While the outcome of that request is unknown, it refuses to create another one until staff have checked the payment, see `development/GUIDELINES.md`.
    - `resume` reads the transaction:
      - `INITIAL`: return `Noop`.
      - Paid: return `TaskCompleted` via `paid` with the payment details in `nodeData`.

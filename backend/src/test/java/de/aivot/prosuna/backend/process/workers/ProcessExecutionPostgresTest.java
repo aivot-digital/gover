@@ -66,6 +66,7 @@ import de.aivot.prosuna.backend.models.config.GotenbergConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
 import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentProviderDefinition;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
@@ -472,8 +473,11 @@ class ProcessExecutionPostgresTest {
         when(processes.retrieve(processId)).thenReturn(Optional.of(new ProcessEntity().setId(processId).setDepartmentId(1)));
         var departments = mock(DepartmentService.class);
         when(departments.retrieve(1)).thenReturn(Optional.of(new DepartmentEntity()));
+        var paymentTransactions = mock(PaymentTransactionService.class);
+        when(paymentTransactions.retrieve(anyString())).thenAnswer(call -> storedPayments.findById(call.getArgument(0)));
         handler = new ProcessNodeExecutionResultHandler(assignments, requestService, communication, instances, null, tasks, edges, users, mails,
-                nodes, definitions, processes, departments, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null, execution, paymentRows);
+                nodes, definitions, processes, departments, null, nodeService, time, attachments, mock(UserDeputyService.class), null, null, execution, paymentRows,
+                new PaymentTaskAttemptService(tasks, paymentTransactions));
         worker = new ProcessWorker(instances, nodes, definitions, tasks, handler, data,
                 new ProcessNodeExecutionLoggerFactory(events, null), nodeService, execution, attachments);
         worker.storeRetryDelays = List.of(Duration.ofMillis(10), Duration.ofMillis(10));
@@ -2800,20 +2804,38 @@ class ProcessExecutionPostgresTest {
                 "select distinct triggering_user_id::text from process_instance_events where process_instance_id = ? and is_history_relevant", String.class, id));
     }
 
+    /** The provider can have created the payment in each case, so a repetition must not create another one on its own. */
     @ParameterizedTest
     @ValueSource(strings = {"provider", "provider while locked", "message", "unexpected"})
     void failedStaffActionReturnsTheTaskWithItsInputs(String failure) throws Exception {
-        slow.paymentKey = "zahlung-1";
-        slow.result = paymentRequested();
-        switch (failure) {
-            case "message" -> doThrow(new CommunicationException("unavailable")).when(communication).sendMessageToEmail(anyString(), any());
-            case "unexpected" -> slow.beforeOutcome = () -> { throw new IllegalStateException("unexpected"); };
-            default -> slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Zahlungsanbieter ist nicht erreichbar.");
+        var outcomeKnown = !failure.startsWith("provider");
+        var definition = mock(PaymentProviderDefinition.class);
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenAnswer(call -> {
+            var request = new XBezahldienstePaymentRequest();
+            request.setRandomRequestId();
+            return request;
+        });
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            slow.entered.release();
+            awaitLatch(slow.answer);
+            if (!outcomeKnown) throw new PaymentException("Der Zahlungsanbieter ist nicht erreichbar.");
+            return paymentAnswer(XBezahldienstStatus.INITIAL);
+        });
+        var requestPayment = requestPayment(paymentProvider(), definition);
+        var message = paymentRequested().getCommunicationRequest();
+        slow.staffCall = context -> {
+            var result = requestPayment.run(context).setCommunicationRequest(message);
+            if (failure.equals("unexpected")) throw new IllegalStateException("unexpected");
+            return result;
+        };
+        if (failure.equals("message")) {
+            doThrow(new CommunicationException("unavailable")).when(communication).sendMessageToEmail(anyString(), any());
         }
         var id = staffTask();
         var sending = send(id);
         assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
-        assertEquals("zahlung-1", storedPaymentKey(id));
+        var payment = storedPayments.findById(storedPaymentKey(id)).orElseThrow();
+        var requestId = payment.getPaymentRequest().getRequestId();
         var locked = failure.endsWith("locked");
         if (locked) intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
 
@@ -2822,9 +2844,11 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(locked ? ProcessInstanceStatus.Locked : ProcessInstanceStatus.Running, instanceStatus(id));
-        // A later end of the failed payment must not end the open task, so the task no longer refers to it.
-        assertEquals(List.of("{\"inputs\": \"Entwurf\"}"), runtimeData(id));
-        assertNotice(id, "Zahlung prüfen", "mit der Request-ID „anfrage-1“");
+        // Of what the call recorded, only the payment stays.
+        var returned = tasks.findById(taskId(id)).orElseThrow();
+        assertEquals(Map.of("inputs", "Entwurf", PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY, payment.getKey(),
+                PaymentTaskRuntimeDataKeys.PAYMENT_REQUEST_ID, requestId), returned.getRuntimeData());
+        assertNotice(id, "Zahlung prüfen", "mit der Request-ID „" + requestId + "“");
         assertEquals(1, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", Integer.class, id));
 
         if (locked) return;
@@ -2835,11 +2859,32 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
 
-        slow.failure = null;
-        slow.beforeOutcome = () -> {};
         reset(communication);
+        slow.staffCall = context -> requestPayment.run(context).setCommunicationRequest(message);
+        if (!outcomeKnown) {
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(send(id)).getStatus());
+            assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+            verify(definition, times(1)).initiatePayment(any(), any(), any());
+            verify(communication, never()).sendMessageToEmail(anyString(), any());
+
+            // The element removes the reference once staff have confirmed that they checked the payment.
+            sql.update("update process_instance_tasks set runtime_data = '{}' where id = ?", taskId(id));
+            doReturn(paymentAnswer(XBezahldienstStatus.INITIAL)).when(definition).initiatePayment(any(), any(), any());
+        }
         send(id).get(10, TimeUnit.SECONDS);
+
         assertEquals(List.of(ProcessTaskStatus.AwaitingPayment), taskStatuses(id));
+        verify(definition, times(outcomeKnown ? 1 : 2)).initiatePayment(any(), any(), any());
+        assertEquals(outcomeKnown, payment.getKey().equals(storedPaymentKey(id)));
+        verify(communication, times(1)).sendMessageToEmail(anyString(), any());
+    }
+
+    private static XBezahldienstePaymentTransaction paymentAnswer(XBezahldienstStatus status) {
+        var information = new XBezahldienstePaymentInformation();
+        information.setStatus(status);
+        var answer = new XBezahldienstePaymentTransaction();
+        answer.setPaymentInformation(information);
+        return answer;
     }
 
     @Test
@@ -2970,19 +3015,11 @@ class ProcessExecutionPostgresTest {
     @Test
     void earlierPaymentConfirmedWhileTheNewOneIsReservedIsUsedInstead() throws Exception {
         var provider = paymentProvider();
-        var id = staffTask();
-        var earlier = taskId(id);
-        sql.update("update process_instance_tasks set status = ?, runtime_data = '{\"" + PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY
-                + "\": \"erste-zahlung\"}' where id = ?", ProcessTaskStatus.Restarted.getDatabaseValue(), earlier);
-        sql.update("insert into payment_transactions (key, payment_provider_key, payment_request, payment_information, redirect_url, created, updated) "
-                + "values ('erste-zahlung', ?, '{\"requestId\": \"anfrage-1\"}', '{\"status\": \"INITIAL\"}', '', now(), now())", provider.getKey());
-        sql.update("insert into process_instance_tasks (access_key, process_instance_id, process_id, process_version, process_node_id, status, started, assigned_user_id, restart_for_task_id) "
-                + "select gen_random_uuid()::text, process_instance_id, process_id, process_version, process_node_id, ?, now(), assigned_user_id, id "
-                + "from process_instance_tasks where id = ?", ProcessTaskStatus.AwaitingStaff.getDatabaseValue(), earlier);
+        var id = staffTaskAfterAnOpenPayment(provider);
         var confirmation = new AtomicReference<Future<?>>();
         var definition = mock(PaymentProviderDefinition.class);
         when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenAnswer(call -> {
-            confirmation.set(changeUntilAwaited("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'erste-zahlung'",
+            confirmation.set(changeUntilAwaited("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'erste-zahlung-" + id + "'",
                     "select id from process_instances where id = " + id + " for update"));
             var request = new XBezahldienstePaymentRequest();
             request.setRandomRequestId();
@@ -2997,9 +3034,42 @@ class ProcessExecutionPostgresTest {
         verify(communication, never()).sendMessageToEmail(anyString(), any());
         assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
         // Nothing remains of the new payment, which staff would have to look for at the provider.
-        assertEquals(List.of("erste-zahlung"), sql.queryForList("select key from payment_transactions where payment_provider_key = ?", String.class, provider.getKey()));
+        assertEquals(List.of("erste-zahlung-" + id), sql.queryForList("select key from payment_transactions where payment_provider_key = ?", String.class, provider.getKey()));
         assertEquals(List.of(), sql.queryForList("select id from process_instance_tasks where id = ? and jsonb_exists(runtime_data, ?)",
                 Long.class, taskId(id), PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY));
+    }
+
+    /** The earlier payment is confirmed while the provider creates the new one, so nobody may be asked to pay that one. */
+    @Test
+    void nobodyIsAskedToPayAgainOnceAnEarlierPaymentIsConfirmedDuringTheCall() throws Exception {
+        var provider = paymentProvider();
+        var id = staffTaskAfterAnOpenPayment(provider);
+        var definition = mock(PaymentProviderDefinition.class);
+        var request = new XBezahldienstePaymentRequest();
+        request.setRandomRequestId();
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenReturn(request);
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            sql.update("update payment_transactions set payment_information = '{\"status\": \"PAYED\"}' where key = 'erste-zahlung-" + id + "'");
+            return paymentAnswer(XBezahldienstStatus.INITIAL);
+        });
+        var requestPayment = requestPayment(provider, definition);
+        var message = paymentRequested().getCommunicationRequest();
+        slow.staffCall = context -> requestPayment.run(context) instanceof ProcessNodeExecutionResultPaymentRequested requested
+                ? requested.setCommunicationRequest(message) : ProcessNodeExecutionResultTaskCompleted.of("default");
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(send(id)).getStatus());
+
+        verify(communication, never()).sendMessageToEmail(anyString(), any());
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+        assertNotice(id, "Prozessausführungsfehler", "Die Zahlung mit der Request-ID „anfrage-1“ aus einem früheren Versuch wurde inzwischen bestätigt.");
+        // Staff have to cancel the new payment at the provider.
+        assertNotice(id, "Zahlung prüfen", "mit der Request-ID „" + request.getRequestId() + "“");
+
+        send(id).get(10, TimeUnit.SECONDS);
+
+        assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed), taskStatuses(id));
+        verify(definition, times(1)).initiatePayment(any(), any(), any());
+        verify(communication, never()).sendMessageToEmail(anyString(), any());
     }
 
     private PaymentProviderEntity paymentProvider() {
@@ -3019,7 +3089,8 @@ class ProcessExecutionPostgresTest {
         when(configurations.deriveConfiguration(provider, definition)).thenReturn(configuration);
         var definitions = mock(PaymentProviderDefinitionsService.class);
         when(definitions.getProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
-        var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(), mock(ProsunaConfig.class), storedPayments,
+        var listener = new FormPaymentTransactionChangeListener(tasks, requestService, new ProcessNodeExecutionLoggerFactory(events, null), instances);
+        var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(listener), mock(ProsunaConfig.class), storedPayments,
                 mock(AuditService.class, RETURNS_DEEP_STUBS), definitions, mock(PaymentProviderRepository.class),
                 configurations, transactions, new SimpleMeterRegistry()));
         return context -> {
@@ -3108,6 +3179,32 @@ class ProcessExecutionPostgresTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /** The termination sees no payment yet, and the provider sends no other notification for a payment it reports as paid at once. */
+    @Test
+    void directConfirmationAfterTheTerminationLeavesTheRefundNotice() throws Exception {
+        var definition = mock(PaymentProviderDefinition.class);
+        var request = new XBezahldienstePaymentRequest();
+        request.setRandomRequestId();
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenReturn(request);
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            slow.entered.release();
+            awaitLatch(slow.answer);
+            return paymentAnswer(XBezahldienstStatus.PAYED);
+        });
+        slow.staffCall = requestPayment(paymentProvider(), definition);
+        var id = staffTask();
+        var sending = send(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+
+        slow.answer.countDown();
+        assertEquals(HttpStatus.CONFLICT, failureOf(sending).getStatus());
+
+        assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
+        assertEquals(List.of("Vorgang manuell beendet", "Zahlung für beendete Aufgabe eingegangen", "Ergebnis nicht übernommen", "Zahlung prüfen"), historyTitles(id));
+        assertEquals(0, resumeRequests(id));
     }
 
     /** The confirmation finds a running instance, and ending the instance removes the request to resume the task. */
@@ -3223,6 +3320,20 @@ class ProcessExecutionPostgresTest {
         sql.update("insert into process_instance_tasks (access_key, process_instance_id, process_id, process_version, process_node_id, status, started, assigned_user_id) "
                 + "values (gen_random_uuid()::text, ?, ?, 1, ?, ?, now() - interval '3 days', ?::uuid)",
                 id, processId, slowNodeId, ProcessTaskStatus.AwaitingStaff.getDatabaseValue(), userId);
+        return id;
+    }
+
+    /** An open task whose restarted predecessor has requested a payment that can still be paid. */
+    private long staffTaskAfterAnOpenPayment(PaymentProviderEntity provider) {
+        var id = staffTask();
+        var earlier = taskId(id);
+        sql.update("update process_instance_tasks set status = ?, runtime_data = '{\"" + PaymentTaskRuntimeDataKeys.PAYMENT_TRANSACTION_KEY
+                + "\": \"erste-zahlung-" + id + "\"}' where id = ?", ProcessTaskStatus.Restarted.getDatabaseValue(), earlier);
+        sql.update("insert into payment_transactions (key, payment_provider_key, payment_request, payment_information, redirect_url, created, updated) "
+                + "values ('erste-zahlung-" + id + "', ?, '{\"requestId\": \"anfrage-1\"}', '{\"status\": \"INITIAL\"}', '', now(), now())", provider.getKey());
+        sql.update("insert into process_instance_tasks (access_key, process_instance_id, process_id, process_version, process_node_id, status, started, assigned_user_id, restart_for_task_id) "
+                + "select gen_random_uuid()::text, process_instance_id, process_id, process_version, process_node_id, ?, now(), assigned_user_id, id "
+                + "from process_instance_tasks where id = ?", ProcessTaskStatus.AwaitingStaff.getDatabaseValue(), earlier);
         return id;
     }
 
@@ -3527,8 +3638,9 @@ class ProcessExecutionPostgresTest {
         @Override
         public Optional<ProcessNodeExecutionResult> onEventFromStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<Object> context,
                                                                              @Nonnull AuthoredElementValues update, @Nonnull String event) {
-            return new ProcessNodeExecutionResultExternalCall(staffCall)
-                    .setRuntimeData(new HashMap<>(Map.of("inputs", "Entwurf"))).asOptional();
+            var runtimeData = new HashMap<>(context.getThisTask().getRuntimeData());
+            runtimeData.put("inputs", "Entwurf");
+            return new ProcessNodeExecutionResultExternalCall(staffCall).setRuntimeData(runtimeData).asOptional();
         }
 
         @Nonnull @Override public String getKey() { return key; }

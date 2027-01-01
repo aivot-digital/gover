@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -77,7 +78,7 @@ class ProcessNodeExecutionSummaryTest {
             mock(ProcessTaskMailService.class), mock(ProcessNodeRepository.class),
             mock(ProcessNodeDefinitionService.class), null, null, mock(ProcessInstanceMailService.class), nodeService, null,
             mock(ProcessInstanceAttachmentService.class), deputies,
-            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class));
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class), mock(PaymentTaskAttemptService.class));
 
     @BeforeEach
     void setup() throws Exception {
