@@ -6,6 +6,7 @@ import jakarta.annotation.Nullable;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.Authenticator;
 import java.net.CookieHandler;
 import java.net.ProtocolException;
@@ -13,6 +14,7 @@ import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandler;
 import java.net.http.HttpResponse.BodySubscriber;
@@ -32,15 +34,17 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
  * The HTTP client of the JDK for requests that {@link ExternalRequestGuard} has to check. Each request on the wire is
  * checked and handed over under the lock on the instance, also each redirect that is followed.
  *
- * <p>The client of the JDK cannot do this itself: it follows redirects without asking, and it repeats a GET request if the
- * server has closed a connection that it kept open. Redirects are therefore followed here, and a request of an element gets
- * a connection of its own. There is nothing to repeat on a new connection, except for connecting, which sends nothing yet.
+ * <p>The client of the JDK cannot do this itself: it follows redirects without asking, and it repeats a GET or HEAD request
+ * if the server closes the connection before it answers. Redirects are therefore followed here. A request of an element gets
+ * a connection of its own, which the server cannot have closed already, and its {@link SingleUseBody} stops the repetition.
+ * The client of the JDK can then only connect again, which sends nothing of the request.
  */
 public final class GuardedHttpClient extends HttpClient {
     // The same limit and the same headers as in the client of the JDK.
@@ -141,7 +145,7 @@ public final class GuardedHttpClient extends HttpClient {
             try {
                 running = gate.dispatch(() -> {
                     if (isDone()) throw new CancellationException();
-                    return transport.sendAsync(request, response -> {
+                    return transport.sendAsync(gate.isOpen() ? request : withoutRepetition(request), response -> {
                         try {
                             if (followRedirects && redirects < MAX_REDIRECTS) next = redirected(request, response);
                         } catch (ProtocolException exception) {
@@ -158,7 +162,8 @@ public final class GuardedHttpClient extends HttpClient {
 
             running.whenComplete((response, failure) -> {
                 if (failure != null) {
-                    completeExceptionally(failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+                    var cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
+                    completeExceptionally(cause instanceof UncheckedIOException ? cause.getCause() : cause);
                 } else if (invalidRedirect != null) {
                     completeExceptionally(invalidRedirect);
                 } else if (next == null) {
@@ -207,6 +212,33 @@ public final class GuardedHttpClient extends HttpClient {
         } catch (IllegalArgumentException exception) {
             // The cause would quote the URL, which can hold credentials.
             throw new ProtocolException("The server redirected to an invalid URL.");
+        }
+    }
+
+    /** The client of the JDK repeats only these methods by itself. */
+    @Nonnull
+    private static HttpRequest withoutRepetition(@Nonnull HttpRequest request) {
+        if (!Set.of("GET", "HEAD").contains(request.method())) return request;
+        var body = new SingleUseBody(request.bodyPublisher().orElseGet(HttpRequest.BodyPublishers::noBody), new AtomicBoolean());
+        return HttpRequest.newBuilder(request, (name, value) -> true).method(request.method(), body).build();
+    }
+
+    /**
+     * Fails when the client of the JDK prepares the same request a second time. It asks for the length once for each
+     * attempt, directly before it writes the request, and has no setting for a single client that turns repetitions off.
+     */
+    private record SingleUseBody(@Nonnull BodyPublisher body, @Nonnull AtomicBoolean used) implements BodyPublisher {
+        @Override
+        public long contentLength() {
+            if (used.getAndSet(true)) {
+                throw new UncheckedIOException(new IOException("The server closed the connection without an answer"));
+            }
+            return body.contentLength();
+        }
+
+        @Override
+        public void subscribe(Flow.Subscriber<? super ByteBuffer> subscriber) {
+            body.subscribe(subscriber);
         }
     }
 
