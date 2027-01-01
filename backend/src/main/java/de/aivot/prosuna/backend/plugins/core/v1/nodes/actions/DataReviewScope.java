@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -38,17 +39,20 @@ final class DataReviewScope {
     private final List<Object> path;
     /** The rows around the level from the outside in, which stand for the wildcards in the data keys. */
     private final List<Row> rows;
+    /** The steps of the path that come from an index in a data key. */
+    private final Set<Integer> indexes;
     private final Map<ReplicatingContainerLayoutElement, KnownRows> knownRows = new IdentityHashMap<>();
 
-    private DataReviewScope(@Nonnull DataReviewChanges.Work work, @Nonnull List<Object> path, @Nonnull List<Row> rows) {
+    private DataReviewScope(@Nonnull DataReviewChanges.Work work, @Nonnull List<Object> path, @Nonnull List<Row> rows, @Nonnull Set<Integer> indexes) {
         this.work = work;
         this.path = path;
         this.rows = rows;
+        this.indexes = indexes;
     }
 
     @Nonnull
     static DataReviewScope of(@Nonnull DataReviewChanges.Work work) {
-        return new DataReviewScope(work, List.of(), List.of());
+        return new DataReviewScope(work, List.of(), List.of(), Set.of());
     }
 
     @Nonnull
@@ -69,6 +73,27 @@ final class DataReviewScope {
         return List.copyOf(located);
     }
 
+    /** After how many steps the path for this data key reaches an index, or one of these steps if it is a part of the level. */
+    @Nonnull
+    private Set<Integer> indexes(@Nonnull String dataKey) {
+        var segments = ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true);
+        return Stream.concat(indexes.stream(), IntStream.range(0, segments.size()).filter(index -> segments.get(index).matches("\\d+")).mapToObj(index -> path.size() + index))
+                .collect(Collectors.toSet());
+    }
+
+    /** The path of a value with this data key, with {@link #ALL_RECORDS} for each record that the data keys name by its index. */
+    @Nonnull
+    List<Object> withoutIndexes(@Nonnull List<Object> located, @Nonnull String dataKey) {
+        var steps = indexes(dataKey);
+        return IntStream.range(0, located.size()).mapToObj(index -> steps.contains(index) ? ALL_RECORDS : located.get(index)).toList();
+    }
+
+    /** Whether one path is the same as the other one or a part of it. {@link #ALL_RECORDS} stands for any record. */
+    static boolean overlaps(@Nonnull List<Object> first, @Nonnull List<Object> second) {
+        return IntStream.range(0, Math.min(first.size(), second.size())).allMatch(index -> first.get(index).equals(second.get(index))
+                || Stream.of(first, second).anyMatch(path -> path.get(index).equals(ALL_RECORDS)));
+    }
+
     /**
      * @param earlierList the list as it was before an edit, whose rows can belong to other arrays, or {@code null}
      * @param rowId       the ID of the row, or {@code null} if it shows no record of the process data
@@ -87,11 +112,13 @@ final class DataReviewScope {
     @Nonnull
     private DataReviewScope inRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Row row) {
         var rowPath = path;
+        var rowIndexes = indexes;
         if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
             rowPath = new ArrayList<>(locate(list.getDestinationKey()));
             rowPath.add(record(row, rowPath));
+            rowIndexes = indexes(list.getDestinationKey());
         }
-        return new DataReviewScope(work, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList());
+        return new DataReviewScope(work, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList(), rowIndexes);
     }
 
     /** What is at this path, or {@code null} without such a value. */

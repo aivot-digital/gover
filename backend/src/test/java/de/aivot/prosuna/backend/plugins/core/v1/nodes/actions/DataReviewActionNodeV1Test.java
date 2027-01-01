@@ -2915,10 +2915,30 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    private static List<List<BaseFormElement>> inBothOrders(BaseFormElement... fields) {
+        return List.of(List.of(fields), List.of(fields).reversed());
+    }
+
     private static <T extends BaseInputElement<?>> T withDefault(T element, String elementId, boolean isLocked) {
         element.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference(elementId)));
         element.setDisabled(isLocked);
         return element;
+    }
+
+    private static ChipInputElement chips(String id, String destinationKey) {
+        var chips = new ChipInputElement();
+        chips.setId(id);
+        chips.setLabel(id);
+        chips.setDestinationKey(destinationKey);
+        return chips;
+    }
+
+    private void assertStaffStopped(String event, ReviewEdit edit, String... labels) {
+        var nodeData = json(task.getNodeData());
+        var message = assertThrows(ResponseException.class, () -> staffRound(event, edit)).getMessage();
+        assertTrue(message.contains("lassen sich nicht zusammen speichern"), message);
+        Stream.of(labels).forEach(label -> assertTrue(message.contains("„" + label + "“"), message));
+        assertEquals(nodeData, json(task.getNodeData()));
     }
 
     /** Without a dynamic structure, the inputs do not tell which data they stand for, see {@link DataReviewBindings}. */
@@ -2943,6 +2963,201 @@ class DataReviewActionNodeV1Test {
                     data.put("city", "Neustadt");
                     data.putIfAbsent("copy", List.of(Map.of("name", "Kim")));
                     assertEquals(json(data), json(task.getProcessData()));
+                }
+            }
+        }
+    }
+
+    /** The next new record gets the same place, and in some of the fields also the same ID. */
+    @Test
+    void aRemovedNewRecordLeavesNothingBehind() throws Exception {
+        var joined = list("joined", null, text("joinedName", "Name", "people[*].name"), text("joinedAge", "Alter", "people[*].age"), text("street", "Straße", "addresses[*].street"));
+        var kim = Map.<String, Object>of("name", "Kim", "ref", 1);
+        var data = Map.<String, Object>of("people", List.of(kim), "addresses", List.of(Map.of("street", "Weg 1")));
+        for (var fields : inBothOrders(joined, list("list", "people", text("name", "Name")))) {
+            startRounds(data, fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> { });
+            participantRound(answer -> editedRows(answer, "joined").add(newRow("joinedName", "Tom", "joinedAge", "9", "street", "Weg 2")));
+            staffRound(EVENT_REQUEST_CORRECTION, update -> editedRows(update, "list").removeLast());
+            participantRound(answer -> {
+                assertEquals(Arrays.asList("Kim", null), values(answer, "joined", "joinedName"));
+                editedRows(answer, "joined").add(newRow("joinedName", "Sam", "street", "Weg 3"));
+            });
+            staffRound(EVENT_ACCEPT, update -> assertEquals(Arrays.asList("Kim", null, "Sam"), values(update, "joined", "joinedName")));
+            assertEquals(json(Map.of("people", List.of(kim, Map.of(), Map.of("name", "Sam")), "addresses", List.of(Map.of("street", "Weg 1"), Map.of("street", "Weg 2"), Map.of("street", "Weg 3")))),
+                    json(task.getProcessData()));
+
+            // Somebody fills the row of the removed person again.
+            startRounds(data, fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> editedRows(update, "joined").add(newRow("joinedName", "Tom", "joinedAge", "9", "street", "Weg 2")));
+            participantRound(answer -> editedRows(answer, "list").removeLast());
+            staffRound(EVENT_ACCEPT, update -> {
+                assertEquals(Arrays.asList(null, null), values(update, "joined", "joinedAge"));
+                correct(listRows(update, "joined").getLast().getValues(), "joinedName", "Sam");
+            });
+            assertEquals(json(Map.of("people", List.of(kim, Map.of("name", "Sam")), "addresses", List.of(Map.of("street", "Weg 1"), Map.of("street", "Weg 2")))), json(task.getProcessData()));
+        }
+        for (var fields : inBothOrders(text("first", "Name", "people[0].name"), text("age", "Alter", "people[0].age"), list("list", "people", text("name", "Name")))) {
+            startRounds(Map.of("city", "Musterstadt"), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(correct(update, "first", "Tom"), "age", "9"));
+            participantRound(answer -> editedRows(answer, "list").removeFirst());
+            staffRound(EVENT_ACCEPT, update -> {
+                assertNull(update.getLiteral("age"));
+                correct(update, "first", "Sam");
+            });
+            assertEquals(json(Map.of("city", "Musterstadt", "people", List.of(Map.of("name", "Sam")))), json(task.getProcessData()));
+        }
+    }
+
+    @Test
+    void aListKeepsWhatAnotherFieldChangedInTheWholeArray() throws Exception {
+        for (var fields : inBothOrders(chips("chips", "names"), list("list", null, text("item", "Name", "names[*]")))) {
+            for (var edit : List.of("remove", "move", "add", "clear")) {
+                startRounds(Map.of("names", List.of("Kim", "Robin")), fields);
+                staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update, "chips", List.of("Kim", "Robin", "Tom")));
+                participantRound(answer -> {
+                    var rows = editedRows(answer, "list");
+                    switch (edit) {
+                        case "remove" -> rows.removeFirst();
+                        case "move" -> Collections.reverse(rows);
+                        case "add" -> rows.addFirst(newRow("item", "Ada"));
+                        default -> rows.clear();
+                    }
+                });
+                var expected = switch (edit) {
+                    case "remove" -> List.of("Robin", "Tom");
+                    case "move" -> List.of("Tom", "Robin", "Kim");
+                    case "add" -> List.of("Ada", "Kim", "Robin", "Tom");
+                    default -> List.of();
+                };
+                staffRound(EVENT_ACCEPT, update -> assertEquals(expected, values(update, "list", "item")));
+                assertEquals(Map.of("names", expected), task.getProcessData(), edit);
+            }
+            // The new value replaces the order as well.
+            startRounds(Map.of("names", List.of("Kim", "Robin")), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> Collections.reverse(editedRows(update, "list")));
+            participantRound(answer -> correct(answer, "chips", List.of("Robin", "Tom")));
+            staffRound(EVENT_ACCEPT, update -> { });
+            assertEquals(Map.of("names", List.of("Robin", "Tom")), task.getProcessData());
+        }
+        for (var fields : inBothOrders(list("people", "people", text("name", "Name"), chips("chips", "tags")),
+                list("others", null, text("otherName", "Name", "people[*].name"), list("tags", null, text("tag", "Merkmal", "people[*].tags[*]"))))) {
+            startRounds(Map.of("people", List.of(Map.of("name", "Kim", "tags", List.of("a", "b"), "ref", 1))), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(listRows(update, "people").getFirst().getValues(), "chips", List.of("a", "b", "c")));
+            participantRound(answer -> editedRows(listRows(answer, "others").getFirst().getValues(), "tags").removeFirst());
+            staffRound(EVENT_ACCEPT, update -> { });
+            assertEquals(json(Map.of("people", List.of(Map.of("name", "Kim", "tags", List.of("b", "c"), "ref", 1)))), json(task.getProcessData()));
+        }
+    }
+
+    /** The field shows another record afterwards, but the correction belongs to the record that it was made for. */
+    @Test
+    void aCorrectionStaysWithItsRecordWhenItMovesAwayFromTheIndexOfItsField() throws Exception {
+        var people = List.of(Map.<String, Object>of("name", "Kimm", "age", "7"), Map.<String, Object>of("name", "Robin", "age", "8"));
+        var kim = Map.<String, Object>of("name", "Kim", "age", "7");
+        var ages = table("ages", "age");
+        ages.setDestinationKey("people");
+        for (var fields : inBothOrders(text("first", "Erste Person", "people[0].name"), ages)) {
+            startRounds(Map.of("people", people), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update, "first", "Kim"));
+            participantRound(answer -> correct(answer, "ages", tableRows(answer, "ages").reversed()));
+            staffRound(EVENT_ACCEPT, update -> assertEquals("Robin", update.getLiteral("first")));
+            assertEquals(json(Map.of("people", List.of(people.getLast(), kim))), json(task.getProcessData()));
+        }
+        for (var fields : inBothOrders(text("first", "Erste Person", "people[0].name"), text("second", "Zweite Person", "people[1].name"), list("list", "people", text("age", "Alter")))) {
+            startRounds(Map.of("people", people), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(correct(update, "first", "Kim"), "second", "Robyn"));
+            participantRound(answer -> editedRows(answer, "list").addFirst(newRow("age", "3")));
+            staffRound(EVENT_ACCEPT, update -> assertEquals("Kim", update.getLiteral("second")));
+            assertEquals(json(Map.of("people", List.of(Map.of("age", "3"), kim, Map.of("name", "Robyn", "age", "8")))), json(task.getProcessData()));
+        }
+    }
+
+    /** An empty list or table of the reviewed data shows that there are no records. */
+    @Test
+    void theInternalInformationCannotAddRecordsToAnEmptyReviewedArray() throws Exception {
+        for (var reviewed : List.<BaseInputElement<?>>of(list("people", "people", text("name", "Name")), table("people", "name"))) {
+            for (var data : List.of(Map.<String, Object>of("city", "Musterstadt"), Map.<String, Object>of("people", List.of()))) {
+                configuration.internalInformation = group("internal", list("internalList", "people", text("internalName", "Interner Name", "name"), text("remark", "Vermerk")));
+                startRounds(data, List.of(reviewed));
+                ReviewEdit add = update -> listRows(update, "internalList").add(newRow("internalName", "Tom", "remark", "Wichtig"));
+                for (var event : List.of(EVENT_REQUEST_CORRECTION, EVENT_ACCEPT)) {
+                    assertStaffStopped(event, add, "people", "Interne Zusatzinformationen › internalList");
+                }
+                staffRound(EVENT_REQUEST_CORRECTION, update -> { });
+                participantRound(answer -> correct(answer, "people", reviewed instanceof TableInputElement ? List.of(Map.of("name", "Ada")) : List.of(newRow("name", "Ada"))));
+                staffRound(EVENT_ACCEPT, update -> listRows(update, "internalList").getFirst().getValues().putLiteral("remark", "Wichtig"));
+                assertEquals(json(Map.of("people", List.of(Map.of("name", "Ada", "remark", "Wichtig")))).get("people"), json(task.getProcessData()).get("people"));
+            }
+        }
+    }
+
+    @Test
+    void theInternalInformationCannotClearWhatAnEarlierRoundAdded() throws Exception {
+        configuration.internalInformation = group("internal", text("internalNote", "Interne Notiz", "note"), list("internalList", "people", text("internalAge", "Internes Alter", "age")));
+        for (var fields : inBothOrders(text("note", "Notiz"), list("list", "people", text("name", "Name"), text("age", "Alter")))) {
+            startRounds(Map.of("people", List.of(Map.of("name", "Kim"))), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                correct(update.putLiteral("internalNote", "Neu"), "note", "Neu");
+                correct(listRows(update, "list").getFirst().getValues(), "age", "7");
+                listRows(update, "internalList").getFirst().getValues().putLiteral("internalAge", "7");
+            });
+            participantRound(answer -> { });
+            assertStaffStopped(EVENT_ACCEPT, update -> update.putLiteral("internalNote", null), "Notiz", "Interne Zusatzinformationen › Interne Notiz");
+            assertStaffStopped(EVENT_ACCEPT, update -> listRows(update, "internalList").getFirst().getValues().putLiteral("internalAge", null),
+                    "list › Alter", "Interne Zusatzinformationen › internalList › Internes Alter");
+            staffRound(EVENT_ACCEPT, update -> assertEquals("Neu", update.getLiteral("internalNote")));
+            assertEquals(json(Map.of("note", "Neu", "people", List.of(Map.of("name", "Kim", "age", "7")))), json(task.getProcessData()));
+        }
+    }
+
+    /** Tom gets a nickname, but Robin has none. Both lists then show an empty place for Robin. */
+    @Test
+    void anEmptyPlaceInAnArrayOfSingleValuesStopsNoDecision() throws Exception {
+        var people = List.of(Map.<String, Object>of("name", "Kim"), Map.<String, Object>of("name", "Robin"));
+        var data = Map.<String, Object>of("people", people, "names", List.of("Kimmy"));
+        var nextPeople = List.of(people.getFirst(), people.getLast(), Map.of("name", "Tom"));
+        ReviewEdit add = update -> editedRows(update, "joined").add(newRow("joinedName", "Tom", "nickname", "Tommy"));
+        for (var fields : inBothOrders(list("joined", null, text("joinedName", "Name", "people[*].name"), text("nickname", "Rufname", "names[*]")), list("list", null, text("item", "Rufname", "names[*]")))) {
+            for (var isParticipant : List.of(false, true)) {
+                startRounds(data, fields);
+                staffRound(EVENT_REQUEST_CORRECTION, isParticipant ? update -> { } : add);
+                participantRound(isParticipant ? add : answer -> { });
+                var nodeData = json(task.getNodeData());
+                staffRound(EVENT_ACCEPT, update -> assertEquals(Arrays.asList("Kimmy", null, "Tommy"), values(update, "list", "item")));
+                assertEquals(json(Map.of("people", nextPeople, "names", Arrays.asList("Kimmy", null, "Tommy"))), json(task.getProcessData()));
+
+                startReview(data);
+                task.setNodeData(json(nodeData));
+                staffRound(EVENT_REJECT, update -> update.putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Nicht belegt"));
+                assertEquals(ProcessTaskStatus.AwaitingStaff, task.getStatus());
+
+                startReview(data);
+                task.setNodeData(json(nodeData));
+                staffRound(EVENT_ACCEPT, update -> correct(listRows(update, "joined").get(1).getValues(), "nickname", "Rob"));
+                assertEquals(json(Map.of("people", nextPeople, "names", List.of("Kimmy", "Rob", "Tommy"))), json(task.getProcessData()));
+            }
+        }
+    }
+
+    @Test
+    void aDefaultForARecordWithAnIndexFollowsItsSourceUntilTheDecision() throws Exception {
+        for (var index : List.of(0, 1)) {
+            for (var isLocked : List.of(false, true)) {
+                var copy = withDefault(text("copy", "Kopie", "people[" + index + "].name"), "name", isLocked);
+                var name = text("name", "Name");
+                var list = list("list", "people", text("listName", "Name", "name"));
+                // A default only finds a source that comes before it.
+                for (var fields : List.<List<BaseFormElement>>of(List.of(name, copy), List.of(name, copy, list), List.of(list, name, copy))) {
+                    startRounds(Map.of("name", "Ida"), fields);
+                    staffRound(EVENT_REQUEST_CORRECTION, update -> { });
+                    participantRound(answer -> {
+                        assertTrue(DataReviewForm.rowIds(answer.getLiteral("list")).isEmpty(), "Nobody added a record");
+                        correct(answer, "name", "Ada");
+                    });
+                    staffRound(EVENT_ACCEPT, update -> { });
+                    assertEquals(json(Map.of("name", "Ada", "people", index == 0 ? List.of(Map.of("name", "Ada")) : List.of(Map.of(), Map.of("name", "Ada")))), json(task.getProcessData()),
+                            index + " " + isLocked + " " + fields.stream().map(BaseFormElement::getId).toList());
                 }
             }
         }
