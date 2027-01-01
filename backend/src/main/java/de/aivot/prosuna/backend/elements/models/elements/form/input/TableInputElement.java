@@ -16,6 +16,12 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 public class TableInputElement extends BaseInputElement<List<Map<String, Object>>> implements PrintableElement<List<Map<String, Object>>> {
+    /**
+     * Names the record that a row shows, as a JSON pointer into the process data, for example {@code /people/0}. Rows have
+     * no other identity. Neither people nor the process data see this entry of a row.
+     */
+    public static final String RECORD_KEY = "$record";
+
     @Nullable
     private List<TableInputElementColumn> fields;
 

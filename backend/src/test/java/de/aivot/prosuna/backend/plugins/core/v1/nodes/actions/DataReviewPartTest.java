@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -12,59 +13,59 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class DataReviewPartTest {
-    /** A table with the columns name, city and age. Staff turn the first value into the second one. */
+    /** A table with the columns name, city and age, whose rows name their record. Staff turn the first value into the second one. */
     @Test
     void aCorrectionInATableStaysOpenWhileItIsInPlace() {
-        // One cell, in which the other rows can have the same value.
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kimberly A 1, Bobby B 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kimberly A 9, Robin B 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kimberly A 9, Robin B 2", "Kimberly C 9, Robin B 2", "Kimberly C 9");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kimberly A 1");
-        assertOpen(1, "Pat C 3, Kim A 1", "Pat C 3, Kimberly A 1", "Kimberly A 9");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kim B 1, Robin B 2", "Kim B 1, Robin A 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kim B 1, Robin B 2", "Kimmy B 1, Robin C 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kim - 1, Robin B 2", "Kim - 1, Robin - 2");
-        assertOpen(1, "Kim A 1, Robin A 1", "Robin A 1, Robin A 1", "Robin A 1, Bobby A 1");
-        assertOpen(1, "Kim A 1, Robin A 1", "Robin A 1, Robin A 1", "Robin A 1");
-        // Another row that takes the place of the corrected one and has the same city.
-        assertOpen(1, "Ada A 1, Kim A 2", "Ada A 1, Kimberly A 2", "Kimberly B 2, Tom A 3");
-        assertOpen(1, "Ada A 1, Kim A 2", "Ada A 1, Kimberly A 2", "Kimberly B 9, Tom A 2");
-        // Rows that somebody removed, added, moved or emptied.
-        assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2", "Bobby B 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2", "Robin B 2, Kim A 9");
-        assertOpen(1, "Kim A 1, Kim A 1, Robin B 2", "Robin B 2", "Robin B 2, Kim A 1");
-        assertOpen(1, "Kim A 1", "", "Tom C 3");
-        assertOpen(1, "Kim A 1", "Kim A 1, Tom C 3", "Kimmy A 1, Tom C 3");
-        assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2, Kim A 1", "Robin B 2, Kim A 1, Tom C 3");
-        // Removing a row and adding another one is no edit, not even with a common cell.
-        assertOpen(1, "Kim A 1, Robin B 2", "Robin B 2, Alex A 5", "Robin B 2");
+        // One cell, no matter what happens to the other cells and rows.
+        for (var answer : List.of("1:Kimberly A 1, 2:Bobby B 2", "1:Kimberly A 9, 2:Robin B 2", "1:Kimberly C 9, 2:Robin B 2", "1:Kimberly A 1", "2:Robin B 2, 1:Kimberly B 9",
+                "1:Kimberly B 2, 2:Robin A 1", "3:Tom C 3, 1:Kimberly A 1")) {
+            assertOpen(1, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Robin B 2", answer);
+        }
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Robin B 2", "1:Kimberly A 9, 2:Robin B 2", "1:Kimberly C 9, 2:Robin B 2", "1:Kimberly C 9");
+        // The address says nothing about which row is which.
+        assertOpen(1, "1:Kim A 7, 2:Robin B 8", "1:Kim A 8, 2:Robin B 8", "1:Kim C 8, 2:Robin A 9");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "1:Kim - 1, 2:Robin B 2", "1:Kim - 1, 2:Robin - 2");
+        assertOpen(1, "1:Kim A 1, 2:Robin A 1", "1:Robin A 1, 2:Robin A 1", "1:Robin A 1, 2:Bobby A 1");
+        // Rows that somebody removed, added or moved.
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2", "2:Bobby B 2");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2", "2:Robin B 2, 3:Kim A 9");
+        assertOpen(1, "1:Kim A 1, 2:Kim A 1, 3:Robin B 2", "3:Robin B 2", "3:Robin B 2, 4:Kim A 1");
+        assertOpen(1, "1:Kim A 1", "", "2:Tom C 3");
+        assertOpen(1, "1:Kim A 1", "1:Kim A 1, 2:Tom C 3", "1:Kimmy A 1, 2:Tom C 3");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2, 1:Kim A 1", "2:Robin B 2, 1:Kim A 1, 3:Tom C 3");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2, 3:Alex A 5", "2:Robin B 2");
         // Several corrections are settled one by one, also in a row that was empty.
-        assertOpen(2, "- - -, - - -", "Kim A 1, - - -", "Kim A 2, - - -");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 7, Robin B 2", "Kim A 7, Robin B 2");
-        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Bobby B 2, Tom C 3", "Kim A 1, Bobby B 2");
+        assertOpen(2, "1:- - -, 2:- - -", "1:Kim A 1, 2:- - -", "1:Kim A 2, 2:- - -");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 7, 2:Robin B 2", "1:Kim A 7, 2:Robin B 2");
+        assertOpen(1, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Bobby B 2, 3:Tom C 3", "1:Kim A 1, 2:Bobby B 2");
     }
 
     @Test
     void aCorrectionInATableIsSettledWhenItIsChanged() {
-        for (var changed : List.of("Kim A 1, Robin B 2", "Kimmy A 1, Robin B 2", "- A 1, Robin B 2", "Kimmy C 9, Robin B 2", "Robin B 2", "Kimmy A 1, Bobby B 9, Tom C 3", "")) {
-            assertOpen(0, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", changed);
+        for (var changed : List.of("1:Kim A 1, 2:Robin B 2", "1:Kimmy A 1, 2:Robin B 2", "1:- A 1, 2:Robin B 2", "1:Kimmy C 9, 2:Robin B 2", "2:Robin B 2",
+                "1:Kimmy A 1, 2:Kimberly B 9, 3:Tom C 3", "")) {
+            assertOpen(0, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Robin B 2", changed);
         }
-        assertOpen(0, "Kim A 1, Robin B 2", "Kim B 1, Robin B 2", "Kim A 1, Robin B 2");
-        assertOpen(0, "Kim A 1, Robin B 2", "Kim B 1, Robin B 2", "Kim A 1, Bobby B 2, Tom B 3");
-        assertOpen(0, "Kim A 1, Robin A 1", "Robin A 1, Robin A 1", "Kim A 1, Robin A 1");
-        assertOpen(0, "Kim - -, Robin - -", "Robin - -, Robin - -", "Kim - -, Robin - -");
-        assertOpen(0, "Kim A 1", "Kim A 1, Kim A 1", "Kim A 1");
-        assertOpen(0, "Pat C 3, Kim A 1, Kim A 1", "Kim A 1, Kim A 1", "Kim A 1, Kim A 1, Pat C 3");
-        assertOpen(0, "Kim A 1, Robin B 2", "Kim - 1, Robin - 2", "Kim A 1, Robin B 2");
-        assertOpen(0, "Kim A 1, Robin B 2", "Robin B 2", "Bobby B 2, Kim A 1");
-        assertOpen(0, "Kim A 1", "Kim A 1, Tom C 3", "Kim A 1");
-        assertOpen(0, "Kim A 1", "Kim A 1, Tom C 3", "Kim A 1, Tim C 3");
-        assertOpen(0, "Kim A 1, Robin B 2", "Robin B 2, Kim A 1", "Kim A 1, Robin B 2");
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "1:Kim B 1, 2:Robin B 2", "1:Kim A 1, 2:Bobby B 2, 3:Tom B 3");
+        assertOpen(0, "1:Kim A 1", "1:Kim A 1, 2:Kim A 1", "1:Kim A 1");
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "1:Kim - 1, 2:Robin - 2", "1:Kim A 1, 2:Robin B 2");
+        // Nobody can bring back a removed row itself, so a new one with the same contents counts.
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2", "2:Bobby B 2, 3:Kim A 1");
+        assertOpen(0, "1:Kim A 1, 2:Kim A 1", "", "3:Kim A 1", "3:Kim A 1, 4:Kim A 1");
+        assertOpen(0, "1:Kim A 1", "1:Kim A 1, 2:Tom C 3", "1:Kim A 1");
+        assertOpen(0, "1:Kim A 1", "1:Kim A 1, 2:Tom C 3", "1:Kim A 1, 2:Tim C 3");
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "2:Robin B 2, 1:Kim A 1", "1:Kim A 1, 2:Robin B 2");
         // Staff can also add and edit rows at once.
-        assertOpen(0, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2, Tom C 3", "Kimmy A 1, Robin B 2");
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Robin B 2, 3:Tom C 3", "1:Kimmy A 1, 2:Robin B 2");
         // Taking a correction back in several steps.
-        assertOpen(0, "Kim A 1, Kim A 1", "", "Kim A 1", "Kim A 1, Kim A 1");
-        assertOpen(0, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kimberly A 9, Robin B 2", "Kim A 9, Robin B 2");
+        assertOpen(0, "1:Kim A 1, 2:Robin B 2", "1:Kimberly A 1, 2:Robin B 2", "1:Kimberly A 9, 2:Robin B 2", "1:Kim A 9, 2:Robin B 2");
+    }
+
+    /** Computed rows name no record, so nobody can tell which one somebody corrected. */
+    @Test
+    void onlyAnAgreementSettlesACorrectionInATableWithoutRecords() {
+        assertOpen(1, "Kim A 1, Robin B 2", "Kimberly A 1, Robin B 2", "Kim A 1, Robin B 2");
+        assertOpen(1, "Kim A 1", "1:Kimberly A 1", "1:Kim A 1");
     }
 
     @Test
@@ -97,28 +98,21 @@ class DataReviewPartTest {
         assertEquals(List.of(), DataReviewPart.between(null, Map.of("latitude", 52.2, "longitude", 10.2)));
     }
 
+    /** Its source can change a computed table while the correction waits for an answer. */
     @Test
-    void aCorrectionFollowsAChangeWithoutAnAnswer() {
-        var before = table("Ada A 1");
-        var corrected = table("Ada A 1, Kim B 2, Tom C 3");
-        var parts = DataReviewPart.between(before, corrected);
-        var moved = DataReviewPart.follow(parts, corrected, table("Bob D 4, Ada A 1, Kim B 2, Tom C 3"));
-        assertEquals(List.of(2, 3), moved.stream().map(DataReviewPart::index).toList());
-        assertEquals(1, DataReviewPart.stillInPlace(moved, table("Bob D 4, Ada A 1, Kim B 2, Tom C 3"), table("Bob D 4, Ada A 1, Tom C 3")).size());
-
-        // The rows are gone without an answer, so only an agreement settles them.
-        var gone = DataReviewPart.follow(parts, corrected, before);
-        assertEquals(List.of(-1, -1), gone.stream().map(DataReviewPart::index).toList());
-        assertEquals(gone, DataReviewPart.follow(gone, before, table("Bob D 4")));
-        assertEquals(gone, DataReviewPart.stillInPlace(gone, before, table("Bob D 4")));
-        assertEquals(parts, DataReviewPart.stillInPlace(parts, before, table("Bob D 4")));
+    void aCorrectionStaysOpenIfItIsGoneWithoutAnAnswer() {
+        var parts = DataReviewPart.between(table("1:Ada A 1, 2:Bob B 2"), table("1:Ada A 9, 3:Kim B 2"));
+        assertEquals(3, parts.size());
+        assertEquals(parts.stream().filter(part -> part.kind() == DataReviewPart.Kind.Added || part.entry() != null).toList(),
+                DataReviewPart.stillInPlace(parts, table("4:Tom C 3"), table("4:Tim C 3, 5:Bob B 2")));
+        assertEquals(1, DataReviewPart.stillInPlace(DataReviewPart.between(List.of("a"), List.of("a", "c")), List.of("a"), List.of("b")).size());
     }
 
     @Test
     void staffReplaceTheirOwnCorrection() {
-        var parts = DataReviewPart.between(table("Kim A 1, Robin B 2"), table("Kimberly A 1, Robin B 2"));
-        assertEquals(1, DataReviewPart.stillInPlace(parts, table("Kimberly A 1, Robin B 2"), table("Kimberly A 1, Bobby B 2")).size());
-        assertEquals(0, DataReviewPart.stillInPlace(parts, table("Kimberly A 1, Robin B 2"), table("Kimber A 1, Robin B 2")).size());
+        var parts = DataReviewPart.between(table("1:Kim A 1, 2:Robin B 2"), table("1:Kimberly A 1, 2:Robin B 2"));
+        assertEquals(1, DataReviewPart.stillInPlace(parts, table("1:Kimberly A 1, 2:Robin B 2"), table("1:Kimberly A 1, 2:Bobby B 2")).size());
+        assertEquals(0, DataReviewPart.stillInPlace(parts, table("1:Kimberly A 1, 2:Robin B 2"), table("1:Kimber A 1, 2:Robin B 2")).size());
     }
 
     private static void assertOpen(int expected, String before, String corrected, String... answers) {
@@ -140,8 +134,11 @@ class DataReviewPartTest {
     private static List<Map<String, Object>> table(String rows) {
         var table = new ArrayList<Map<String, Object>>();
         for (var row : rows.isEmpty() ? new String[0] : rows.split(", ")) {
-            var cells = row.split(" ");
+            var cells = row.substring(row.indexOf(':') + 1).split(" ");
             var values = new LinkedHashMap<String, Object>();
+            if (row.contains(":")) {
+                values.put(TableInputElement.RECORD_KEY, "/people/" + row.substring(0, row.indexOf(':')));
+            }
             values.put("name", "-".equals(cells[0]) ? "" : cells[0]);
             values.put("city", "-".equals(cells[1]) ? null : cells[1]);
             values.put("age", "-".equals(cells[2]) ? null : Integer.valueOf(cells[2]));

@@ -297,8 +297,10 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     const nextValue = nextAuthoredElementValues[currentElement.id];
     const targets: ElementErrorSuppressionTarget[] = [];
 
-    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out.
-    const isStillEmpty = [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
+    // Displayed rows contain null for an input that nobody has filled in, and authored ones can leave it out. An input
+    // that was left out can also have shown a default, which an authored null removes.
+    const isStillEmpty = showsNothing(displayedData.effectiveValues[currentElement.id]) &&
+        [previousValue, nextValue].every((value) => value == null || value.type === InputMode.Literal && value.value == null);
     if (!isStillEmpty && !deepEquals(previousValue, nextValue)) {
         targets.push({
             elementId: currentElement.id,
@@ -385,6 +387,12 @@ function collectChangedElementErrorSuppressionTargetsRecursively(
     }
 
     return targets;
+}
+
+/** An empty text, an unchecked box and an empty list look the same as no value. */
+function showsNothing(effectiveValue: unknown): boolean {
+    return effectiveValue == null || effectiveValue === '' || effectiveValue === false ||
+        Array.isArray(effectiveValue) && effectiveValue.length === 0;
 }
 
 /** Rows that only the server computed so far contain plain values, also in the lists of a row, unlike entered ones. */
@@ -546,8 +554,8 @@ function isUploadedFileItem(item: unknown): boolean {
  * Maps the file items of all upload fields, including those in rows. The values alone show where the files are, because
  * the layout does not contain the upload fields that a dynamic structure adds.
  *
- * @param callback receives the items of an upload field and its path, which contains the index of each row. Without a
- * return value, the field is left out.
+ * @param callback receives the items of an upload field and its path, which contains the ID of each row, or the index of
+ * a row without an ID of its own. Without a return value, the field is left out.
  */
 export function mapFileUploadItems(
     authoredElementValues: AuthoredElementValues,
@@ -564,10 +572,17 @@ export function mapFileUploadItems(
         const mappedValue = value.some(isUploadedFileItem)
             ? callback(value, path)
             : value.map((row, index) => isReplicatingContainerElementValue(row) && row.values != null
-                ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${index}/`)}
+                ? {...row, values: mapFileUploadItems(row.values, callback, `${path}/${resolveRowKey(value, row, index)}/`)}
                 : row);
         return mappedValue === undefined ? [] : [[id, {type: InputMode.Literal, value: mappedValue}]];
     }));
+}
+
+/** Rows can share an ID, so only the first of them is known by it. */
+function resolveRowKey(rows: unknown[], row: ReplicatingContainerElementValue, index: number): string | number {
+    return row.id != null && rows.findIndex((candidate) => isReplicatingContainerElementValue(candidate) && candidate.id === row.id) === index
+        ? row.id
+        : index;
 }
 
 export function isTransientFileUploadItem(item: unknown): item is FileUploadElementItem {

@@ -55,6 +55,7 @@ import {
     collectTaskViewFileUploads,
     haveTaskViewFileUploadItemsChanged,
     replaceStoredTaskViewFileUploadItems,
+    type StoredTaskViewFileUploadItem,
 } from '../../utils/task-view-file-uploads';
 import type {FileUploadElementItem} from '../../../../models/elements/form/input/file-upload-element';
 import {RemovableFileUploadAttachmentsProvider} from '../../../../components/file-upload-field/removable-file-upload-attachments-context';
@@ -123,8 +124,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const [isLoadingTaskAttachments, setIsLoadingTaskAttachments] = useState(false);
     const [taskAttachmentsReloadCount, setTaskAttachmentsReloadCount] = useState(0);
     const loadedTaskAttachmentsInstanceIdRef = useRef<number | null>(null);
-    // Blob URIs are unique, so the stored item of every file that a save of this page sent replaces its transient item.
-    const storedFileItemsRef = useRef(new Map<string, FileUploadElementItem>());
+    // The files that the saves of this page stored, for inputs that still hold their transient items.
+    const storedFileItemsRef = useRef<StoredTaskViewFileUploadItem[]>([]);
     const [removableAttachmentKeys, setRemovableAttachmentKeys] = useState<ReadonlySet<string>>(new Set());
 
     const hasUnsavedChanges = useMemo(() => {
@@ -244,8 +245,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         let persistedPayload = payload;
         if (taskView != null) {
             const storedFileItems = collectStoredTaskViewFileUploadItems(payload, updatedTaskView.data);
-            storedFileItems.forEach((storedItem, uri) => storedFileItemsRef.current.set(uri, storedItem));
-            if (storedFileItems.size > 0) {
+            if (storedFileItems.length > 0) {
+                storedFileItemsRef.current.push(...storedFileItems);
                 persistedPayload = replaceStoredTaskViewFileUploadItems(payload, storedFileItems);
                 latestTaskInputDataRef.current = replaceStoredTaskViewFileUploadItems(
                     latestTaskInputDataRef.current,
@@ -444,7 +445,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
         pendingOfflineRetryRef.current = false;
         inFlightSavePromiseRef.current = null;
-        storedFileItemsRef.current = new Map();
+        storedFileItemsRef.current = [];
         isResolvingBlockedNavigationRef.current = false;
         submittingRef.current = false;
         takingOverReplacedInputsRef.current = false;
