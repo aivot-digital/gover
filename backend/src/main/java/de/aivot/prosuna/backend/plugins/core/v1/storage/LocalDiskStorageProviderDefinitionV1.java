@@ -19,6 +19,7 @@ import de.aivot.prosuna.backend.storage.models.StorageItem;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -26,6 +27,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedList;
@@ -585,9 +587,14 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
 
     @Nonnull
     @Override
-    public String resolveDocumentPath(@Nonnull String pathFromRoot) {
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
         var fileNameIndex = pathFromRoot.lastIndexOf('/') + 1;
-        return pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+        var resolvedPath = pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+        for (var name : resolvedPath.split("/")) {
+            // File systems limit the bytes of a name, and folders keep their umlauts.
+            if (name.getBytes(StandardCharsets.UTF_8).length > 255) throw StoragePathUtils.nameTooLong(name);
+        }
+        return resolvedPath;
     }
 
     @Nonnull

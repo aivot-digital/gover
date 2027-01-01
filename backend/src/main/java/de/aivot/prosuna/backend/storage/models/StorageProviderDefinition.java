@@ -334,9 +334,10 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
      *
      * @param pathFromRoot Der normalisierte Pfad, der an {@link #storeDocument} übergeben wird.
      * @return Der Pfad, den das von {@link #storeDocument} zurückgegebene Dokument haben wird.
+     * @throws StorageException Wird geworfen, wenn das Speichersystem den Pfad nicht aufnehmen kann, z. B. weil ein Name zu lang ist.
      */
     @Nonnull
-    default String resolveDocumentPath(@Nonnull String pathFromRoot) {
+    default String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
         return pathFromRoot;
     }
 

@@ -47,6 +47,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     private static final String PRECONDITION_FAILED_ERROR_CODE = "PreconditionFailed";
     // S3 answers a request header it does not support with this code.
     private static final String NOT_IMPLEMENTED_ERROR_CODE = "NotImplemented";
+    private static final int MAX_OBJECT_KEY_BYTES = 1024;
     private static final String WRITABLE_CHECK_OBJECT_PREFIX = "permissions-check-temp-";
     private static final String WRITABLE_CHECK_FAILED_MESSAGE = "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.";
     private static final String CONNECTION_FAILED_MESSAGE = "Die Verbindung zum S3-kompatiblen Speicher konnte nicht hergestellt werden.";
@@ -668,6 +669,16 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                     StringUtils.quote(firstFailedObjectName)
             );
         }
+    }
+
+    @Nonnull
+    @Override
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
+        if (pathFromRoot.substring(1).getBytes(StandardCharsets.UTF_8).length > MAX_OBJECT_KEY_BYTES) {
+            throw new StorageException("Der Pfad %s ist für den S3-kompatiblen Speicher zu lang. Kürzen Sie den Namen der Datei oder der Ordner.",
+                    StringUtils.quote(pathFromRoot));
+        }
+        return pathFromRoot;
     }
 
     @Nonnull

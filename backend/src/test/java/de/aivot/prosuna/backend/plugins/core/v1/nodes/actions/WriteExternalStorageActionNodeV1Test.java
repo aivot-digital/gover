@@ -718,6 +718,28 @@ class WriteExternalStorageActionNodeV1Test {
         verify(index).insertIfAbsent(argThat(item -> "/Rabatt 50_.pdf".equals(item.getPathFromRoot())));
     }
 
+    /** The provider can lengthen names, so a name that fits at first must not fail after the earlier files were stored. */
+    @Test
+    void init_StoresNothingIfALaterNameIsTooLongForTheProvider(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var index = useLocalDisk(root);
+
+        for (var tooLong : Map.of(
+                "ue".repeat(126) + "-1.pdf", attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/", true, "ü".repeat(126)),
+                "ü".repeat(128), attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/" + "ü".repeat(128) + "/")
+        ).entrySet()) {
+            var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context(configuration(
+                    attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/eins/"), tooLong.getValue()))));
+
+            assertEquals("Eintrag 2: Der Name „" + tooLong.getKey() + "“ ist für den Speicheranbieter zu lang. "
+                    + "Kürzen Sie den Namen der Datei oder des Ordners.", exception.getMessage());
+        }
+        try (var files = Files.list(root)) {
+            assertEquals(List.of(), files.toList());
+        }
+        verify(index, never()).insertIfAbsent(any());
+    }
+
     /** The result of the element is lost, so only the recorded path shows staff which file exists. */
     @Test
     void init_RecordsThePathOfTheStoredFileIfItsIndexEntryCannotBeSaved(@TempDir Path root) throws Exception {

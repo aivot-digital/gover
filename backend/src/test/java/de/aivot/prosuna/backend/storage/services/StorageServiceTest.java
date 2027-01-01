@@ -109,7 +109,7 @@ class StorageServiceTest {
     private StorageService storageService;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         MockitoAnnotations.openMocks(this);
         when(storageProviderDefinition.resolveDocumentPath(any())).thenCallRealMethod();
         when(storageIndexItemRepository.insertIfAbsent(any())).thenReturn(1);
