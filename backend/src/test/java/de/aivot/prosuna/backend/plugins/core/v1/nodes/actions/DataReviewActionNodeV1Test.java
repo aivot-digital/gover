@@ -3971,17 +3971,18 @@ class DataReviewActionNodeV1Test {
         var people = new TableInputElement().setFields(List.of(
                 new TableInputElementColumn().setKey("name").setLabel("Name").setDatatype(TableColumnDataType.String),
                 new TableInputElementColumn().setKey("age").setLabel("Alter").setDatatype(TableColumnDataType.Number)));
-        List<Object> table = List.of(person("Kim", 7), person("Robin", 8));
-        var renamed = List.of(person("Kimberly", 7), person("Robin", 8));
-        assertOpen(people, table, renamed, List.of(person("Kimberly", 7), person("Bobby", 8)));
-        assertOpen(people, table, renamed, List.of(person("Kimberly", 9), person("Robin", 8)));
-        assertOpen(people, table, renamed, List.of(person("Kimberly", 7), person("Robin", 8), person("Tom", 9)));
-        assertOpen(people, table, renamed, List.of(person("Kimberly", 7)));
-        assertSettled(people, table, renamed, table);
-        assertSettled(people, table, renamed, List.of(person("Kimmy", 7), person("Bobby", 8)));
-        assertSettled(people, table, renamed, List.of(person("Robin", 8)));
-        assertOpen(people, table, List.of(person("Robin", 8)), List.of(person("Bobby", 8)));
-        assertSettled(people, table, List.of(person("Robin", 8)), List.of(person("Robin", 8), person("Kim", 7)));
+        var table = List.of(person("Kim", 7), person("Robin", 8));
+        var renamed = List.of(person("Kimberly", 7, 0), person("Robin", 8, 1));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7, 0), person("Bobby", 8, 1)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 9, 0), person("Robin", 8, 1)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7, 0), person("Robin", 8, 1), person("Tom", 9)));
+        assertOpen(people, table, renamed, List.of(person("Robin", 7, 1), person("Kimberly", 8, 0)));
+        assertOpen(people, table, renamed, List.of(person("Kimberly", 7, 0)));
+        assertSettled(people, table, renamed, List.of(person("Kim", 7, 0), person("Robin", 8, 1)));
+        assertSettled(people, table, renamed, List.of(person("Kimmy", 7, 0), person("Kimberly", 8, 1)));
+        assertSettled(people, table, renamed, List.of(person("Robin", 8, 1)));
+        assertOpen(people, table, List.of(person("Robin", 8, 1)), List.of(person("Bobby", 8, 1)));
+        assertSettled(people, table, List.of(person("Robin", 8, 1)), List.of(person("Robin", 8, 1), person("Kim", 7)));
         assertOpen(people, table, null, List.of(person("Tom", 9)));
 
         assertOpen(new DateRangeInputElement(), Map.of("start", "2026-01-01", "end", "2026-01-31"), Map.of("start", "2026-01-05", "end", "2026-01-31"),
@@ -4003,6 +4004,65 @@ class DataReviewActionNodeV1Test {
         assertSettled(upload("files").setIsMultifile(true), files, files.subList(1, 2), List.of(files.getLast(), file(UUID.randomUUID(), "ausweis.pdf")));
     }
 
+    /** Kim gets another address and Robin gets the one of Kim, so the contents of the rows do not say which one is which. */
+    @Test
+    void anObjectionToACellStaysWithTheRowOfATable() throws Exception {
+        for (var isGroup : List.of(true, false)) {
+            for (var answer : List.of("move", "move and swap", "remove", "change")) {
+                var people = new TableInputElement().setFields(Stream.of("name", "age", "street", "postalCode", "city").map(key -> new TableInputElementColumn()
+                        .setKey(key).setLabel(key).setDatatype(key.equals("age") ? TableColumnDataType.Number : TableColumnDataType.String)).toList());
+                people.setId("people");
+                people.setLabel("Personen");
+                people.setDestinationKey("people");
+                configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+                configuration.dataDefinition = group("data", isGroup ? dynamic("person", "element.children", people) : people);
+                task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(Map.of("people", List.of(
+                        Map.of("name", "Kim", "age", 7, "street", "Weg 1", "postalCode", "11111", "city", "A-Stadt", "ref", 1),
+                        Map.of("name", "Robin", "age", 8, "street", "Weg 2", "postalCode", "22222", "city", "B-Stadt", "ref", 2)))));
+                var id = isGroup ? "person" : "people";
+                var update = staffView().data().putLiteral(choice(id), "corrected").putLiteral(note(id), "Laut Register");
+                tableRows(update, "people").getFirst().put("age", 8);
+                staffEvent(EVENT_REQUEST_CORRECTION, update);
+                participantEvent(participantView(), participantView().data().putLiteral(choice(id), "kept").putLiteral(note(id), "Das stimmt nicht"));
+                staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice(id), "correction_needed").putLiteral(note(id), "Doch"));
+
+                var input = participantView().data().putLiteral(choice(id), "changed");
+                var rows = tableRows(input, "people");
+                switch (answer) {
+                    case "remove" -> rows.removeFirst();
+                    case "change" -> rows.getFirst().put("age", 7);
+                    default -> {
+                        rows.getFirst().putAll(Map.of("street", "Weg 3", "postalCode", "33333", "city", "C-Stadt"));
+                        rows.getLast().putAll(Map.of("street", "Weg 1", "postalCode", "11111", "city", "A-Stadt", "age", 9));
+                        if (answer.equals("move and swap")) {
+                            Collections.swap(rows, 0, 1);
+                        }
+                    }
+                }
+                participantEvent(participantView(), input);
+
+                var accept = staffView().data().putLiteral(choice(id), "correct");
+                if (answer.startsWith("move")) {
+                    assertErrors(staffErrors(EVENT_ACCEPT, accept), choice(id));
+                } else {
+                    staffEvent(EVENT_ACCEPT, accept);
+                    assertFalse(json(task.getProcessData()).toString().contains(TableInputElement.RECORD_KEY));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aTableThatRepeatsARecordOrNamesAnUnknownOneIsRejected() throws Exception {
+        usePeople("Ada", "Kim");
+        for (var key : List.of("/people/0", "/people/7")) {
+            var update = staffView().data().putLiteral(choice("people"), "corrected").putLiteral(note("people"), "Laut Register");
+            tableRows(update, "people").getLast().put(TableInputElement.RECORD_KEY, key);
+            var error = staffErrors(EVENT_ACCEPT, rateDerivedRows(update, "correct"));
+            assertTrue(assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().get("people").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden"));
+        }
+    }
+
     @Test
     void aTableAndAFileInARowAreAnsweredByPartAsWell() throws Exception {
         useUploads();
@@ -4013,13 +4073,13 @@ class DataReviewActionNodeV1Test {
         task.getProcessData().put("children", List.of(Map.of("people", people("Kim", "Robin")), Map.of("proof", List.of(file(UUID.randomUUID(), "ausweis.pdf")))));
         var update = staffView().data().putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register");
         rows(update).removeLast();
-        putInRow(update, 0, "people", people("Kimberly", "Robin"));
+        putInRow(update, 0, "people", recordsOf("/children/0/people", people("Kimberly", "Robin")));
         staffEvent(EVENT_REQUEST_CORRECTION, update);
 
         for (var isTakenBack : List.of(false, true)) {
             var view = participantView();
             var input = view.data().putLiteral(choice("family"), "changed");
-            putInRow(input, 0, "people", people(isTakenBack ? "Kim" : "Kimberly", "Bobby"));
+            putInRow(input, 0, "people", recordsOf("/children/0/people", people(isTakenBack ? "Kim" : "Kimberly", "Bobby")));
             if (!isTakenBack) {
                 // The participant selects the file of the removed row again.
                 rows(input).add(new ReplicatingContainerLayoutElementValue().setId(UUID.randomUUID().toString())
@@ -4036,6 +4096,19 @@ class DataReviewActionNodeV1Test {
 
     private static Map<String, Object> person(String name, int age) {
         return Map.of("name", name, "age", age);
+    }
+
+    /** The form keeps the record with each row. */
+    private static Map<String, Object> person(String name, int age, int index) {
+        return Map.of("name", name, "age", age, TableInputElement.RECORD_KEY, "/field/" + index);
+    }
+
+    private static List<Map<String, Object>> recordsOf(String array, List<Map<String, Object>> rows) {
+        return IntStream.range(0, rows.size()).mapToObj(index -> {
+            var row = new HashMap<>(rows.get(index));
+            row.put(TableInputElement.RECORD_KEY, array + "/" + index);
+            return (Map<String, Object>) row;
+        }).toList();
     }
 
     private void assertOpen(BaseInputElement<?> field, Object value, Object corrected, Object answer) throws Exception {
@@ -4078,21 +4151,25 @@ class DataReviewActionNodeV1Test {
                                 ? group("data", (BaseFormElement) source, dynamic("person", "element.children", text("name", "Name"), (BaseFormElement) copy))
                                 : group("data", (BaseFormElement) source, (BaseFormElement) copy);
                         Function<List<String>, Object> names = values -> isTable ? people(values.toArray(String[]::new)) : values;
+                        // The form keeps the record of Ada.
+                        Function<List<String>, Object> edited = values -> !isTable ? values : Stream.concat(
+                                recordsOf("/source", people("Ada")).stream().filter(row -> values.contains("Ada")),
+                                people(values.stream().filter(name -> !name.equals("Ada")).toArray(String[]::new)).stream()).toList();
                         task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff)
                                 .setProcessData(new HashMap<>(Map.of("source", names.apply(List.of("Ada")), "copy", names.apply(List.of("Ada")), "name", "Ida")));
                         var id = isGroup ? "person" : "copy";
 
-                        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral("source", names.apply(List.of("Ada", "Kim", "Tom"))).putLiteral("name", "Eva")
+                        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral("source", edited.apply(List.of("Ada", "Kim", "Tom"))).putLiteral("name", "Eva")
                                 .putLiteral(choice("source"), "corrected").putLiteral(note("source"), "Laut Register").putLiteral(choice(id), "corrected").putLiteral(note(id), "Laut Register"));
-                        participantEvent(participantView(), participantView().data().putLiteral("source", names.apply(List.of("Ada"))).putLiteral(choice("source"), "changed")
+                        participantEvent(participantView(), participantView().data().putLiteral("source", edited.apply(List.of("Ada"))).putLiteral(choice("source"), "changed")
                                 .putLiteral(choice(id), "kept").putLiteral(note(id), "Das stimmt nicht"));
                         var again = staffView().data().putLiteral(note("source"), "Doch").putLiteral(note(id), "Doch");
                         if (isCorrectedAgain) {
-                            again.putLiteral("source", names.apply(List.of("Ada", "Zoe"))).putLiteral("name", "Evi");
+                            again.putLiteral("source", edited.apply(List.of("Ada", "Zoe"))).putLiteral("name", "Evi");
                         }
                         List.of("source", id).forEach(field -> again.putLiteral(choice(field), isCorrectedAgain ? "corrected" : "correction_needed"));
                         staffEvent(EVENT_REQUEST_CORRECTION, again);
-                        participantEvent(participantView(), participantView().data().putLiteral("source", names.apply(List.of("Bob"))).putLiteral(choice("source"), "changed")
+                        participantEvent(participantView(), participantView().data().putLiteral("source", edited.apply(List.of("Bob"))).putLiteral(choice("source"), "changed")
                                 .putLiteral("name", "changed".equals(answer) ? "Ute" : participantView().data().getLiteral("name"))
                                 .putLiteral(choice(id), answer).putLiteral(note(id), "Das stimmt nicht"));
 
@@ -5852,6 +5929,13 @@ class DataReviewActionNodeV1Test {
         return DataReviewForm.rows(data.getEffectiveValues().get("children")).stream()
                 .map(row -> row.getValues().get("firstName"))
                 .toList();
+    }
+
+    /** The rows of a table that the test can edit in place. */
+    private static List<Map<String, Object>> tableRows(AuthoredElementValues data, String id) {
+        var rows = ((List<?>) data.getLiteral(id)).stream().<Map<String, Object>>map(row -> new HashMap<>((Map<String, Object>) row)).collect(Collectors.toCollection(ArrayList::new));
+        data.putLiteral(id, rows);
+        return rows;
     }
 
     private static void putInRow(AuthoredElementValues data, int index, String elementId, Object value) {

@@ -11,6 +11,7 @@ import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
@@ -995,12 +996,26 @@ public class ElementDataTransformService {
             return;
         }
 
+        var value = effectiveValues.get(inputElement.getId());
+        if (inputElement instanceof TableInputElement && value instanceof List<?> rows) {
+            value = rows.stream().map(ElementDataTransformService::withoutRecordKey).toList();
+        }
         writePayloadValue(
                 payload,
                 inputElement.getDestinationKey(),
-                effectiveValues.get(inputElement.getId()),
+                value,
                 replicationIndices
         );
+    }
+
+    @Nullable
+    private static Object withoutRecordKey(@Nullable Object row) {
+        if (!(row instanceof Map<?, ?> values) || !values.containsKey(TableInputElement.RECORD_KEY)) {
+            return row;
+        }
+        var copy = new LinkedHashMap<Object, Object>(values);
+        copy.remove(TableInputElement.RECORD_KEY);
+        return copy;
     }
 
     /**

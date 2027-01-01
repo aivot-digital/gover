@@ -821,9 +821,9 @@ final class DataReviewForm {
         }
     }
 
-    /** Whether the rows that both lists contain have another order. */
-    static boolean hasOtherOrder(@Nonnull List<String> firstIds, @Nonnull List<String> secondIds) {
-        return !firstIds.stream().filter(secondIds::contains).toList().equals(secondIds.stream().filter(firstIds::contains).toList());
+    /** Whether the items that both lists contain have another order. */
+    static <T> boolean hasOtherOrder(@Nonnull List<T> first, @Nonnull List<T> second) {
+        return !first.stream().distinct().filter(second::contains).toList().equals(second.stream().distinct().filter(first::contains).toList());
     }
 
     /** Other lists, for example the rows of a table or files, have no IDs, see {@link DataReviewPart}. */

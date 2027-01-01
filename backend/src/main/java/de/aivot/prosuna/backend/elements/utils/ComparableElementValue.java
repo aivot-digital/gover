@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.elements.utils;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.input.LiteralAuthoredInputValue;
 import jakarta.annotation.Nonnull;
@@ -44,7 +45,8 @@ public final class ComparableElementValue {
                 var comparable = new TreeMap<String, Object>();
                 map.forEach((key, entry) -> {
                     var comparableEntry = of(entry);
-                    if (comparableEntry != null) {
+                    // The record of a table row is technical as well.
+                    if (comparableEntry != null && !TableInputElement.RECORD_KEY.equals(key)) {
                         comparable.put(String.valueOf(key), comparableEntry);
                     }
                 });

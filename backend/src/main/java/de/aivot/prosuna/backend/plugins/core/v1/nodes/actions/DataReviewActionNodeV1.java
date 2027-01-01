@@ -23,6 +23,7 @@ import de.aivot.prosuna.backend.elements.models.elements.form.content.RichTextCo
 import de.aivot.prosuna.backend.elements.models.elements.form.input.AssignmentContextInputElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.RichTextInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
@@ -924,7 +925,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             }
             // A removed row that comes back with another choice for its list is the one of the last hand-over, ratings included.
             putCorrectRatings(DataReviewForm.fields(definition, states), "", currentState, trusted, states);
-            return new LockedInputs(states, current.withShownRows(shownRows), computedRows);
+            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
         });
     }
 
@@ -1312,7 +1313,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, DataReviewForm.noteId(field.element()), "Geben Sie einen Kommentar ein.");
             }
         }
-        checkRowIds(review, errors);
+        checkRowIds(review, inputFields(configuration, review), locked.unknownRecords(), errors);
         // Its fields have no state, so ratings of them are ignored. Rejecting and requesting a correction stay possible,
         // because a correction of another field can solve the problem.
         var hasFailedGroup = DataReviewForm.hasFailedGroup(configuration.dataDefinition, review.derived());
@@ -1800,12 +1801,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     .forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(),
                             new Proposal(field.id(), field.id(), field.label(), null, List.of()), proposals)));
         }
-        // The values of the others can have changed without staff.
-        var values = review.state().values();
-        if (values != null) {
-            proposals.replaceAll((key, proposal) -> proposal != review.state().proposals().get(key) ? proposal : proposal.withParts(DataReviewPart.follow(
-                    proposal.parts(), DataReviewForm.valueAt(values, key), DataReviewForm.valueAt(review.derived().getEffectiveValues(), key))));
-        }
         return proposals;
     }
 
@@ -1976,7 +1971,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     replacedFields, shownRows)) {
                 lockRows(configuration, currentState, inputs, options, trusted, states);
             }
-            return new LockedInputs(states, current.withShownRows(shownRows), computedRows);
+            return new LockedInputs(states, current.withShownRows(shownRows), computedRows, Set.of());
         });
     }
 
@@ -2162,7 +2157,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.putError(states, DataReviewForm.noteId(field.element()), "Begründen Sie Ihren Widerspruch.");
             }
         }
-        checkRowIds(review, errors);
+        checkRowIds(review, inputFields(configuration, review), lockParticipantInputs(context, inputs.clone(), new ElementDerivationOptions()).unknownRecords(), errors);
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie Ihre Angaben und korrigieren Sie die angezeigten Fehler.", errors);
         }
@@ -2230,10 +2225,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             if (proposal.parts().isEmpty()) {
                 return !isKept && isChanged(key, proposal, trusted, current, addedRows);
             }
-            var shown = DataReviewForm.valueAt(trusted, key);
-            var answer = DataReviewForm.valueAt(current, key);
-            var parts = DataReviewPart.follow(proposal.parts(), DataReviewForm.valueAt(review.state().values(), key), shown);
-            entry.setValue(proposal.withParts(isKept ? DataReviewPart.follow(parts, shown, answer) : DataReviewPart.stillInPlace(parts, shown, answer)));
+            if (!isKept) {
+                entry.setValue(proposal.withParts(DataReviewPart.stillInPlace(proposal.parts(), DataReviewForm.valueAt(trusted, key), DataReviewForm.valueAt(current, key))));
+            }
             return entry.getValue().parts().isEmpty();
         });
         var history = new ArrayList<>(entries);
@@ -2473,7 +2467,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var locked = result.get();
         var current = locked.bindings().withComputedRows(rowIds(locked.computedRows()));
         current.put(inputs, replacedFields);
-        return new LockedInputs(locked.states(), current, locked.computedRows());
+        var unknownRecords = new HashSet<String>();
+        nameRecords(ElementStreamUtils.collectRuntimeInputs(layout, locked.states()).getChildren(), "", inputs,
+                Objects.requireNonNull(options.getTrustedAuthoredValues()), DataReviewScope.of(processExecutionData.getProcessData()), unknownRecords);
+        return new LockedInputs(locked.states(), current, locked.computedRows(), unknownRecords);
     }
 
     private static boolean hasComputedList(@Nonnull BaseElement layout) {
@@ -2487,8 +2484,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * @param states       the states of the dynamic structures, see {@link #resolveDynamicStructures}
      * @param bindings     what the inputs stand for now
      * @param computedRows the rows of the defaults by the key of their list, see {@link DataReviewState}
+     * @param unknownRecords see {@link #nameRecords}
      */
-    private record LockedInputs(@Nonnull ComputedElementStates states, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, Object> computedRows) {
+    private record LockedInputs(@Nonnull ComputedElementStates states, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, Object> computedRows,
+                                @Nonnull Set<String> unknownRecords) {
     }
 
     @FunctionalInterface
@@ -2769,7 +2768,64 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var data = authoredInputValueService.toLiteralAuthoredElementValues(inputs, elementDataTransformService.buildEffectiveValues(inputs, processData));
         // The values of read-only inputs in rows are restored by row ID, so the IDs must be the same for every request.
         authoredInputValueService.assignPositionalRowIds(inputs, data);
+        nameRecords(inputs.getChildren(), "", data, null, DataReviewScope.of(processData), new HashSet<>());
         return data;
+    }
+
+    /**
+     * Names the record of each table row, see {@link TableInputElement#RECORD_KEY}. A row that somebody added gets an ID for
+     * its new one.
+     *
+     * @param known          the data that the form has shown, or {@code null} if the data are the process data
+     * @param unknownRecords receives the keys of the tables in which several rows name the same record or a row names one
+     *                       that the form has not shown
+     */
+    private static void nameRecords(@Nonnull List<BaseFormElement> inputs, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues data,
+                                    @Nullable AuthoredElementValues known, @Nonnull DataReviewScope scope, @Nonnull Set<String> unknownRecords) {
+        for (var input : inputs) {
+            var id = input.getId();
+            if (input instanceof TableInputElement table && StringUtils.isNotNullOrEmpty(table.getDestinationKey()) && data.getLiteral(id) instanceof List<?> rows) {
+                var array = scope.locate(table.getDestinationKey());
+                if (array.contains(DataReviewScope.ALL_RECORDS)) {
+                    continue;
+                }
+                var knownKeys = known == null ? List.<Object>of() : recordKeys(known.getLiteral(id));
+                var usedKeys = new HashSet<Object>();
+                var namedRows = new ArrayList<Object>();
+                for (var index = 0; index < rows.size(); index++) {
+                    if (!(rows.get(index) instanceof Map<?, ?> row)) {
+                        namedRows.add(rows.get(index));
+                        continue;
+                    }
+                    var key = known == null ? DataReviewScope.recordKey(array, index) : row.get(TableInputElement.RECORD_KEY);
+                    // The default of a table can return rows of another one.
+                    if (!DataReviewScope.isRecordOf(array, key)) {
+                        key = DataReviewScope.recordKey(array, UUID.randomUUID());
+                    } else if (known != null && (!usedKeys.add(key) || DataReviewScope.isStored(key) && !knownKeys.contains(key))) {
+                        unknownRecords.add(keyPrefix + id);
+                    }
+                    var namedRow = new LinkedHashMap<Object, Object>(row);
+                    namedRow.put(TableInputElement.RECORD_KEY, key);
+                    namedRows.add(namedRow);
+                }
+                data.putLiteral(id, namedRows);
+            } else if (input instanceof ReplicatingContainerLayoutElement list
+                    && ReplicatingContainerLayoutElement._formatValue(data.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                for (var index = 0; index < rows.size(); index++) {
+                    var row = rows.get(index);
+                    if (row.getValues() != null) {
+                        nameRecords(list.getRowChildren(row.getId()), DataReviewForm.rowKey(keyPrefix + id, row.getId(), index), row.getValues(),
+                                known == null ? null : rowInputs(known, id, row.getId()), scope.row(list, row.getId(), index), unknownRecords);
+                    }
+                }
+                data.putLiteral(id, rows);
+            }
+        }
+    }
+
+    @Nonnull
+    private static List<?> recordKeys(@Nullable Object table) {
+        return table instanceof List<?> rows ? rows.stream().map(row -> DataReviewPart.entries(row).get(TableInputElement.RECORD_KEY)).filter(Objects::nonNull).toList() : List.of();
     }
 
     /**
@@ -3060,10 +3116,14 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /**
      * Ratings and history belong to a row by its ID, which a browser never sends twice. The derivation already keeps the
-     * rows of a list as they were unless its choice unlocks them.
+     * rows of a list as they were unless its choice unlocks them. The same applies to the record that a table row names.
+     *
+     * @param unknownRecords see {@link #nameRecords}
      */
-    private static void checkRowIds(@Nonnull Review review, @Nonnull DerivedRuntimeElementData errors) {
-        review.fields().stream().filter(ReviewedField::hasRepeatedRowIds).forEach(list ->
+    private static void checkRowIds(@Nonnull Review review, @Nonnull Map<String, String> inputFields, @Nonnull Set<String> unknownRecords,
+                                    @Nonnull DerivedRuntimeElementData errors) {
+        var fieldIds = unknownRecords.stream().map(inputFields::get).collect(Collectors.toSet());
+        review.fields().stream().filter(field -> field.hasRepeatedRowIds() || fieldIds.contains(field.id())).forEach(list ->
                 DataReviewForm.putError(list.errorStates(errors), list.element().getId(),
                         "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und versuchen Sie es erneut."));
     }
