@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.utils;
 
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import jakarta.annotation.Nonnull;
 
@@ -38,5 +39,20 @@ public final class ProcessHistoryExecutionNotices {
 
     public static boolean isNotice(@Nonnull Map<String, Object> details) {
         return Boolean.TRUE.equals(details.get(DETAILS_KEY));
+    }
+
+    /**
+     * Reports a failed staff event. Staff can repeat the event, so a notice has to reach them before that and not only
+     * through the history.
+     */
+    @Nonnull
+    public static ResponseException toStaffResponse(@Nonnull Exception failure) {
+        if (failure instanceof ProcessNodeExecutionException notice && isNotice(notice.getHistoryDetails())) {
+            return ResponseException.conflictWithDetails(
+                    Objects.requireNonNullElse(notice.getHistoryMessage(), notice.getMessage()),
+                    Map.of("reason", "check_before_repetition")
+            );
+        }
+        return ResponseException.internalServerError(failure);
     }
 }

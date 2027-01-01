@@ -523,7 +523,7 @@ public class ProcessWorker {
         return () -> {
             var failure = runExecution(pending, staffCall, logger);
             if (failure instanceof ProcessNodeExecutionExceptionTaskConflict) throw ResponseException.conflict(failure.getMessage());
-            if (failure != null) throw ResponseException.internalServerError(failure);
+            if (failure != null) throw ProcessHistoryExecutionNotices.toStaffResponse(failure);
             return null;
         };
     }

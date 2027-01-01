@@ -3043,7 +3043,12 @@ class ProcessExecutionPostgresTest {
         if (locked) intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
 
         slow.answer.countDown();
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(sending).getStatus());
+        if (failure.equals("message")) {
+            // The connection can break after the server has accepted the message.
+            assertAdvisesStaff(failureOf(sending), CHECK_EXTERNAL_ACTION);
+        } else {
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(sending).getStatus());
+        }
 
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(locked ? ProcessInstanceStatus.Locked : ProcessInstanceStatus.Running, instanceStatus(id));
@@ -3260,7 +3265,7 @@ class ProcessExecutionPostgresTest {
         slow.staffCall = context -> requestPayment.run(context) instanceof ProcessNodeExecutionResultPaymentRequested requested
                 ? requested.setCommunicationRequest(message) : ProcessNodeExecutionResultTaskCompleted.of("default");
 
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(send(id)).getStatus());
+        assertAdvisesStaff(failureOf(send(id)), "Führen Sie die Aufgabe erneut aus, um die frühere Zahlung zu übernehmen.");
 
         verify(communication, never()).sendMessageToEmail(anyString(), any());
         assertEquals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
@@ -3474,7 +3479,7 @@ class ProcessExecutionPostgresTest {
         var sending = send(id);
 
         if (failedCommits == 3) {
-            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failureOf(sending).getStatus());
+            assertAdvisesStaff(failureOf(sending), CHECK_EXTERNAL_ACTION);
             assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
             assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
             assertNotice(id, "Nachricht trotz Fehler versendet", "noch einmal versendet");
@@ -3547,6 +3552,13 @@ class ProcessExecutionPostgresTest {
     private static ResponseException failureOf(Future<?> action) {
         var failure = assertThrows(ExecutionException.class, () -> action.get(10, TimeUnit.SECONDS));
         return assertInstanceOf(ResponseException.class, failure.getCause());
+    }
+
+    /** The open task shows the message of this response, so staff do not have to look for it in the history. */
+    private static void assertAdvisesStaff(ResponseException response, String advice) {
+        assertEquals(HttpStatus.CONFLICT, response.getStatus());
+        assertEquals(Map.of("reason", "check_before_repetition"), response.getDetails());
+        assertTrue(response.getTitle().endsWith(advice), response.getTitle());
     }
 
     private long taskId(long instanceId) {
