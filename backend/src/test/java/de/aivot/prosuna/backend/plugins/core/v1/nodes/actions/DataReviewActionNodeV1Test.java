@@ -3208,6 +3208,35 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** In a group with a single rating, the structure inside a row shows the first name or the surname. */
+    @Test
+    void aReplyAboutARowIsNotHighlightedWithOtherDataInTheSameRow() throws Exception {
+        useChildren();
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setChildren(List.of(text("kind", "Art"), dynamic("person", "ctx.effectiveValues.kind === 'Ohne' ? [] : "
+                + "[(id => ({...element.children[0], id, destinationKey: id}))(ctx.effectiveValues.kind === 'Nachname' ? 'surname' : 'firstName')]", text("placeholder", "Name", null))));
+        configuration.dataDefinition = group("data", dynamic("family", "element.children", list));
+        task.getProcessData().put("children", List.of(Map.of("kind", "Vorname", "firstName", "Kim", "surname", "Muster"), Map.of("kind", "Vorname", "firstName", "Robin")));
+        staffEvent(EVENT_REQUEST_CORRECTION, staffView().data().putLiteral(choice("family"), "correction_needed").putLiteral(note("family"), "Schreibweise?"));
+        var view = participantView();
+        var input = view.data().putLiteral(choice("family"), "changed").putLiteral(changeNote("family"), "Kimberly ist richtig");
+        putInRow(input, 0, "firstName", "Kimberly");
+        participantEvent(view, input);
+
+        for (var kind : List.of("Vorname", "Nachname", "Ohne")) {
+            var update = staffView().data().putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Andere Art");
+            putInRow(update, 0, "kind", kind);
+            var frame = displayedStaffFrame(staffView(), deriveStaffInputs(staffView(), update), "family");
+            assertEquals(kind.equals("Vorname") ? "Kimberly ist richtig" : null, frame.getParticipantComment(), kind);
+            assertEquals("Kimberly ist richtig", frame.getHistory().getFirst().comment(), "The reply stays in the history");
+        }
+
+        // A removed row takes its inputs with it, but the group still shows the data that the reply is about.
+        var removal = staffView().data().putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Zu viel");
+        rows(removal).removeLast();
+        assertEquals("Kimberly ist richtig", displayedStaffFrame(staffView(), deriveStaffInputs(staffView(), removal), "family").getParticipantComment());
+    }
+
     private static ReviewFrameLayoutElement displayedStaffFrame(ProcessNodeStaffView view, DerivedRuntimeElementData derived, String fieldId) {
         return derived.getElementStates().get(choice(fieldId)).getOverride() instanceof ReviewFrameLayoutElement replaced ? replaced : frame(view.layout(), fieldId);
     }
@@ -4134,6 +4163,50 @@ class DataReviewActionNodeV1Test {
         }
         staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
         assertEquals(List.of("Ada", "Kim"), acceptedNames());
+    }
+
+    @Test
+    void aCorrectionStaysWithItsRowWhenTheIdsOfTwoRowsLookAlike() throws Exception {
+        useFamily();
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class).setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript)
+                .setJavascriptCode(JavascriptCode.of("ctx.effectiveValues.people.map((row, index) => ({id: ['2026/A', '2026%2FA'][index], values: {firstName: row.firstName}}))")));
+        var update = staffView().data();
+        showDerivedRows(update);
+        childRow(update, "Kim").putLiteral("firstName", "Kimberly");
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(update.putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register")));
+        participantEvent(participantView(), participantView().data().putLiteral(choice("family"), "kept").putLiteral(note("family"), "Das stimmt nicht"));
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral(choice("family"), "correction_needed").putLiteral(note("family"), "Doch")));
+
+        // The participant edits the other row.
+        var view = participantView();
+        var input = view.data().putLiteral(choice("family"), "changed");
+        childRow(input, "Ada").putLiteral("firstName", "Adele");
+        participantEvent(view, input);
+
+        assertErrors(staffErrors(EVENT_ACCEPT, othersCorrect(staffView().data())), choice("family"));
+        // A row without an ID is named by its place.
+        assertNotEquals(DataReviewForm.rowKey("children", null, 0), DataReviewForm.rowKey("children", "#0", 0));
+    }
+
+    @Test
+    void anUnchangedListOfValuesNextToACorrectionInARowIsReadyForTheParticipant() throws Exception {
+        useChildren();
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var tags = new ChipInputElement();
+        tags.setId("tags");
+        tags.setLabel("Schlagworte");
+        tags.setDestinationKey("tags");
+        var list = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        list.setChildren(List.of(text("firstName", "Vorname"), tags));
+        configuration.dataDefinition = group("data", dynamic("family", "element.children", list));
+        task.getProcessData().put("children", List.of(Map.of("firstName", "Kim", "tags", List.of("A"))));
+        var update = staffView().data().putLiteral(choice("family"), "corrected").putLiteral(note("family"), "Laut Register");
+        putInRow(update, 0, "firstName", "Kimberly");
+        staffEvent(EVENT_REQUEST_CORRECTION, update);
+
+        var rowId = rows(participantView().data()).getFirst().getId();
+        assertEquals(Set.of("children/" + rowId + "/firstName"), DataReviewState.from(task.getNodeData()).proposals().keySet());
     }
 
     /** Edits Kim, Robin and Tom like staff, or takes such an edit back. */

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
@@ -13,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -143,10 +146,12 @@ record DataReviewState(
      * other data or inputs, but a rating, a request and a proposal only concern the values that they were given for. A field
      * without any of these values counts as one that nobody has seen yet, and a proposal follows its value to another field.
      *
-     * @param nextInputFields see {@link DataReviewForm#inputFields}
+     * @param definition the reviewed data with the states that the form has after the edit
      */
     @Nonnull
-    DataReviewState forInputs(@Nonnull DataReviewBindings bindings, @Nonnull Map<String, String> nextInputFields) {
+    DataReviewState forInputs(@Nonnull DataReviewBindings bindings, @Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var nextInputFields = DataReviewForm.inputFields(definition, states);
+        var rowKeys = DataReviewForm.rowKeys(definition, states);
         var nextProposals = proposalsIn(nextInputFields);
         nextProposals.keySet().removeIf(key -> !hasSameData(key, bindings));
         // A list that was presented as a whole still presents the values in its rows.
@@ -159,7 +164,7 @@ record DataReviewState(
             // Nobody has confirmed the other values of the group.
             var rating = shown.isEmpty() || rated == shown.size() || field.rating() != Action.Correct ? field.rating() : Action.NotRated;
             return !shown.isEmpty() && rated == 0 ? Stream.empty()
-                    : Stream.of(new Field(field.elementId(), field.label(), rating, field.note(), lacksData(field.elementId(), bindings, nextInputFields)));
+                    : Stream.of(new Field(field.elementId(), field.label(), rating, field.note(), lacksData(field.elementId(), bindings, nextInputFields, rowKeys)));
         }).toList();
         return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
     }
@@ -187,13 +192,17 @@ record DataReviewState(
         return key.chars().filter(character -> character == '/').count() % 2 == 1;
     }
 
-    /** Whether a field shows other data for one of its inputs than at the last hand-over, or no longer contains it. Rows can come and go. */
-    private boolean lacksData(@Nonnull String fieldKey, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, String> nextInputFields) {
+    /**
+     * Whether a field shows other data for one of its inputs than at the last hand-over, or no longer contains it. An input
+     * that is gone with its row does not count, because rows can come and go.
+     */
+    private boolean lacksData(@Nonnull String fieldKey, @Nonnull DataReviewBindings bindings, @Nonnull Map<String, String> nextInputFields,
+                              @Nonnull Set<String> rowKeys) {
         return inputFields.entrySet().stream()
                 .filter(entry -> entry.getValue().equals(fieldKey))
                 .map(Map.Entry::getKey)
                 .anyMatch(key -> nextInputFields.containsKey(key) ? !fieldKey.equals(nextInputFields.get(key)) || !hasSameData(key, bindings)
-                        : key.lastIndexOf('/') == fieldKey.lastIndexOf('/'));
+                        : !key.contains("/") || rowKeys.contains(key.substring(0, key.lastIndexOf('/') + 1)));
     }
 
     /** Whether an input and the lists around it have the data keys of the last hand-over. */

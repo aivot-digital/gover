@@ -894,7 +894,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return lockInputs(layout, inputs, options, context.getCurrentProcessExecutionData(), (bindings, states, replacedFields) -> {
             var trusted = staffData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(sections, states, inputs, replacedFields);
-            var currentState = states.isEmpty() ? state : state.forInputs(current, DataReviewForm.inputFields(definition, states));
+            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
             putMissingInputs(layout, states, trusted, inputs);
             var lastRows = removeComputedLists(definition, state, trusted, states);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
@@ -1955,7 +1955,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return lockInputs(definition, inputs, options, context.getCurrentProcessExecutionData(), (bindings, states, replacedFields) -> {
             var trusted = participantData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(Map.of(DataReviewBindings.REVIEWED, definition), states, inputs, replacedFields);
-            var currentState = states.isEmpty() ? state : state.forInputs(current, DataReviewForm.inputFields(definition, states));
+            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
             putMissingInputs(definition, states, trusted, inputs);
             var lastRows = removeComputedLists(definition, state, trusted, states);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
@@ -2790,7 +2790,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static DataReviewState currentState(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state,
                                                 @Nonnull AuthoredElementValues inputs, @Nonnull DerivedRuntimeElementData derived) {
         return state.forInputs(Objects.requireNonNullElse(DataReviewBindings.of(inputs), DataReviewBindings.NONE),
-                DataReviewForm.inputFields(configuration.dataDefinition, derived.getElementStates()));
+                configuration.dataDefinition, derived.getElementStates());
     }
 
     /** Collects the visible fields with what was chosen for them. The fields of each row of a list follow the list. */

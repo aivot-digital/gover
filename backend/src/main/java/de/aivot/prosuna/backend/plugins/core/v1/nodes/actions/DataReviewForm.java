@@ -44,6 +44,7 @@ import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -487,6 +488,22 @@ final class DataReviewForm {
                 });
     }
 
+    /** The {@link #rowKey keys} of all displayed rows, also of those inside of other rows. */
+    @Nonnull
+    static Set<String> rowKeys(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var rowKeys = new HashSet<String>();
+        collectRowKeys(definition, "", states, rowKeys);
+        return rowKeys;
+    }
+
+    private static void collectRowKeys(@Nonnull BaseElement element, @Nonnull String keyPrefix, @Nonnull ComputedElementStates states, @Nonnull Set<String> rowKeys) {
+        displayedInputs(element, states).filter(ReplicatingContainerLayoutElement.class::isInstance).map(ReplicatingContainerLayoutElement.class::cast)
+                .forEach(list -> forEachRow(list, keyPrefix + list.getId(), states, (row, rowKey) -> {
+                    rowKeys.add(rowKey);
+                    list.getChildren().forEach(child -> collectRowKeys(child, rowKey, row.getStates(), rowKeys));
+                }));
+    }
+
     /** @param action receives each row of the list with the prefix for the keys of its inputs */
     static void forEachRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull String listKey, @Nonnull ComputedElementStates states,
                            @Nonnull BiConsumer<ComputedElementSubState, String> action) {
@@ -778,10 +795,10 @@ final class DataReviewForm {
      */
     static void collectCorrections(@Nonnull String key, @Nullable Object oldValue, @Nullable Object newValue, boolean includesRowValues,
                                    @Nonnull Proposal field, @Nonnull Map<String, Proposal> proposals) {
-        if (Objects.equals(ComparableElementValue.of(oldValue), ComparableElementValue.of(newValue)) && rowIds(oldValue).equals(rowIds(newValue))) {
-            return;
-        }
         if (!hasRows(oldValue) && !hasRows(newValue)) {
+            if (Objects.equals(ComparableElementValue.of(oldValue), ComparableElementValue.of(newValue))) {
+                return;
+            }
             // The parts from earlier rounds that staff left as they are stay open.
             var earlier = proposals.containsKey(key) ? DataReviewPart.stillInPlace(proposals.get(key).parts(), oldValue, newValue) : List.<DataReviewPart>of();
             proposals.put(key, field.withParts(Stream.concat(earlier.stream(), DataReviewPart.between(oldValue, newValue).stream()).toList()));
@@ -932,10 +949,10 @@ final class DataReviewForm {
         return listKey + "/" + (rowId == null ? "#" + index : rowKeyPart(rowId)) + "/";
     }
 
-    /** A default can return its own IDs, and a slash in one of them would look like another row or input. */
+    /** A default can return its own IDs, which must neither look like another row or input nor like a row without an ID. */
     @Nonnull
     private static String rowKeyPart(@Nullable String rowId) {
-        return String.valueOf(rowId).replace("/", "%2F");
+        return String.valueOf(rowId).replace("%", "%25").replace("/", "%2F").replaceFirst("^#", "%23");
     }
 
     /** The values without those of the review elements, also in rows. */
