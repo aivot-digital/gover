@@ -81,6 +81,7 @@ import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.system.services.SystemService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
@@ -620,6 +621,27 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertEquals(failure.getMessage(), response.getTitle());
         verify(execution).failInvalidatedTask(same(fixture.task()), same(logger), same(failure));
         verifyNoInteractions(handler);
+    }
+
+    /** E.g. a mail that the server accepted for only some of the addresses. The task stays open for another attempt. */
+    @Test
+    void failureThatAsksForACheckBeforeARepetitionIsReportedToStaffAndRecorded() {
+        var provider = new InlineStaffTaskProcessNodeDefinition(null);
+        var failure = new ProcessNodeExecutionExceptionUnknown("Prüfen Sie die Adressen, bevor Sie den Versand wiederholen.");
+        failure.setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+        provider.eventFailure = failure;
+        var logger = mock(ProcessNodeExecutionLogger.class);
+        var loggers = mock(ProcessNodeExecutionLoggerFactory.class);
+        when(loggers.createForStaffTask(any(), any(), any())).thenReturn(logger);
+        var fixture = createFixture(provider, new TestElementDerivationService(), mock(ProcessNodeExecutionResultHandler.class), passthrough(), loggers);
+
+        var response = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(),
+                fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "inline-complete", null));
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatus());
+        assertEquals("Prüfen Sie die Adressen, bevor Sie den Versand wiederholen.", response.getTitle());
+        assertEquals(Map.of("reason", "check_before_repetition"), response.getDetails());
+        verify(logger).logException((Exception) failure);
     }
 
     @Test

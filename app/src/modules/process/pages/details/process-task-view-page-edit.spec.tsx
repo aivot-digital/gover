@@ -100,9 +100,9 @@ function createTaskView(data: AuthoredElementValues): TaskView {
     };
 }
 
-async function renderPage(initialValues: AuthoredElementValues, targetLoader?: () => Promise<null>) {
+async function renderPage(initialValues: AuthoredElementValues, targetLoader?: () => Promise<null>, events: TaskView['events'] = []) {
     const getTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getStaffTaskView')
-        .mockResolvedValue(createTaskView(initialValues));
+        .mockResolvedValue({...createTaskView(initialValues), events});
     const putTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'putStaffTaskView')
         .mockResolvedValue(createTaskView(initialValues));
     const router = createMemoryRouter([
@@ -375,6 +375,33 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         fireEvent.click(await screen.findByRole('button', {name: 'Seite verlassen'}));
         expect(await screen.findByText('Zielseite')).toBeInTheDocument();
         expect(putTaskView).toHaveBeenCalledTimes(reason === 'offline' ? 0 : 1);
+    });
+});
+
+describe('ProcessTaskViewPageEdit events', () => {
+    it('keeps showing in the open task that the e-mail must be checked before it is sent again', async () => {
+        vi.restoreAllMocks();
+        testState.dispatch.mockReset();
+        testState.item.task.status = ProcessTaskStatus.AwaitingStaff;
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+        const {putTaskView} = await renderPage({}, undefined, [{event: 'send', label: 'E-Mail versenden'}]);
+        const warning = 'Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen.';
+        const send = () => fireEvent.click(screen.getByRole('button', {name: 'E-Mail versenden'}));
+
+        putTaskView.mockRejectedValue({status: 409, message: warning, displayableToUser: true, details: {reason: 'check_before_repetition'}});
+        send();
+        expect(await screen.findByRole('alert')).toHaveTextContent(warning);
+
+        // Another failure says nothing about the addresses that already got the e-mail.
+        putTaskView.mockRejectedValue({status: 500, message: 'Fehler', displayableToUser: false, details: null});
+        send();
+        await waitFor(() => expect(putTaskView).toHaveBeenCalledTimes(2));
+        expect(screen.getByRole('alert')).toHaveTextContent(warning);
+
+        putTaskView.mockResolvedValue(createTaskView({}));
+        vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockResolvedValue(testState.item.task as never);
+        send();
+        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     });
 });
 

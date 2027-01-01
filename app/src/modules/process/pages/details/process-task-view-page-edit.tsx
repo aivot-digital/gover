@@ -102,6 +102,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
     const [derivedErrors, setDerivedErrors] = useState<DerivedRuntimeElementData | null>(null);
     const [unavailableRecipient, setUnavailableRecipient] = useState<{name?: string} | null>(null);
+    // An external action may have taken place although its event failed, e.g. a mail that reached only some recipients.
+    const [repetitionWarning, setRepetitionWarning] = useState<string | null>(null);
     const manualAssignment = item?.provider?.key === MANUAL_ASSIGNMENT_PROVIDER;
     const computedErrors = useMemo(() => {
         if (unavailableRecipient == null || taskView == null) return derivedErrors?.elementStates;
@@ -444,6 +446,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
         setDerivedErrors(null);
+        setRepetitionWarning(null);
         rejectedRecipientRef.current = null;
         setUnavailableRecipient(null);
         if (pushUpdateTimeoutRef.current != null) {
@@ -688,6 +691,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         )
             .then(async (updatedTaskView) => {
                 dispatchProcessAssignedTaskCountRefreshEvent();
+                setRepetitionWarning(null);
                 // The update succeeded, so a repeated event must not upload its files again if the status lookup fails.
                 adoptSavedTaskView(eventPayload, updatedTaskView);
 
@@ -722,7 +726,9 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     return;
                 }
                 if (isApiError(err) && handleUnavailableRecipient(err.details, eventPayload, session)) return;
-                if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
+                if (isApiError(err) && err.details?.reason === 'check_before_repetition') {
+                    setRepetitionWarning(err.message);
+                } else if (isApiError(err) && isDerivedRuntimeElementData(err.details)) {
                     dispatch(showErrorSnackbar(err.message));
                     setDerivedErrors(err.details);
                 } else if (!isApiUnreachableError(err)) {
@@ -966,6 +972,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                             />
                         </RemovableFileUploadAttachmentsProvider>
                     </Box>
+
+                    {repetitionWarning != null && <Alert severity="warning" sx={{mt: 4}}>{repetitionWarning}</Alert>}
 
                     <Stack
                         direction="row"
