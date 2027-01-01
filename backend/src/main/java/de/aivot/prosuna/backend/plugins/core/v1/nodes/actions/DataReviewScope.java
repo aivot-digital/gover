@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElementColumn;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
@@ -18,6 +19,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -211,7 +213,10 @@ final class DataReviewScope {
         return (rows.isEmpty() ? "" : rows.getLast().path()) + list.getId() + "/" + record + "/";
     }
 
-    /** What the inputs of this level show when the turn starts. Inputs without such a value are missing. */
+    /**
+     * What the inputs of this level show when the turn starts. Inputs without such a value are missing. The result goes to
+     * the browser, also to the one of the participant, so it only contains what the inputs show and no other stored data.
+     */
     @Nonnull
     AuthoredElementValues values(@Nonnull List<BaseFormElement> inputs) {
         var values = new AuthoredElementValues();
@@ -220,7 +225,10 @@ final class DataReviewScope {
                 putRows(values, list);
             } else if (element instanceof BaseInputElement<?> input && StringUtils.isNotNullOrEmpty(input.getDestinationKey())
                     && work.find(locate(input.getDestinationKey())) instanceof List<Object> found) {
-                values.putLiteral(input.getId(), input instanceof TableInputElement ? withRecordKeys(found, work.valueAt(found)) : work.valueAt(found));
+                var value = work.valueAt(found);
+                values.putLiteral(input.getId(), input instanceof TableInputElement table ? tableRows(table, found, value)
+                        : value instanceof Map || value instanceof List ? DataReviewState.toJsonValue(input.formatValue(value))
+                        : value);
             }
         }
         return values;
@@ -234,7 +242,7 @@ final class DataReviewScope {
                 return;
             }
             if (!(work.valueAt(found) instanceof List)) {
-                values.putLiteral(list.getId(), work.valueAt(found));
+                values.putLiteral(list.getId(), null);
                 return;
             }
         } else if (known.rows().isEmpty() && known.arrays().keySet().stream().noneMatch(work.orders()::containsKey)) {
@@ -247,22 +255,32 @@ final class DataReviewScope {
     }
 
     @Nullable
-    private Object withRecordKeys(@Nonnull List<Object> array, @Nullable Object table) {
-        if (!(table instanceof List<?> items)) {
-            return table;
+    private Object tableRows(@Nonnull TableInputElement table, @Nonnull List<Object> array, @Nullable Object value) {
+        if (!(value instanceof List<?> items)) {
+            return null;
         }
         var records = work.records(array);
-        var named = new ArrayList<>();
+        var rows = new ArrayList<>();
         for (var index = 0; index < items.size(); index++) {
-            var item = items.get(index);
-            if (item instanceof Map<?, ?> values) {
-                var row = new LinkedHashMap<Object, Object>(values);
+            if (items.get(index) instanceof Map<?, ?> item) {
+                var row = new LinkedHashMap<String, Object>();
+                columns(table).stream().filter(item::containsKey).forEach(column -> row.put(column, cellValue(item.get(column))));
                 row.put(TableInputElement.RECORD_KEY, recordKey(array, records.get(index)));
-                item = row;
+                rows.add(row);
             }
-            named.add(item);
         }
-        return named;
+        return rows;
+    }
+
+    @Nonnull
+    static List<String> columns(@Nonnull TableInputElement table) {
+        return Stream.ofNullable(table.getFields()).flatMap(List::stream).map(TableInputElementColumn::getKey).filter(Objects::nonNull).distinct().toList();
+    }
+
+    /** What a cell shows of a stored value. It cannot show an object, which can contain data that nobody configured. */
+    @Nullable
+    static Object cellValue(@Nullable Object stored) {
+        return stored instanceof Map || stored instanceof List ? null : stored;
     }
 
     /** The name of a record in the rows of a table, see {@link TableInputElement#RECORD_KEY}. */

@@ -2892,6 +2892,83 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** A record can contain more than the form shows, for example an internal note or a key of another system. */
+    @Test
+    void dataThatTheFormDoesNotShowStayOnTheServer() throws Exception {
+        var notes = table("notes", "note");
+        notes.setDestinationKey("children");
+        notes.getFields().getFirst().setOptional(true);
+        configuration.internalInformation = group("internal", notes);
+        var period = new DateRangeInputElement();
+        period.setId("period");
+        period.setLabel("Zeitraum");
+        period.setDestinationKey("period");
+        Object contact = Map.of("phone", "geheim-5");
+        startRounds(Map.of(
+                "children", List.of(Map.of("firstName", "Kim", "ref", "geheim-1", "note", "geheim-2", "pets", List.of(Map.of("petName", "Bello", "chip", "geheim-3"))),
+                        Map.of("firstName", "Robin", "ref", "geheim-4", "contact", contact)),
+                "period", Map.of("start", "2026-01-01", "end", "2026-01-31", "ref", "geheim-6"),
+                "other", Map.of("key", "geheim-7")), List.of(
+                table("children", "firstName"), table("contacts", "contact"), period, table("other", "key"), list("otherList", "other", text("value", "Wert", "key")),
+                list("rows", "children", text("rowName", "Name", "firstName"), table("pets", "petName"))));
+        var contacts = element(configuration.dataDefinition, "contacts", TableInputElement.class);
+        contacts.setDestinationKey("children");
+        contacts.getFields().getFirst().setOptional(true);
+        var staff = JsonMapperFactory.getInstance().writeValueAsString(staffView().data());
+        assertTrue(staff.contains("geheim-2"), "Staff see the note");
+        Stream.of(1, 3, 4, 5, 6, 7).forEach(secret -> assertFalse(staff.contains("geheim-" + secret), staff));
+
+        staffRound(EVENT_REQUEST_CORRECTION, update -> {
+            tableRows(update, "children").getFirst().put("firstName", "Kimberly");
+            correct(update, "children", update.getLiteral("children"));
+            tableRows(update, "notes").getLast().put("note", "geheim-8");
+        });
+        var view = participantView();
+        var answer = view.data();
+        assertEquals("Kimberly", tableRows(answer, "children").getFirst().get("firstName"));
+        var shown = new ArrayList<Object>(List.of(view.data(), view.layout(), view.trustedData(), deriveLikeTheController(view, answer.clone())));
+        // A rejected submission returns the derived values as well.
+        shown.add(participantErrors(view, answer.clone()).getDetails());
+        shown.forEach(response -> assertFalse(JsonMapperFactory.getInstance().writeValueAsString(response).contains("geheim"), response.toString()));
+        participantRound(other -> {
+            var row = tableRows(other, "children").getLast();
+            row.put("firstName", "Robyn");
+            // The table does not have this column.
+            row.put("note", "Eingeschleust");
+            correct(other, "children", other.getLiteral("children"));
+        });
+        var history = JsonMapperFactory.getInstance().writeValueAsString(frame(staffView().layout(), "children").getHistory());
+        assertTrue(history.contains("Robyn") && !history.contains("geheim"), history);
+
+        staffRound(EVENT_ACCEPT, update -> { });
+        assertEquals(json(Map.of(
+                "children", List.of(Map.of("firstName", "Kimberly", "ref", "geheim-1", "note", "geheim-2", "pets", List.of(Map.of("petName", "Bello", "chip", "geheim-3"))),
+                        Map.of("firstName", "Robyn", "ref", "geheim-4", "note", "geheim-8", "contact", contact)),
+                "period", Map.of("start", "2026-01-01", "end", "2026-01-31", "ref", "geheim-6"),
+                "other", Map.of("key", "geheim-7"))), json(task.getProcessData()));
+    }
+
+    /** An edit would replace data that the field does not show. */
+    @Test
+    void aFieldForDataOfAnotherKindCannotReplaceThem() throws Exception {
+        var data = Map.<String, Object>of("object", Map.of("name", "Ida"), "mixed", List.of(Map.of("name", "Ida"), "Kim"), "people", List.of(Map.of("pets", List.of(Map.of("name", "Bello", "chip", 1)))));
+        for (var key : List.of("object", "mixed", "people[*].pets")) {
+            var table = table("field", "name");
+            table.setDestinationKey(key);
+            for (var field : key.equals("mixed") ? List.<BaseFormElement>of(table) : List.of(table, list("field", key, text("name", "Name")))) {
+                assertAccepted(data, data, update -> { }, field);
+                configuration.dataDefinition = group("data", field);
+                startReview(data);
+                var update = staffView().data();
+                correct(update, "field", field instanceof TableInputElement ? List.of(Map.of("name", "Neu")) : List.of(newRow("name", "Neu")));
+                rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+                var message = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, update), key).getMessage();
+                assertTrue(message.contains("„" + field.getId() + "“ lassen sich nicht speichern"), message);
+                assertEquals(json(data), json(task.getProcessData()));
+            }
+        }
+    }
+
     private static List<String> rowIds(AuthoredElementValues data, String id) {
         return listRows(data, id).stream().map(ReplicatingContainerLayoutElementValue::getId).toList();
     }

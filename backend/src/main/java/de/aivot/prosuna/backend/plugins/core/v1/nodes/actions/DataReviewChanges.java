@@ -398,7 +398,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                     addList(part, field, list, levels, scope);
                 } else if (StringUtils.isNullOrEmpty(input.getDestinationKey())) {
                     continue;
-                } else if (input instanceof TableInputElement table && hasRecords(table, field, scope)) {
+                } else if (input instanceof TableInputElement table) {
                     addTable(part, field, table, scope);
                 } else {
                     part.cells().add(cell(field, scope.locate(input.getDestinationKey()), arraysIn(input.getDestinationKey(), scope)));
@@ -434,25 +434,12 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             var start = start(field.internal());
             var stored = start.find(path) instanceof List<Object> found ? start.valueAt(found) : null;
             var shown = stored == null ? null : DataReviewState.toJsonValue(field.input().formatValue(stored));
-            var value = DataReviewState.toJsonValue(field.input() instanceof TableInputElement ? withoutRecordKeys(field.value()) : field.value());
+            var value = DataReviewState.toJsonValue(field.value());
             // A default fills a value that is not stored. Nobody entered it, but somebody can clear it.
             var isCleared = stored == null && value == null && !field.isDerived() && field.uneditedInput() != null && !field.isUnedited();
             var isComputed = field.isDerived() || stored == null && field.isUnedited();
             var isChanged = isCleared || (field.isDerived() && stored == null ? value != null : !isSame(value, shown) && (isComputed || !field.isUnedited()));
             return new Cell(path, arrays, field.label(), withHiddenEntries(stored, shown, value), shown, stored != null, isChanged, isComputed, field.internal());
-        }
-
-        /** A table with values that are no records is saved as a whole. */
-        @Nullable
-        private static Object withoutRecordKeys(@Nullable Object table) {
-            return !(table instanceof List<?> rows) ? table : rows.stream().map(row -> {
-                if (!(row instanceof Map<?, ?> values)) {
-                    return row;
-                }
-                var copy = new LinkedHashMap<Object, Object>(values);
-                copy.remove(TableInputElement.RECORD_KEY);
-                return copy;
-            }).toList();
         }
 
         /** Keeps the entries of an object that the input does not know. */
@@ -472,10 +459,6 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
 
         private void addList(@Nonnull Part part, @Nonnull Field field, @Nonnull ReplicatingContainerLayoutElement list, @Nonnull Levels levels,
                              @Nonnull DataReviewScope scope) throws ResponseException {
-            if (field.value() != null && !List.of().equals(field.value()) && !DataReviewForm.hasRows(field.value())) {
-                // The stored value is something else, which the list cannot show.
-                return;
-            }
             var start = start(field.internal());
             var hasOwnArray = StringUtils.isNotNullOrEmpty(list.getDestinationKey());
             var before = field.uneditedInput() instanceof ReplicatingContainerLayoutElement uneditedList ? uneditedList : null;
@@ -490,13 +473,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             var shownCount = scope.arrays(knownLists.getFirst()).keySet().stream().mapToInt(array -> start.records(array).size()).max().orElse(0);
             // The steps for the records name the row that the paths come from.
             shown.replaceAll(path -> path.stream().map(step -> "#0".equals(step) ? DataReviewScope.ALL_RECORDS : step).toList());
-            if (arrays.keySet().stream().anyMatch(array -> array.contains(DataReviewScope.ALL_RECORDS))) {
-                // shortcut: a list of the records in all records of an array cannot be edited. The configuration check can reject it once somebody builds one.
-                if (field.isDerived() || field.isUnedited()) {
-                    return;
-                }
-                throw ResponseException.badRequest("Änderungen an " + StringUtils.quote(field.label()) + " lassen sich nicht speichern, weil das Feld zu mehreren Datensätzen gehört. "
-                        + "Nehmen Sie die Änderungen zurück, und wenden Sie sich an die Person, die den Prozess modelliert hat.");
+            if (!canBeSaved(field, arrays.keySet())) {
+                return;
             }
             var isComputed = field.isDerived() || field.isUnedited() && arrays.keySet().stream().allMatch(array -> start.records(array).isEmpty());
             var content = isComputed && !field.isInComputedRows() ? new Part() : part;
@@ -564,7 +542,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 } else if (child instanceof BaseInputElement<?> input && StringUtils.isNotNullOrEmpty(input.getDestinationKey())) {
                     var path = scope.locate(input.getDestinationKey());
                     if (input instanceof TableInputElement table) {
-                        columns(table).forEach(column -> shown.add(append(append(path, DataReviewScope.ALL_RECORDS), column)));
+                        DataReviewScope.columns(table).forEach(column -> shown.add(append(append(path, DataReviewScope.ALL_RECORDS), column)));
                     } else {
                         shown.add(path);
                     }
@@ -572,21 +550,38 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             }
         }
 
-        @Nonnull
-        private static List<String> columns(@Nonnull TableInputElement table) {
-            return Stream.ofNullable(table.getFields()).flatMap(List::stream).map(column -> column.getKey()).filter(Objects::nonNull).distinct().toList();
+        /**
+         * Whether the rows of a list or table belong to records.
+         *
+         * shortcut: a field for the records in all records of an array, or for data of another kind, does not show what an edit would replace, so the
+         * edit stops. The configuration check can reject such a field once somebody builds one.
+         *
+         * @throws ResponseException if somebody edited rows that do not
+         */
+        private boolean canBeSaved(@Nonnull Field field, @Nonnull Set<List<Object>> arrays) throws ResponseException {
+            var start = start(field.internal());
+            if (arrays.stream().noneMatch(array -> array.contains(DataReviewScope.ALL_RECORDS) || switch (start.valueAt(array)) {
+                case null -> false;
+                // A table does not show a single value, while a list has an empty row for it.
+                case List<?> items -> field.input() instanceof TableInputElement && !items.stream().allMatch(Map.class::isInstance);
+                default -> true;
+            })) {
+                return true;
+            }
+            if (field.isDerived() || field.isUnedited()) {
+                return false;
+            }
+            throw ResponseException.badRequest("Änderungen an " + StringUtils.quote(field.label()) + " lassen sich nicht speichern, weil das Feld die gespeicherten Daten nicht vollständig zeigt. "
+                    + "Es wurde nichts gespeichert. Nehmen Sie die Änderungen an diesem Feld zurück.");
         }
 
-        /** Other values are saved as a whole. */
-        private boolean hasRecords(@Nonnull TableInputElement table, @Nonnull Field field, @Nonnull DataReviewScope scope) {
-            var array = scope.locate(table.getDestinationKey());
-            return !array.contains(DataReviewScope.ALL_RECORDS) && Stream.of(field.value(), start(field.internal()).valueAt(array))
-                    .allMatch(rows -> rows == null || rows instanceof List<?> list && list.stream().allMatch(Map.class::isInstance));
-        }
-
-        private void addTable(@Nonnull Part part, @Nonnull Field field, @Nonnull TableInputElement table, @Nonnull DataReviewScope scope) {
+        private void addTable(@Nonnull Part part, @Nonnull Field field, @Nonnull TableInputElement table, @Nonnull DataReviewScope scope) throws ResponseException {
             var start = start(field.internal());
             var array = scope.locate(table.getDestinationKey());
+            if (!canBeSaved(field, Set.of(array))) {
+                part.cells().add(new Cell(array, List.of(), field.label(), null, null, true, false, false, field.internal()));
+                return;
+            }
             var stored = start.records(array);
             var isComputed = field.isDerived() || field.isUnedited() && stored.isEmpty();
             var content = isComputed && !field.isInComputedRows() ? new Part() : part;
@@ -596,15 +591,15 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 var key = values.get(TableInputElement.RECORD_KEY);
                 var record = !isComputed && DataReviewScope.isRecordOf(array, key) ? DataReviewScope.record(key) : "#" + records.size();
                 records.add(record);
-                for (var column : columns(table)) {
+                for (var column : DataReviewScope.columns(table)) {
                     var value = DataReviewState.toJsonValue(values.get(column));
                     var path = append(append(array, record), column);
-                    var storedValue = start.valueAt(path);
-                    content.cells().add(new Cell(path, List.of(), field.label(), value, storedValue, storedValue != null, !isSame(value, storedValue), isComputed, field.internal()));
+                    var shown = DataReviewScope.cellValue(start.valueAt(path));
+                    content.cells().add(new Cell(path, List.of(), field.label(), value, shown, start.valueAt(path) != null, !isSame(value, shown), isComputed, field.internal()));
                 }
             }
             addRows(part, field, List.of(new Rows(array, field.label(), records, stored, false, isComputed, field.internal())), isComputed,
-                    columns(table).stream().map(column -> append(append(array, DataReviewScope.ALL_RECORDS), column)).toList(), content);
+                    DataReviewScope.columns(table).stream().map(column -> append(append(array, DataReviewScope.ALL_RECORDS), column)).toList(), content);
         }
 
         @Nonnull
@@ -678,8 +673,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                             continue;
                         }
                         throw ResponseException.badRequest("Das Feld " + StringUtils.quote(rows.label()) + " ergibt nach Ihren Änderungen andere Datensätze. "
-                                + "Die gespeicherten Datensätze enthalten weitere Angaben, die das Formular nicht zeigt und die dabei verloren gehen würden. Es wurde nichts gespeichert. "
-                                + "Nehmen Sie die Änderungen zurück, von denen das Feld abhängt, oder wenden Sie sich an die Person, die den Prozess modelliert hat.");
+                                + "Die gespeicherten Datensätze enthalten weitere Angaben, die das Formular nicht zeigt und die dabei verloren gehen würden. "
+                                + "Es wurde nichts gespeichert. Nehmen Sie die Änderungen zurück, von denen das Feld abhängt.");
                     }
                     saved.add(array);
                     if (isDecision) {
