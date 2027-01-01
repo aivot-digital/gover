@@ -343,6 +343,42 @@ class FitConnectSendJsonActionNodeV1Test {
         }
     }
 
+    /** OkHttp would answer these replies with a second request on its own, which could still deliver the submission. */
+    @ParameterizedTest
+    @CsvSource({"503, Retry-After, 0", "307, Location, /next", "308, Location, /next"})
+    void handsTheSubmissionInOnlyOnceIfTheTaskEndsMeanwhile(int statusCode, String header, String value) throws Exception {
+        try (var server = new FitConnectServer(statusCode); var ignored = server.guard()) {
+            server.headers = Map.of(header, value);
+            server.onRequest = () -> server.taskEnded.set(true);
+            var handedIn = new AtomicInteger();
+
+            assertThrows(RuntimeException.class, () -> FitConnectSendJsonActionNodeV1.createHttpService(handedIn::incrementAndGet)
+                    .put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class));
+
+            assertEquals(List.of("PUT"), server.requests);
+            assertEquals(1, handedIn.get());
+        }
+    }
+
+    /** The address of a schema can redirect. */
+    @ParameterizedTest
+    @CsvSource({"false, 2", "true, 1"})
+    void checksEachRedirectOfAGetRequest(boolean endsMeanwhile, int expectedRequests) throws Exception {
+        try (var server = new FitConnectServer(302, 200); var ignored = server.guard()) {
+            server.headers = Map.of("Location", "/next");
+            server.onRequest = () -> server.taskEnded.set(endsMeanwhile);
+            var http = FitConnectSendJsonActionNodeV1.createHttpService(() -> {});
+
+            if (endsMeanwhile) {
+                assertThrows(ExternalRequestGuard.RefusedException.class, () -> http.get(server.url(), Map.of(), byte[].class));
+            } else {
+                assertEquals(200, http.get(server.url(), Map.of(), byte[].class).statusCode());
+            }
+
+            assertEquals(Collections.nCopies(expectedRequests, "GET"), server.requests);
+        }
+    }
+
     /** Answers with the given status codes one after another and keeps the last one. */
     private static final class FitConnectServer implements AutoCloseable {
         /** Closes the connection instead of answering. */
@@ -352,6 +388,7 @@ class FitConnectSendJsonActionNodeV1Test {
         private final AtomicBoolean taskEnded = new AtomicBoolean();
         private final HttpServer server;
         private volatile Runnable onRequest = () -> {};
+        private volatile Map<String, String> headers = Map.of();
         private volatile String userAgent;
 
         private FitConnectServer(int... statusCodes) throws IOException {
@@ -362,6 +399,7 @@ class FitConnectSendJsonActionNodeV1Test {
                 exchange.getRequestBody().readAllBytes();
                 onRequest.run();
                 var statusCode = statusCodes[Math.min(requests.size(), statusCodes.length) - 1];
+                headers.forEach(exchange.getResponseHeaders()::add);
                 if (statusCode != LOST_REPLY) exchange.sendResponseHeaders(statusCode, -1);
                 exchange.close();
             });
