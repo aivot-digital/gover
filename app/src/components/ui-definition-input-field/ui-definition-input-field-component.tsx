@@ -153,6 +153,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
     const [highlightElementSignal, setHighlightElementSignal] = useState(0);
     const [hoveredTreeElementId, setHoveredTreeElementId] = useState<string | null>(null);
     const [openRootAddElementSignal, setOpenRootAddElementSignal] = useState(0);
+    const [clearCopiedFunctionSignal, setClearCopiedFunctionSignal] = useState(0);
     const [disableVisibilities, setDisableVisibilities] = useState(false);
     const [settingsMenuAnchorEl, setSettingsMenuAnchorEl] = useState<HTMLElement | null>(null);
     const draftValueRef = useRef<UiDefinitionInputFieldElementItem | null>(null);
@@ -304,6 +305,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
             cloneUiDefinitionValue(currentDraftValue),
         ]);
         setCurrentDraftValue(cloneUiDefinitionValue(previousDraftValue));
+        setClearCopiedFunctionSignal((prev) => prev + 1);
     }, [pastDraftValues, setCurrentDraftValue]);
 
     const handleRedo = useCallback(() => {
@@ -320,6 +322,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
             cloneUiDefinitionValue(currentDraftValue),
         ]);
         setCurrentDraftValue(cloneUiDefinitionValue(nextDraftValue));
+        setClearCopiedFunctionSignal((prev) => prev + 1);
     }, [futureDraftValues, setCurrentDraftValue]);
 
     const openDialog = useCallback(() => {
@@ -331,6 +334,8 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
             setFutureDraftValues([]);
             setCurrentDraftValue(nextDraftValue);
             setInitialDraftValue(cloneUiDefinitionValue(nextDraftValue));
+            // The tree of the discarded draft is still there when the dialog reopens before it has closed completely.
+            setClearCopiedFunctionSignal((prev) => prev + 1);
             setShowDraftDialog(true);
         }
     }, [defaultValue, openOverride, setCurrentDraftValue, value]);
@@ -819,6 +824,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                                     highlightElementSignal={highlightElementSignal}
                                     onHoveredElementIdChange={setHoveredTreeElementId}
                                     openRootAddElementSignal={openRootAddElementSignal}
+                                    clearCopiedFunctionSignal={clearCopiedFunctionSignal}
                                     configurationErrors={configurationErrors}
                                 />
                             </Allotment.Pane>

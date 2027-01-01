@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {type PropsWithChildren, useState} from 'react';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {MemoryRouter} from 'react-router-dom';
@@ -11,11 +11,17 @@ import {ElementsApiService} from '../../modules/elements/elements-api-service';
 import {ConfirmProvider} from '../../providers/confirm-provider';
 import {DragAndDropProvider} from '../../providers/drag-and-drop-provider';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
+import {UiDefinitionInputFieldComponent} from '../ui-definition-input-field/ui-definition-input-field-component';
 import {type ElementPanelDraft} from './element-panel-draft';
 import {ElementTree} from './element-tree';
 
 vi.mock('../../hooks/use-api', () => ({useApi: () => ({get: vi.fn().mockResolvedValue([])})}));
 vi.mock('../../hooks/use-app-dispatch', () => ({useAppDispatch: () => vi.fn()}));
+vi.mock('../../hooks/use-app-selector', () => ({useAppSelector: () => false}));
+vi.mock('allotment', () => {
+    const Container = ({children}: PropsWithChildren) => <div>{children}</div>;
+    return {Allotment: Object.assign(Container, {Pane: Container})};
+});
 vi.mock('../../modules/process/pages/details/components/process-node-editor/process-node-editor-context', () => ({
     useOptionalProcessNodeEditorContext: () => null,
 }));
@@ -103,6 +109,28 @@ const appliedState = (tree: GroupLayout | undefined) => ({
 
 const findDialog = () => screen.findByRole('dialog', {name: 'No-Code-Ausdrücke anpassen?'});
 
+async function copyVisibility() {
+    openTab('details', 'visibility');
+    fireEvent.click(await screen.findByRole('button', {name: 'Mehr'}));
+    fireEvent.click(await screen.findByRole('menuitem', {name: 'Funktion kopieren'}));
+}
+
+const waitForClosedEditor = () => waitFor(() => expect(screen.queryByRole('tab', {hidden: true})).not.toBeInTheDocument(), {timeout: 5_000});
+
+async function closeEditor() {
+    fireEvent.click(screen.getByRole('button', {name: 'Abbrechen'}));
+    await waitForClosedEditor();
+}
+
+/** Whether the function copied from "Angabe" can be pasted into "Hinweis". */
+async function isCopyAvailable() {
+    openTab('hint', 'visibility');
+    await screen.findByRole('heading', {name: 'No-/Low-Code-Funktion'});
+    const available = screen.queryByRole('button', {name: 'Kopierte Funktion aus „Angabe“ einfügen'}) != null;
+    await closeEditor();
+    return available;
+}
+
 it.each([
     ['the form editor', {hostKeepsDraft: true}],
     ['editors that keep changes locally', {}],
@@ -180,16 +208,11 @@ it.each([
     ['unchanged after applying the edit without the adjustment', 'Ohne Anpassung übernehmen', 'sonstiges', {}],
 ])('pastes a function that was copied before the value changed %s', async (_, answer, expected, host) => {
     const {onChange} = renderTree(host);
-    openTab('details', 'visibility');
-    fireEvent.click(await screen.findByRole('button', {name: 'Mehr'}));
-    fireEvent.click(await screen.findByRole('menuitem', {name: 'Funktion kopieren'}));
-
-    openTab('breed', 'properties');
-    // The drawer of the previous element is still closing.
-    await waitFor(() => expect(screen.getAllByRole('button', {name: 'Übernehmen', hidden: true})).toHaveLength(1), {timeout: 5_000});
+    await copyVisibility();
+    await closeEditor();
     await applyOptions('Hund|hund\nSonstiges|sonstige');
     fireEvent.click(within(await findDialog()).getByRole('button', {name: answer}));
-    await waitFor(() => expect(screen.queryByRole('button', {name: 'Übernehmen', hidden: true})).not.toBeInTheDocument(), {timeout: 5_000});
+    await waitForClosedEditor();
 
     openTab('hint', 'visibility');
     fireEvent.click(await screen.findByRole('button', {name: 'Kopierte Funktion aus „Angabe“ einfügen', hidden: true}));
@@ -233,3 +256,38 @@ it('does not ask when no expression uses the changed value', async () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('No-Code-Ausdrücke anpassen?')).not.toBeInTheDocument();
 });
+
+it('no longer offers a copied function after undoing, redoing or discarding changes of a UI definition', async () => {
+    render(<ConfirmProvider><DragAndDropProvider><MemoryRouter>
+        <UiDefinitionInputFieldComponent
+            label="Eingabemaske"
+            value={{...generateElementWithDefaultValues(ElementType.GroupLayout), id: 'group', children: [breed, details, hint]} as GroupLayout}
+            onChange={vi.fn()}
+            displayContext={ElementDisplayContext.CustomerFacing}
+        />
+    </MemoryRouter></DragAndDropProvider></ConfirmProvider>);
+    fireEvent.click(screen.getByRole('button', {name: 'Bearbeiten'}));
+
+    await copyVisibility();
+    await closeEditor();
+    await applyOptions('Hund|hund\nSonstiges|sonstige');
+    fireEvent.click(within(await findDialog()).getByRole('button', {name: 'Ausdrücke anpassen'}));
+    await waitForClosedEditor();
+    expect(await isCopyAvailable()).toBe(true);
+    fireEvent.click(screen.getByRole('button', {name: 'Änderung rückgängig machen'}));
+    expect(await isCopyAvailable()).toBe(false);
+
+    await copyVisibility();
+    await closeEditor();
+    expect(await isCopyAvailable()).toBe(true);
+    fireEvent.click(screen.getByRole('button', {name: 'Änderung wiederherstellen'}));
+    expect(await isCopyAvailable()).toBe(false);
+
+    await copyVisibility();
+    await closeEditor();
+    fireEvent.click(screen.getByRole('button', {name: 'Abbrechen'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Änderungen verwerfen'}));
+    // Reopens the dialog while it is still closing.
+    fireEvent.click(screen.getByRole('button', {name: 'Bearbeiten', hidden: true}));
+    expect(await isCopyAvailable()).toBe(false);
+}, 30_000);

@@ -152,6 +152,7 @@ import {
     canPendingSaveStillCommit, type EditorSaveCheckpoint, pendingSaveCanChangeStored, persistEditorSave, rebaseAfterSave, signInToSaveEditorMessage,
 } from '../../../utils/editor-save-rebase';
 import {editorValuesEqual} from '../../../utils/variable-reference-merge';
+import {findOptionValueChanges} from '../../nocode/utils/option-value-changes';
 import {resolveThemeLogoKey} from '../../../theming/resolve-theme-logo';
 import {RichtextComponent} from '../../../components/richtext/richtext.component';
 import {resolvePrintablePdfFilename} from '../../forms/utils/printable-pdf-filename';
@@ -579,6 +580,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
     const [highlightElementSignal, setHighlightElementSignal] = useState(0);
     const [hoveredTreeElementId, setHoveredTreeElementId] = useState<string | null>(null);
     const [openAddSectionSignal, setOpenAddSectionSignal] = useState(0);
+    const [clearCopiedFunctionSignal, setClearCopiedFunctionSignal] = useState(0);
 
     const [authoredElementValues, setAuthoredElementValues] = useState<AuthoredElementValues>({});
     const [derivedData, setDerivedData] = useState<DerivedRuntimeElementData>(createDerivedRuntimeElementData());
@@ -746,6 +748,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
             cloneFormLayoutSnapshot(formLayout),
         ]);
         setFormLayout(cloneFormLayoutSnapshot(previousForm));
+        setClearCopiedFunctionSignal((prev) => prev + 1);
     };
 
     const handleRedo = () => {
@@ -760,6 +763,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
             cloneFormLayoutSnapshot(formLayout),
         ]);
         setFormLayout(cloneFormLayoutSnapshot(nextForm));
+        setClearCopiedFunctionSignal((prev) => prev + 1);
     };
 
     const acceptStoredForm = (stored: ProcessNodeEntity, submitted: FormLayoutElement) => {
@@ -776,6 +780,11 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
         setPanelDraft(panel.draft);
         setSaveCheckpoint(rebased.checkpoint ?? (panel.needsDecision
             ? {phase: 'confirmed', submitted} : undefined));
+
+        // After a conflict, the stored form can have other option values than the submitted one.
+        if (confirmed != null && findOptionValueChanges(submitted, confirmed).size > 0) {
+            setClearCopiedFunctionSignal((prev) => prev + 1);
+        }
 
         // Undo and redo snapshots predate the acknowledgement as well. Preserve independent
         // server changes when undoing a later edit; never replay an ambiguous structural change.
@@ -946,7 +955,10 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
         try {
             const transformed = await new XdfApiService().xdfTransform(xmlContent);
 
-            if (canEdit()) setFormLayout(transformed);
+            if (canEdit()) {
+                setFormLayout(transformed);
+                setClearCopiedFunctionSignal((prev) => prev + 1);
+            }
         } catch (err) {
             if (canEdit()) dispatch(showApiErrorSnackbar(err, 'Beim Importieren des XDatenfeld-Schemas ist ein Fehler aufgetreten.'));
         } finally {
@@ -1752,6 +1764,7 @@ function FormNodeEditor({nodeId}: {nodeId: string}) {
                                                 highlightElementSignal={highlightElementSignal}
                                                 onHoveredElementIdChange={setHoveredTreeElementId}
                                                 openRootAddElementSignal={openAddSectionSignal}
+                                                clearCopiedFunctionSignal={clearCopiedFunctionSignal}
                                                 identityMappingInformation={identityMappingInformation}
                                                 configurationErrors={configurationErrors}
                                                 processDataMetadata={processDataScope?.metadata}

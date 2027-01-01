@@ -130,7 +130,18 @@ vi.mock('../../../components/page-wrapper/page-wrapper', () => ({
 }));
 
 vi.mock('../../../components/code-editor/code-editor', () => ({CodeEditor: () => null}));
-vi.mock('../../../editors', () => ({editors: {}}));
+vi.mock('../../../editors', async () => {
+    const {ElementType} = await import('../../../data/element-type/element-type');
+    return {
+        editors: {
+            [ElementType.Select]: {
+                default: ({onPatch}: {onPatch: (patch: object) => void}) => (
+                    <button type="button" onClick={() => onPatch({options: [{label: 'Sonstiges', value: 'sonstige'}]})}>Optionswert ändern</button>
+                ),
+            },
+        },
+    };
+});
 
 vi.mock('../../../components/generic-page-header/generic-page-header', () => ({
     GenericPageHeader: ({actions}: {actions: any[]}) => (
@@ -1169,6 +1180,100 @@ describe('FormNodeEditorPage', () => {
         await waitFor(() => expectSnackbar('Die Änderungen konnten nicht gespeichert werden.'));
         expect(FormTriggerApiService.prototype.calculateCosts).not.toHaveBeenCalled();
         expect(FormTriggerApiService.prototype.submitForm).not.toHaveBeenCalled();
+    });
+
+    describe('copied functions', () => {
+        const createForm = (optionValue: string) => createFormLayout([{id: 'section', type: ElementType.Step, title: 'Abschnitt', children: [
+            {id: 'breed', type: ElementType.Select, label: 'Rasse', options: [{label: 'Sonstiges', value: optionValue}]},
+            {id: 'details', type: ElementType.Text, label: 'Angabe', visibility: {type: 'NoCode', noCode: {
+                type: 'NoCodeExpression',
+                operatorIdentifier: 'equals',
+                operands: [{type: 'NoCodeReference', elementId: 'breed'}, {type: 'NoCodeStaticValue', value: optionValue}],
+            }}},
+            {id: 'hint', type: ElementType.Text, label: 'Hinweis'},
+        ]}]);
+
+        function openTab(elementId: string, tab: string) {
+            act(() => {
+                window.history.replaceState({}, '', `/form#${elementId}/${tab}`);
+                window.dispatchEvent(new HashChangeEvent('hashchange'));
+            });
+        }
+
+        async function closeEditor(action: 'Abbrechen' | 'Übernehmen') {
+            fireEvent.click(screen.getByRole('button', {name: action}));
+            await waitFor(() => expect(screen.queryByRole('tab', {hidden: true})).not.toBeInTheDocument(), {timeout: 5_000});
+        }
+
+        async function copyVisibility() {
+            openTab('details', 'visibility');
+            fireEvent.click(await screen.findByRole('button', {name: 'Mehr'}));
+            fireEvent.click(await screen.findByRole('menuitem', {name: 'Funktion kopieren'}));
+            await closeEditor('Abbrechen');
+        }
+
+        /** Whether the function copied from "Angabe" can be pasted into "Hinweis". */
+        async function isCopyAvailable() {
+            openTab('hint', 'visibility');
+            await screen.findByRole('heading', {name: 'No-/Low-Code-Funktion'});
+            const available = screen.queryByRole('button', {name: 'Kopierte Funktion aus „Angabe“ einfügen'}) != null;
+            await closeEditor('Abbrechen');
+            return available;
+        }
+
+        /** Copies a rule, renames the option it uses and agrees to adapt the No-Code, which also adapts the copy. */
+        async function renderWithAdaptedCopy() {
+            mocks.withRealTree = true;
+            vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue(createNode(createForm('sonstiges')));
+            vi.spyOn(ElementsApiService.prototype, 'recalculateReferencedIds').mockImplementation(async (value) => value);
+            vi.spyOn(ElementsApiService.prototype, 'validateConfiguration').mockResolvedValue({properties: {}, children: {}});
+            await renderDraftEditor();
+            await copyVisibility();
+            openTab('breed', 'properties');
+            fireEvent.click(await screen.findByRole('button', {name: 'Optionswert ändern'}));
+            await closeEditor('Übernehmen');
+            expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({title: 'No-Code-Ausdrücke anpassen?'}));
+        }
+
+        it('are no longer available after Undo and Redo', async () => {
+            await renderWithAdaptedCopy();
+            expect(await isCopyAvailable()).toBe(true);
+            fireEvent.click(screen.getByRole('button', {name: 'Änderung rückgängig machen'}));
+            expect(await isCopyAvailable()).toBe(false);
+
+            await copyVisibility();
+            expect(await isCopyAvailable()).toBe(true);
+            fireEvent.click(screen.getByRole('button', {name: 'Änderung wiederherstellen'}));
+            expect(await isCopyAvailable()).toBe(false);
+        }, 30_000);
+
+        it('stay available after saving, but not after discarding the change in a lock conflict', async () => {
+            await renderWithAdaptedCopy();
+            const saved = pendingFormSave();
+            fireEvent.click(formSaveButton());
+            await act(async () => saved.resolve({...createNode(createForm('sonstige')), lockVersion: 1}));
+            expect(formSaveButton()).toBeDisabled();
+            expect(await isCopyAvailable()).toBe(true);
+
+            fireEvent.click(screen.getByRole('button', {name: 'Änderung rückgängig machen'}));
+            await copyVisibility();
+            const rejected = pendingFormSave();
+            fireEvent.click(formSaveButton());
+            vi.mocked(ProcessNodeApiService.prototype.retrieve).mockResolvedValue({...createNode(createForm('anderes')), lockVersion: 2});
+            await act(async () => rejected.reject(lockConflict));
+            fireEvent.click(await screen.findByRole('button', {name: 'Änderungen verwerfen'}));
+            await waitFor(() => expect(screen.queryByRole('dialog', {hidden: true})).not.toBeInTheDocument());
+            expect(await isCopyAvailable()).toBe(false);
+        }, 30_000);
+
+        it('are no longer available after importing an XDF schema, which uses the same element IDs each time', async () => {
+            await renderWithAdaptedCopy();
+            vi.mocked(XdfApiService.prototype.xdfTransform).mockResolvedValue(createForm('sonstiges'));
+            chooseMoreOption('XDatenfeld-Schema importieren');
+            await waitFor(() => expectActionTypeDispatched('shell/clearLoadingMessage'));
+            await waitFor(() => expect(screen.queryByRole('menu', {hidden: true})).not.toBeInTheDocument());
+            expect(await isCopyAvailable()).toBe(false);
+        }, 30_000);
     });
 
     it('always clears the loading overlay when XDF transformation fails', async () => {

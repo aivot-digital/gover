@@ -44,6 +44,8 @@ export interface ElementTreeProps<T extends AnyElement> {
     highlightElementSignal?: number;
     onHoveredElementIdChange?: (elementId: string | null) => void;
     openRootAddElementSignal?: number;
+    /** Changes whenever the host restores another state of the tree, because a copied function may not fit its option values. */
+    clearCopiedFunctionSignal?: number;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     panelDraft?: ElementPanelDraft | null;
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
@@ -75,6 +77,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
         highlightElementSignal,
         onHoveredElementIdChange,
         openRootAddElementSignal,
+        clearCopiedFunctionSignal,
         identityMappingInformation,
         panelDraft,
         onPanelDraftChange,
@@ -99,6 +102,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     // an intentionally unmapped or imported one. Applying a field ends its automatic naming phase.
     const [newElements, setNewElements] = useState({rootId: value.id, ids: new Set<string>()});
     const [copiedFunction, setCopiedFunction] = useState<CopiedElementFunction | null>(null);
+    useEffect(() => setCopiedFunction(null), [clearCopiedFunctionSignal]);
     const [showSearch, setShowSearch] = useState(false);
     const [search, setSearch] = useState('');
     const [currentSearchResultIndex, setCurrentSearchResultIndex] = useState(0);
@@ -210,7 +214,6 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
             return;
         }
         // Pasting a function copied before this edit would bring the old values back.
-        // shortcut: undoing the edit keeps the new values in the copy, store the original as well if that causes problems.
         setCopiedFunction((copied) => copied && {
             ...copied,
             element: replaceOptionValues(copied.element as AnyElement, changes).tree as CopiedElementFunction['element'],
