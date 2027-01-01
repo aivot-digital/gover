@@ -33,6 +33,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -76,6 +77,9 @@ class StorageServiceTest {
 
     @Mock
     private AVService avService;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @Mock
     private StorageProviderDefinition<Object> storageProviderDefinition;
@@ -262,6 +266,7 @@ class StorageServiceTest {
                 assetRepository,
                 knownExtensionsService,
                 avService,
+                transactionManager,
                 DataSize.ofMegabytes(500)
         );
 
@@ -324,6 +329,7 @@ class StorageServiceTest {
                 assetRepository,
                 knownExtensionsService,
                 avService,
+                transactionManager,
                 DataSize.ofMegabytes(500)
         );
     }

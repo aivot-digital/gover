@@ -663,7 +663,7 @@ class ProcessExecutionPostgresTest {
         config.passwordSecret = UUID.randomUUID().toString();
         var configurations = mock(StorageProviderConfigurationService.class);
         when(configurations.mapToConfig(provider, webDav)).thenReturn(config);
-        var storage = new StorageService(providers, definitions, configurations, null, null, null, null, DataSize.ofMegabytes(1));
+        var storage = new StorageService(providers, definitions, configurations, null, null, null, null, transactions, DataSize.ofMegabytes(1));
         slow.beforeRecording = () -> {
             try {
                 storage.getDocumentContent(1, "/erste.txt").close();
