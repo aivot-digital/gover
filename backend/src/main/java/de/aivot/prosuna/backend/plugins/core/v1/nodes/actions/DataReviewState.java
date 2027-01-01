@@ -157,17 +157,19 @@ record DataReviewState(
     /** @param collected what the turn that ends with this state changes */
     @Nonnull
     DataReviewState withChanges(@Nonnull DataReviewChanges.Collected collected) {
-        var state = new DataReviewState(round, remark, notice, values, internalValues, collected.changes(), dataKeys, internalDataKeys, inputFields, proposals, computedRows, fields, history);
-        if (collected.recordIds().isEmpty()) {
-            return state;
-        }
-        // Several fields can show a record that somebody added in each of them. From now on, its rows have the same ID
-        // everywhere. Keys, values and proposals contain the ID of a row, which occurs nowhere else.
-        var json = JsonMapperFactory.getInstance().writeValueAsString(state.toNodeData());
-        for (var id : collected.recordIds().entrySet()) {
-            json = json.replace(id.getKey(), id.getValue());
-        }
-        return from(JsonMapperFactory.Utils.convertToMap(JsonMapperFactory.getInstance().readValue(json, Map.class)));
+        // Several fields can show a record that somebody added in each of them. From now on, its rows have the same ID everywhere.
+        var names = collected.rowNames();
+        var internalNames = collected.internalRowNames();
+        var nextInputFields = new HashMap<String, String>();
+        inputFields.forEach((key, field) -> nextInputFields.put(names.key(key), names.key(field)));
+        var nextComputedRows = new HashMap<String, Object>();
+        computedRows.forEach((key, rows) -> nextComputedRows.put(names.key(key), names.value(key, rows)));
+        var nextProposals = new HashMap<String, Proposal>();
+        proposals.forEach((key, proposal) -> nextProposals.put(names.key(key), proposal.withRowNames(names)));
+        return new DataReviewState(round, remark, notice, values == null ? null : names.values("", values), internalValues == null ? null : internalNames.values("", internalValues),
+                collected.changes(), names.keys(dataKeys), internalNames.keys(internalDataKeys), nextInputFields, nextProposals, nextComputedRows,
+                fields.stream().map(field -> new Field(names.key(field.elementId()), field.label(), field.rating(), field.note(), field.hasOtherData())).toList(),
+                history.stream().map(entry -> entry.withRowNames(names)).toList());
     }
 
     /** The process data contain the changes after the decision. */
@@ -316,6 +318,12 @@ record DataReviewState(
         Proposal withParts(@Nonnull List<DataReviewPart> nextParts) {
             return new Proposal(decidedBy, elementId, label, removedRow, nextParts);
         }
+
+        @Nonnull
+        private Proposal withRowNames(@Nonnull DataReviewChanges.RowNames names) {
+            return new Proposal(names.key(decidedBy), names.key(elementId), label, removedRow,
+                    openParts.stream().map(part -> part.row() == null ? part : new DataReviewPart(part.kind(), part.entry(), names.records().getOrDefault(part.row(), part.row()), part.item())).toList());
+        }
     }
 
     /**
@@ -329,6 +337,12 @@ record DataReviewState(
                  @Nonnull List<Change> changes, @Nullable @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean automatic) {
         boolean countsAsCorrection() {
             return action == Action.Corrected || action == Action.Changed && !Boolean.TRUE.equals(automatic);
+        }
+
+        @Nonnull
+        private Entry withRowNames(@Nonnull DataReviewChanges.RowNames names) {
+            return new Entry(round, at, staff, personId, personName, names.key(elementId), label, action, note, changes.stream().map(change -> new Change(names.key(change.elementId()),
+                    change.label(), names.value(change.elementId(), change.oldValue()), names.value(change.elementId(), change.newValue()), change.oldText(), change.newText())).toList(), automatic);
         }
     }
 

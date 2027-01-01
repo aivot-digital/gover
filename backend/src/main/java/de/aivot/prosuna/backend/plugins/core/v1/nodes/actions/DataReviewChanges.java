@@ -4,9 +4,11 @@ import de.aivot.prosuna.backend.elements.enums.EffectiveValueSource;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
@@ -67,11 +69,68 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
      * @param changes      the changes of this turn and those of the earlier ones that still apply
      * @param destinations what the reviewed data show, as paths like in a change
      * @param arrays       the arrays among them
-     * @param recordIds    the IDs of added rows that belong to the same new record as the first row, which gave the record its ID
+     * @param recordIds    the ID of each added record that a field before it has added as well, by its path with the ID from its own field
+     * @param rowNames     how the rows of such records are called in the next turn
+     * @param internalRowNames the same for the internal information
      * @param skipped      the labels of computed lists in the internal information that are not saved, because other data would get lost
      */
     record Collected(@Nonnull DataReviewChanges changes, @Nonnull List<List<Object>> destinations, @Nonnull List<List<Object>> arrays,
-                     @Nonnull Map<String, String> recordIds, @Nonnull Set<String> skipped) {
+                     @Nonnull Map<List<Object>, Object> recordIds, @Nonnull RowNames rowNames, @Nonnull RowNames internalRowNames, @Nonnull Set<String> skipped) {
+    }
+
+    /**
+     * New names of rows.
+     *
+     * @param rows    the new ID by the key of the row in the review
+     * @param records the new {@link TableInputElement#RECORD_KEY name of the record} in a table by the current one
+     */
+    record RowNames(@Nonnull Map<String, String> rows, @Nonnull Map<String, String> records) {
+        /** A key of the review, in which every second part is a row. */
+        @Nonnull
+        String key(@Nonnull String key) {
+            var parts = key.split("/", -1);
+            var renamed = new StringBuilder(parts[0]);
+            for (int index = 1, end = parts[0].length(); index < parts.length; index++) {
+                end += 1 + parts[index].length();
+                renamed.append('/').append(index % 2 == 1 && rows.get(key.substring(0, end)) instanceof String id ? DataReviewForm.rowKeyPart(id) : parts[index]);
+            }
+            return renamed.toString();
+        }
+
+        @Nonnull
+        <T> Map<String, T> keys(@Nonnull Map<String, T> entries) {
+            var renamed = new LinkedHashMap<String, T>();
+            entries.forEach((key, entry) -> renamed.put(key(key), entry));
+            return renamed;
+        }
+
+        /** The values of a form or a row. */
+        @Nonnull
+        EffectiveElementValues values(@Nonnull String keyPrefix, @Nonnull Map<String, Object> values) {
+            var renamed = new EffectiveElementValues();
+            values.forEach((id, value) -> renamed.put(id, value(keyPrefix + id, value)));
+            return renamed;
+        }
+
+        /** The value of the input with this key. */
+        @Nullable
+        Object value(@Nonnull String key, @Nullable Object value) {
+            if (DataReviewForm.hasRows(value)) {
+                return DataReviewForm.rows(value).stream().map(row -> {
+                    var rowKey = key + "/" + DataReviewForm.rowKeyPart(row.getId());
+                    return new EffectiveReplicatingContainerLayoutElementValue().setId(rows.getOrDefault(rowKey, row.getId()))
+                            .setValues(row.getValues() == null ? null : values(rowKey + "/", row.getValues()));
+                }).toList();
+            }
+            return !(value instanceof List<?> items) ? value : items.stream().map(item -> {
+                if (!(DataReviewPart.entries(item).get(TableInputElement.RECORD_KEY) instanceof String name) || !records.containsKey(name)) {
+                    return item;
+                }
+                var row = new LinkedHashMap<Object, Object>(DataReviewPart.entries(item));
+                row.put(TableInputElement.RECORD_KEY, records.get(name));
+                return row;
+            }).toList();
+        }
     }
 
     /**
@@ -180,7 +239,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         var collector = new Collector(processData, earlier, isDecision);
         for (var form : forms) {
             collector.addInputs(collector.all, form.internal(), new Levels(Level.of(form.edited()), Level.of(form.unedited()), Level.of(form.original())),
-                    DataReviewScope.of(collector.start(form.internal())), form.internal() ? INTERNAL_LABEL_PREFIX : "", false);
+                    DataReviewScope.of(collector.start(form.internal())), "", form.internal() ? INTERNAL_LABEL_PREFIX : "", false);
         }
         return collector.collect(forms.stream().anyMatch(Form::internal));
     }
@@ -382,6 +441,10 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         private final List<Rows> pending = new ArrayList<>();
         /** What data keys with an index address, as paths with {@link DataReviewScope#ALL_RECORDS}, because the record can move away from the index. */
         private final Set<List<Object>> indexed = new HashSet<>();
+        /** The records that the rows of lists show if they were added, by the key of the row in the review. The internal information is separate. */
+        private final Map<Boolean, Map<String, List<List<Object>>>> addedRows = Map.of(false, new HashMap<>(), true, new HashMap<>());
+        /** The records that the rows of tables name. */
+        private final Set<List<Object>> namedRecords = new HashSet<>();
         /** What the inputs show that the form hides or no longer contains. */
         private final Set<List<Object>> hidden = new HashSet<>();
         private final Set<String> skipped = new LinkedHashSet<>();
@@ -399,7 +462,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             return internal ? start : reviewedStart;
         }
 
-        private void addInputs(@Nonnull Part part, boolean internal, @Nonnull Levels levels, @Nonnull DataReviewScope scope, @Nonnull String labelPrefix,
+        private void addInputs(@Nonnull Part part, boolean internal, @Nonnull Levels levels, @Nonnull DataReviewScope scope, @Nonnull String keyPrefix, @Nonnull String labelPrefix,
                                boolean isInComputedRows) throws ResponseException {
             var level = levels.edited();
             Stream.concat(level.inputs().stream(), Stream.ofNullable(levels.unedited()).flatMap(unedited -> unedited.inputs().stream()))
@@ -413,7 +476,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 var originalInput = levels.original() == null ? null : levels.original().find(input);
                 var value = level.values().get(input.getId());
                 var uneditedValue = uneditedInput == null ? null : levels.unedited().values().get(input.getId());
-                var field = new Field(input, uneditedInput, value, uneditedValue, originalInput != null && isSame(value, levels.original().values().get(input.getId())),
+                var field = new Field(keyPrefix + input.getId(), input, uneditedInput, value, uneditedValue, originalInput != null && isSame(value, levels.original().values().get(input.getId())),
                         labelPrefix + DataReviewForm.label(input), internal, isInComputedRows || isDerived(level, input), isInComputedRows);
                 if (input instanceof ReplicatingContainerLayoutElement list) {
                     addList(part, field, list, levels, scope);
@@ -429,10 +492,11 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         }
 
         /**
+         * @param key        the key in the review
          * @param isOriginal whether the input shows the same without the changes of this turn and the earlier ones
          * @param isDerived  whether nobody entered the value
          */
-        private record Field(@Nonnull BaseInputElement<?> input, @Nullable BaseInputElement<?> uneditedInput, @Nullable Object value, @Nullable Object uneditedValue,
+        private record Field(@Nonnull String key, @Nonnull BaseInputElement<?> input, @Nullable BaseInputElement<?> uneditedInput, @Nullable Object value, @Nullable Object uneditedValue,
                              boolean isOriginal, @Nonnull String label, boolean internal, boolean isDerived, boolean isInComputedRows) {
             private boolean isUnedited() {
                 return uneditedInput != null && isSame(value, uneditedValue);
@@ -513,7 +577,11 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 var rowScope = scope.row(list, before, isComputed ? null : row.getId(), rows.size());
                 var firstCell = content.cells().size();
                 var firstRows = content.rows().size();
-                addInputs(content, field.internal(), levels.row(list, row.getId()), rowScope, field.label() + " › ", isComputed);
+                var rowKey = DataReviewForm.rowKey(field.key(), row.getId(), rows.size());
+                if (!isComputed && rowScope.isAddedRow()) {
+                    addedRows.get(field.internal()).put(rowKey.substring(0, rowKey.length() - 1), arrays.keySet().stream().map(array -> append(array, rowScope.record(array))).toList());
+                }
+                addInputs(content, field.internal(), levels.row(list, row.getId()), rowScope, rowKey, field.label() + " › ", isComputed);
                 rows.add(new Row(rowScope, List.copyOf(content.cells().subList(firstCell, content.cells().size())), List.copyOf(content.rows().subList(firstRows, content.rows().size()))));
             }
 
@@ -620,6 +688,9 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 var key = values.get(TableInputElement.RECORD_KEY);
                 var record = !isComputed && DataReviewScope.isRecordOf(array, key) ? DataReviewScope.record(key) : "#" + records.size();
                 records.add(record);
+                if (!isComputed) {
+                    namedRecords.add(append(array, record));
+                }
                 for (var column : DataReviewScope.columns(table)) {
                     var value = DataReviewState.toJsonValue(values.get(column));
                     var path = append(append(array, record), column);
@@ -659,7 +730,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                     Stream.concat(reviewed.cells().stream().map(Cell::path), unsaved.stream().flatMap(computed -> computed.shown().stream()))
                             .flatMap(path -> plan.expand(path).stream()).distinct().toList(),
                     Stream.concat(reviewed.rows().stream(), unsaved.stream().flatMap(computed -> computed.arrays().stream()))
-                            .map(rows -> plan.canonical(rows.array())).distinct().sorted(Comparator.comparing(List::size)).toList(), plan.recordIds(), skipped);
+                            .map(rows -> plan.canonical(rows.array())).distinct().sorted(Comparator.comparing(List::size)).toList(), plan.recordIds(), rowNames(plan, false), rowNames(plan, true), skipped);
         }
 
         /**
@@ -674,6 +745,17 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             // The records of an array can change after a field replaced its value, but not the other way around.
             return Stream.concat(earlier.filter(change -> !(change.records() != null && arrays.contains(change.path()))
                     && Stream.concat(Stream.of(change.path()), around(change.path())).noneMatch(values::contains)), changes.stream()).toList();
+        }
+
+        @Nonnull
+        private RowNames rowNames(@Nonnull Plan plan, boolean internal) {
+            var rows = new HashMap<String, String>();
+            addedRows.get(internal).forEach((key, records) -> records.stream().map(plan::canonical)
+                    .filter(path -> plan.records(path.subList(0, path.size() - 1)).contains(path.getLast())).findFirst()
+                    .ifPresent(path -> rows.put(key, path.getLast().toString())));
+            var records = new HashMap<String, String>();
+            namedRecords.forEach(path -> records.put(DataReviewScope.recordKey(path), DataReviewScope.recordKey(plan.canonical(path))));
+            return new RowNames(rows, records);
         }
 
         /** Somebody can clear a default that was never stored, or leave a field of a new record empty. Both add no entry. */
@@ -1076,15 +1158,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             return around(path).anyMatch(array -> (orders.containsKey(array) || start.orders().containsKey(array)) && !start.isStored(array, path.get(array.size())));
         }
 
-        /** See {@link Collected#recordIds}. Only added rows have an ID that occurs nowhere else. */
+        /** See {@link Collected#recordIds}. */
         @Nonnull
-        private Map<String, String> recordIds() {
-            var ids = new LinkedHashMap<String, String>();
-            newRecords.values().forEach(records -> records.forEach((record, id) -> {
-                // The same row can add a record to several arrays.
-                var current = ids.getOrDefault(id.toString(), id.toString());
-                if (!record.equals(current) && Stream.of(record, id).allMatch(added -> added.toString().length() == 36)) {
-                    ids.putIfAbsent(record.toString(), current);
+        private Map<List<Object>, Object> recordIds() {
+            var ids = new HashMap<List<Object>, Object>();
+            newRecords.forEach((array, records) -> records.forEach((record, id) -> {
+                if (!record.equals(id)) {
+                    ids.put(append(array, record), id);
                 }
             }));
             return ids;

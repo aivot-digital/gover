@@ -153,6 +153,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static final String REVISION_FIELD_ID = DataReviewForm.id("revision");
     /** Raise the number when drafts and prepared requests cannot be read anymore. They are then discarded. */
     private static final String REVISION_FORMAT = "2-";
+    private static final String UNKNOWN_ROWS = "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und versuchen Sie es erneut.";
     /** The review inputs of a correction request whose message staff still edit. */
     private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
     /** Tells the requests apart that staff prepare one after another, so that no message is sent with another request. */
@@ -1349,6 +1350,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         if (internalInformation != null && !EVENT_REQUEST_CORRECTION.equals(event)) {
             DataReviewForm.fields(configuration.internalInformation)
                     .forEach(field -> errors.getElementStates().putAll(DataReviewForm.errors(field, internalInformation)));
+        }
+        if (internalInformation != null) {
+            var internalInputs = DataReviewForm.inputFields(configuration.internalInformation, internalInformation.getElementStates());
+            // Nobody rates its rows, so the error belongs to the outermost list.
+            locked.unknownRecords().stream().filter(internalInputs::containsKey)
+                    .forEach(key -> DataReviewForm.putError(errors.getElementStates(), key.split("/")[0], UNKNOWN_ROWS));
         }
         if (errors.hasAnyError()) {
             throw ResponseException.badRequest("Bitte prüfen Sie die markierten Felder.", errors);
@@ -2765,8 +2772,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * Names the record of each table row that somebody added or that a default returned, see {@link TableInputElement#RECORD_KEY}.
      *
      * @param known          the data that the form has shown
-     * @param unknownRecords receives the keys of the tables in which several rows name the same record or a row names one
-     *                       that the form has not shown
+     * @param unknownRecords receives the keys of the tables in which several rows name the same record, and those of the tables
+     *                       and lists with a row that the form has not shown and that has no ID of a new one. Only a default
+     *                       can give a row another ID, which the review does not know in a row that somebody added.
      */
     private static void nameRecords(@Nonnull List<BaseFormElement> inputs, @Nonnull String keyPrefix, @Nonnull AuthoredElementValues data,
                                     @Nonnull AuthoredElementValues known, @Nonnull DataReviewScope scope, @Nonnull Set<String> unknownRecords) {
@@ -2788,8 +2796,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                     var key = row.get(TableInputElement.RECORD_KEY);
                     // The default of a table can return rows of another one.
                     if (!DataReviewScope.isRecordOf(array, key)) {
-                        key = DataReviewScope.recordKey(array, UUID.randomUUID());
-                    } else if (!usedKeys.add(key) || DataReviewScope.isStored(key) && !knownKeys.contains(key)) {
+                        key = DataReviewScope.recordKey(DataReviewChanges.append(array, UUID.randomUUID().toString()));
+                    } else if (!usedKeys.add(key) || !knownKeys.contains(key) && !DataReviewScope.isNewId(DataReviewScope.record(key).toString())) {
                         unknownRecords.add(keyPrefix + id);
                     }
                     var namedRow = new LinkedHashMap<Object, Object>(row);
@@ -2799,8 +2807,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 data.putLiteral(id, namedRows);
             } else if (input instanceof ReplicatingContainerLayoutElement list
                     && ReplicatingContainerLayoutElement._formatValue(data.getLiteral(id)) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
+                var knownIds = DataReviewForm.rowIds(known.getLiteral(id));
                 for (var index = 0; index < rows.size(); index++) {
                     var row = rows.get(index);
+                    if (!DataReviewScope.isNewId(row.getId()) && !knownIds.contains(row.getId()) && list.getValue() == null || DataReviewScope.ALL_RECORDS.equals(row.getId())) {
+                        unknownRecords.add(keyPrefix + id);
+                    }
                     if (row.getValues() != null) {
                         nameRecords(list.getRowChildren(row.getId()), DataReviewForm.rowKey(keyPrefix + id, row.getId(), index), row.getValues(),
                                 rowInputs(known, id, row.getId()), scope.row(list, null, row.getId(), index), unknownRecords);
@@ -3125,8 +3137,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                     @Nonnull DerivedRuntimeElementData errors) {
         var fieldIds = unknownRecords.stream().map(inputFields::get).collect(Collectors.toSet());
         review.fields().stream().filter(field -> field.hasRepeatedRowIds() || fieldIds.contains(field.id())).forEach(list ->
-                DataReviewForm.putError(list.errorStates(errors), list.element().getId(),
-                        "Die Datensätze konnten nicht zugeordnet werden. Laden Sie die Seite neu und versuchen Sie es erneut."));
+                DataReviewForm.putError(list.errorStates(errors), list.element().getId(), UNKNOWN_ROWS));
     }
 
     /** Keeps other entries such as the result of the last message. */

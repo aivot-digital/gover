@@ -196,6 +196,7 @@ public class ElementStreamUtils {
             copy.setId(list.getId());
             copy.setLabel(list.getLabel());
             copy.setDestinationKey(list.getDestinationKey());
+            copy.setValue(list.getValue());
             return copy;
         }
 

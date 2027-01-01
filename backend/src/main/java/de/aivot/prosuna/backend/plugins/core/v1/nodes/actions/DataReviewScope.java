@@ -26,6 +26,8 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewChanges.append;
+
 /**
  * Where the values on one level of a form belong in the process data. The level is the form itself or a row of a list. The
  * data are those with which the turn started, so a row is known wherever somebody moves it.
@@ -137,6 +139,11 @@ final class DataReviewScope {
     @Nonnull
     Object record(@Nonnull List<Object> array) {
         return record(rows.getLast(), array);
+    }
+
+    /** Whether the innermost row shows no record of the process data. */
+    boolean isAddedRow() {
+        return rows.getLast().index() == null;
     }
 
     /** Whether somebody added the innermost row in this turn. */
@@ -292,7 +299,7 @@ final class DataReviewScope {
             if (items.get(index) instanceof Map<?, ?> item) {
                 var row = new LinkedHashMap<String, Object>();
                 columns(table).stream().filter(item::containsKey).forEach(column -> row.put(column, cellValue(item.get(column))));
-                row.put(TableInputElement.RECORD_KEY, recordKey(array, records.get(index)));
+                row.put(TableInputElement.RECORD_KEY, recordKey(append(array, records.get(index))));
                 rows.add(row);
             }
         }
@@ -310,28 +317,33 @@ final class DataReviewScope {
         return stored instanceof Map || stored instanceof List ? null : stored;
     }
 
-    /** The name of a record in the rows of a table, see {@link TableInputElement#RECORD_KEY}. */
+    /** The name of a record in the rows of a table, see {@link TableInputElement#RECORD_KEY}. An ID that looks like an index starts with "~2". */
     @Nonnull
-    static String recordKey(@Nonnull List<Object> array, @Nonnull Object record) {
-        return Stream.concat(array.stream(), Stream.of(record))
-                .map(step -> "/" + step.toString().replace("~", "~0").replace("/", "~1"))
+    static String recordKey(@Nonnull List<Object> record) {
+        return record.stream().map(step -> "/" + (step instanceof String id && id.matches("\\d+") ? "~2" + id : step.toString().replace("~", "~0").replace("/", "~1")))
                 .collect(Collectors.joining());
     }
 
     static boolean isRecordOf(@Nonnull List<Object> array, @Nullable Object recordKey) {
-        return recordKey instanceof String key && key.startsWith(recordKey(array, "")) && key.indexOf('/', recordKey(array, "").length()) < 0;
+        var prefix = recordKey(array) + "/";
+        return recordKey instanceof String key && key.startsWith(prefix) && key.indexOf('/', prefix.length()) < 0;
     }
 
     /** The record with this name as a step of a path. */
     @Nonnull
     static Object record(@Nonnull Object recordKey) {
         var record = recordKey.toString().substring(recordKey.toString().lastIndexOf('/') + 1);
-        return record.matches("\\d{1,9}") ? (Object) Integer.valueOf(record) : record.replace("~1", "/").replace("~0", "~");
+        return record.matches("\\d{1,9}") ? (Object) Integer.valueOf(record) : record.replace("~2", "").replace("~1", "/").replace("~0", "~");
     }
 
     /** Whether the record is in the process data and not a new one. */
     static boolean isStored(@Nonnull Object recordKey) {
         return record(recordKey) instanceof Integer;
+    }
+
+    /** Whether a browser can have given this ID to a new row. Others could look like a part of a path. */
+    static boolean isNewId(@Nullable String id) {
+        return id != null && id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     }
 
     private record KnownRows(@Nonnull Map<List<Object>, Boolean> arrays, @Nonnull List<Row> rows) {

@@ -951,7 +951,7 @@ final class DataReviewForm {
 
     /** A default can return its own IDs, which must neither look like another row or input nor like a row without an ID. */
     @Nonnull
-    private static String rowKeyPart(@Nullable String rowId) {
+    static String rowKeyPart(@Nullable String rowId) {
         return String.valueOf(rowId).replace("%", "%25").replace("/", "%2F").replaceFirst("^#", "%23");
     }
 

@@ -1004,7 +1004,7 @@ class DataReviewActionNodeV1Test {
         notes.setChildren(List.of(noKeyInRow));
         configuration.dataDefinition = group("data", upload("document"), noKey);
         configuration.internalInformation = group("internal", sameKey, notes);
-        var row = new ReplicatingContainerLayoutElementValue().setId("row")
+        var row = new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                 .setValues(new AuthoredElementValues().putLiteral("rowAttachment", List.of(file(internalInRow, "vermerk.pdf"))));
 
         for (var changesInternalField : List.of(false, true)) {
@@ -1683,7 +1683,7 @@ class DataReviewActionNodeV1Test {
 
         var view = participantView();
         var added = view.data();
-        rows(added).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+        rows(added).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                 .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
         var errors = assertInstanceOf(DerivedRuntimeElementData.class, participantErrors(view, added).getDetails()).getElementStates();
         assertNotNull(errors.get(choice("children")).getError(), "Only the missing choice is an error");
@@ -1756,7 +1756,7 @@ class DataReviewActionNodeV1Test {
         var answers = pets(input, 0);
         answers.get(0).getValues().putLiteral("petName", "Manipuliert").putLiteral(choice("petName"), "kept");
         answers.get(1).getValues().putLiteral("petName", "Mila").putLiteral(choice("petName"), "changed");
-        answers.add(new ReplicatingContainerLayoutElementValue().setId("added")
+        answers.add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                 .setValues(new AuthoredElementValues().putLiteral("petName", "Neu")));
         var derived = deriveLikeTheController(view, input).getElementStates().get("children").getSubStates().getFirst().getStates().get("pets");
         assertTrue(derived.isRowsFixed());
@@ -1891,7 +1891,7 @@ class DataReviewActionNodeV1Test {
         ratePets(input, 0, "kept");
         var robin = rows(input).getFirst().getValues().putLiteral(choice("pets"), "changed");
         robin.putLiteral("pets", ReplicatingContainerLayoutElement._formatValue(robin.getLiteral("pets")).subList(1, 2));
-        rows(input).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+        rows(input).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                 .setValues(new AuthoredElementValues().putLiteral("firstName", "Sam")));
         Collections.reverse(rows(input));
         participantEvent(view, input);
@@ -3160,6 +3160,67 @@ class DataReviewActionNodeV1Test {
                             index + " " + isLocked + " " + fields.stream().map(BaseFormElement::getId).toList());
                 }
             }
+        }
+    }
+
+    /** The ID of a row comes from the browser. It must neither look like something else in the stored review nor like another record. */
+    @Test
+    void onlyAUuidNamesANewRecord() throws Exception {
+        var table = table("table", "firstName");
+        table.setDestinationKey("children");
+        var data = Map.<String, Object>of("name", "Ida", "children", List.of(child("Kim", 1)));
+        for (var fields : inBothOrders(text("name", "Name"), list("list", "children", text("firstName", "Vorname")), table)) {
+            startRounds(data, fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> { });
+            var nodeData = json(task.getNodeData());
+            for (var id : List.of("*", "0", "1", "+1", "#0", "", "abc", "[\"name\"],\"value\":\"XXXXXXXXXXXXXXXXXX", "019B4A00-0000-7000-8000-000000000001")) {
+                var view = participantView();
+                var inList = view.data();
+                editedRows(inList, "list").add(newRow("firstName", "Neu").setId(id));
+                var inTable = view.data();
+                tableRows(inTable, "table").add(new HashMap<>(Map.of("firstName", "Neu", TableInputElement.RECORD_KEY, "/children/" + id)));
+                correct(inTable, "table", inTable.getLiteral("table"));
+                for (var answer : Map.of("list", inList, "table", inTable).entrySet()) {
+                    answerOthers(configuration.dataDefinition.getChildren(), answer.getValue());
+                    var error = participantErrors(view, answer.getValue());
+                    assertNotNull(error, answer.getKey() + " " + id);
+                    var message = assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().get(answer.getKey()).getError();
+                    assertTrue(message.startsWith("Die Datensätze konnten nicht zugeordnet werden"), id + " " + message);
+                }
+            }
+            assertEquals(nodeData, json(task.getNodeData()));
+        }
+
+        // The same applies to staff. Nobody rates the internal information, so the error belongs to its list.
+        configuration.internalInformation = group("internal", list("internalList", "children", text("internalName", "Interner Name", "firstName")));
+        startRounds(data, List.of(list("list", "children", text("firstName", "Vorname"))));
+        for (var listId : List.of("list", "internalList")) {
+            var update = staffView().data();
+            editedRows(update, listId).add(newRow().setId("*"));
+            rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+            var message = assertInstanceOf(DerivedRuntimeElementData.class, staffErrors(EVENT_ACCEPT, update).getDetails()).getElementStates().get(listId).getError();
+            assertTrue(message.startsWith("Die Datensätze konnten nicht zugeordnet werden"), listId + " " + message);
+        }
+    }
+
+    /** Several fields can add the same record. Its rows then get the same ID, but a text with this ID stays as it is. */
+    @Test
+    void theIdOfARowIsNotReplacedInTexts() throws Exception {
+        for (var fields : listsOfTheSameChildren()) {
+            var ids = List.of("019b4a00-0000-7000-8000-000000000001", "019b4a00-0000-7000-8000-000000000002");
+            startRounds(Map.of("children", List.of(child("Kim", 1))), Stream.concat(fields.stream(), Stream.of(text("name", "Name"))).toList());
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update, "name", String.join(" ", ids)).putLiteral(note("name"), String.join(" ", ids)));
+            participantRound(answer -> {
+                editedRows(answer, "first").add(newRow("firstName", "Tom").setId(ids.getFirst()));
+                editedRows(answer, "second").add(newRow("otherName", "Tom").setId(ids.getLast()));
+            });
+            var notes = DataReviewState.from(task.getNodeData()).history().stream().filter(entry -> entry.elementId().equals("name")).map(DataReviewState.Entry::note).toList();
+            assertEquals(List.of(String.join(" ", ids)), notes);
+            staffRound(EVENT_ACCEPT, update -> {
+                assertEquals(rowIds(update, "first").getLast(), rowIds(update, "second").getLast());
+                assertEquals(String.join(" ", ids), update.getLiteral("name"));
+            });
+            assertEquals(json(Map.of("name", String.join(" ", ids), "children", List.of(child("Kim", 1), Map.of("firstName", "Tom")))), json(task.getProcessData()));
         }
     }
 
@@ -6324,7 +6385,7 @@ class DataReviewActionNodeV1Test {
         putInRow(update, 0, note("proof"), "Nachweis aktualisiert");
         putInRow(update, 0, "proof", List.of(file(after, "nachweis.pdf")));
         rows(update).removeLast();
-        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("new-row")
+        rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                 .setValues(new AuthoredElementValues().putLiteral(choice("proof"), "correct")
                         .putLiteral("proof", List.of(file(added, "nachweis.pdf")))));
         staffEvent(EVENT_ACCEPT, update);
@@ -6430,7 +6491,7 @@ class DataReviewActionNodeV1Test {
         var update = staffView().data().putLiteral(choice("name"), "correct");
         for (var list : Map.of("children", "firstName", "streets", "street").entrySet()) {
             var rows = ReplicatingContainerLayoutElement._formatValue(update.getLiteral(list.getKey()));
-            rows.add(new ReplicatingContainerLayoutElementValue().setId("new-" + list.getKey())
+            rows.add(new ReplicatingContainerLayoutElementValue().setId(UUID.randomUUID().toString())
                     .setValues(new AuthoredElementValues().putLiteral(list.getValue(), "street".equals(list.getValue()) ? "Samweg" : "Sam")));
             rows.forEach(row -> row.getValues().putLiteral(choice(list.getValue()), "correct"));
             update.putLiteral(list.getKey(), "children".equals(list.getKey()) ? rows.subList(1, 3) : rows)
