@@ -800,7 +800,7 @@ final class DataReviewForm {
                 return;
             }
             // The parts from earlier rounds that staff left as they are stay open.
-            var earlier = proposals.containsKey(key) ? DataReviewPart.stillInPlace(proposals.get(key).parts(), oldValue, newValue) : List.<DataReviewPart>of();
+            var earlier = proposals.containsKey(key) ? DataReviewPart.stillInPlace(proposals.get(key).openParts(), oldValue, newValue) : List.<DataReviewPart>of();
             proposals.put(key, field.withParts(Stream.concat(earlier.stream(), DataReviewPart.between(oldValue, newValue).stream()).toList()));
             return;
         }

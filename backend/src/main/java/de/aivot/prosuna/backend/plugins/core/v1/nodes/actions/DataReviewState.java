@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -99,6 +100,21 @@ record DataReviewState(
     static Map<String, String> texts(@Nullable Object value) {
         return value instanceof Map<?, ?> map ? map.entrySet().stream()
                 .collect(Collectors.toMap(entry -> String.valueOf(entry.getKey()), entry -> String.valueOf(entry.getValue()))) : Map.of();
+    }
+
+    /** Such a review stored its values, but not what it changed. Nobody can tell the corrections apart from the process data anymore. */
+    boolean isFromEarlierVersion() {
+        return values != null && changes == null;
+    }
+
+    /** The changes with which a turn starts. */
+    @Nonnull
+    DataReviewChanges startChanges() {
+        if (isFromEarlierVersion()) {
+            // The task views stop before this, see isFromEarlierVersion.
+            throw new IllegalStateException("The corrections of this review are not known.");
+        }
+        return Objects.requireNonNullElse(changes, DataReviewChanges.NONE);
     }
 
     /** The result contains only JSON values, so it reads the same before and after it was stored. */
@@ -210,7 +226,7 @@ record DataReviewState(
             // The list of an added or removed row is an input, but the row itself is not.
             var decidedBy = nextInputFields.get(isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key);
             if (decidedBy != null) {
-                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow(), proposal.parts()));
+                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow(), proposal.openParts()));
             }
         });
         return nextProposals;
@@ -287,13 +303,13 @@ record DataReviewState(
      * @param elementId  the key of the field in which staff corrected it
      * @param label      the label of the field in which staff corrected it
      * @param removedRow the values of a row that staff removed. A browser cannot restore a row, but add one with these values.
-     * @param parts      the corrected parts of an input that are still open. Empty if its value is not made of parts.
+     * @param openParts  the corrected parts of an input that are still open. Empty if its value is not made of parts.
      */
     record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow,
-                    @Nonnull List<DataReviewPart> parts) {
+                    @Nonnull List<DataReviewPart> openParts) {
         @Nonnull
         Proposal withRemovedRow(@Nonnull Object row) {
-            return new Proposal(decidedBy, elementId, label, row, parts);
+            return new Proposal(decidedBy, elementId, label, row, openParts);
         }
 
         @Nonnull

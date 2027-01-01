@@ -65,6 +65,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidAssignment;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
@@ -141,6 +142,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     static final String EVENT_CONFIRM_REMAINING = "confirm-remaining";
     static final String EVENT_SEND_MESSAGE = "send-message";
     static final String EVENT_BACK_TO_REVIEW = "back-to-review";
+    static final String EVENT_DISCARD = "discard";
     static final String EVENT_SUBMIT = "submit";
 
     static final String REMARK_FIELD_ID = DataReviewForm.id("remark");
@@ -149,6 +151,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     static final String MESSAGE_CONTENT_FIELD_ID = DataReviewForm.id("message-content");
     /** Has no element. The forms keep the value in their data and send it back with every input. */
     private static final String REVISION_FIELD_ID = DataReviewForm.id("revision");
+    /** Raise the number when drafts and prepared requests cannot be read anymore. They are then discarded. */
+    private static final String REVISION_FORMAT = "2-";
     /** The review inputs of a correction request whose message staff still edit. */
     private static final String REQUEST_RUNTIME_KEY = "dataReviewRequest";
     /** Tells the requests apart that staff prepare one after another, so that no message is sent with another request. */
@@ -293,7 +297,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
                 # Welches Ergebnis steht danach bereit?
 
-                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen. Das gilt auch für die internen Zusatzinformationen. Verwenden beide Bereiche denselben Datenschlüssel, gilt die geprüfte Angabe. Zeigen mehrere Felder oder Listen dieselben Daten und widersprechen sich die Änderungen daran, speichert Prosuna die Entscheidung nicht und nennt die betroffenen Felder. So gehen keine Angaben unbemerkt verloren.
+                Nach **„Akzeptieren“** und **„Endgültig ablehnen“** werden die Angaben aus Feldern mit Datenschlüssel einschließlich aller Korrekturen in die Vorgangsdaten übernommen. Das gilt auch für die internen Zusatzinformationen. Zeigen mehrere Felder oder Listen dieselben Daten, gilt die Änderung. Widersprechen sich Änderungen, speichert Prosuna nichts und nennt die betroffenen Felder. Interne Zusatzinformationen können Angaben, die auch der geprüfte Bereich zeigt, nicht abweichend ändern. Angaben eines Datensatzes, die das Formular nicht zeigt, bleiben erhalten.
 
                 Hat die Prüfung Dateien ersetzt oder entfernt, arbeiten spätere Prozesselemente nur noch mit den aktuellen Anlagen. Frühere Dateien, die eingereicht oder an die andere Seite übergeben wurden, bleiben bis zur Löschung des Vorgangs erhalten. Sie sind im Vorgangsverlauf verlinkt. Von dort erreichen Sie alle früheren Stände auch über **„Im Prozessmodell ansehen“** und **„Anlagensätze anzeigen“**.
 
@@ -648,10 +652,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Override
     public ProcessNodeStaffView getStaffTaskView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) throws ResponseException {
         var configuration = context.getConfigurationOfExecutingNode();
+        var state = DataReviewState.from(context.getThisTask().getNodeData());
+        if (state.isFromEarlierVersion()) {
+            return outdatedView(context);
+        }
         if (requestInputs(context) != null) {
             return messageView(context);
         }
-        var state = DataReviewState.from(context.getThisTask().getNodeData());
         var inputs = new AuthoredElementValues();
         var states = lockStaffInputs(context, inputs, new ElementDerivationOptions()).states();
         var data = withBindings(staffData(context, state, states), inputs);
@@ -697,7 +704,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         data.putLiteral(REMARK_FIELD_ID, state.remark());
         putCorrectRatings(DataReviewForm.fields(configuration.dataDefinition, states), "", state, data, states);
 
-        return withRevision(context, ProcessNodeStaffView.of(
+        var view = ProcessNodeStaffView.of(
                 context,
                 layout,
                 List.of(
@@ -707,7 +714,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         new TaskViewEvent("Übrige Felder als korrekt markieren", EVENT_CONFIRM_REMAINING, "text")
                 ),
                 data
-        ));
+        );
+        return withRevision(context, hasCurrentFormat(view.data()) ? view : new ProcessNodeStaffView(layout, view.events(), data));
+    }
+
+    /** Only a task that failed can start again, so staff end a review that cannot continue. */
+    @Nonnull
+    private static ProcessNodeStaffView outdatedView(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context) {
+        var alert = new AlertContentElement()
+                .setTitle("Die Prüfung kann nicht fortgesetzt werden")
+                .setText("Diese Prüfung wurde mit einer früheren Version von Prosuna begonnen. Die bisherigen Korrekturen lassen sich nicht übernehmen. "
+                        + "Verwerfen Sie die begonnene Prüfung und führen Sie die Aufgabe anschließend erneut aus. Die Prüfung beginnt dann wieder mit den ursprünglichen Angaben.")
+                .setAlertType(AlertType.Warning);
+        alert.setId(DataReviewForm.id("outdated"));
+        var layout = new GroupLayoutElement();
+        layout.setId(DataReviewForm.id("outdated-view"));
+        layout.addChild(alert);
+        return withRevision(context, new ProcessNodeStaffView(layout, List.of(new TaskViewEvent("Begonnene Prüfung verwerfen", EVENT_DISCARD, "outlined", "error")), new AuthoredElementValues()));
     }
 
     /** Frames a field outside rows and the fields in its rows. The derivation replaces the frames in the rows that the review knows. */
@@ -862,7 +885,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     @Nullable
     private static AuthoredElementValues requestInputs(@Nonnull ProcessNodeExecutionContextUIStaff<?> context) {
-        return ProcessNodeDefinition.getAutoSavedTaskViewData(context.getThisTask().getRuntimeData(), REQUEST_RUNTIME_KEY);
+        var inputs = ProcessNodeDefinition.getAutoSavedTaskViewData(context.getThisTask().getRuntimeData(), REQUEST_RUNTIME_KEY);
+        return inputs == null || !hasCurrentFormat(inputs) ? null : inputs;
     }
 
     @Override
@@ -876,7 +900,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                @Nonnull AuthoredElementValues inputs,
                                                @Nonnull ElementDerivationOptions options) throws ResponseException {
         requireCurrentRevision(context, inputs);
-        lockStaffInputs(context, inputs, options);
+        if (!DataReviewState.from(context.getThisTask().getNodeData()).isFromEarlierVersion()) {
+            lockStaffInputs(context, inputs, options);
+        }
     }
 
     /** Staff only edit the fields that they chose to correct themselves, and the internal information. */
@@ -1234,7 +1260,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     @Nonnull
     @Override
     public ResponseException unavailableStaffTaskEvent(@Nonnull String event, @Nonnull AuthoredElementValues inputs) {
-        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Prüfaufgabe nicht verfügbar.");
+        return ResponseException.badRequest("Die ausgewählte Aktion ist für diese Prüfaufgabe nicht verfügbar. Laden Sie die Seite neu.");
     }
 
     @Override
@@ -1242,7 +1268,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                            @Nonnull AuthoredElementValues update,
                                            @Nonnull DerivedRuntimeElementData derived,
                                            @Nonnull String event) throws ResponseException {
-        if (EVENT_BACK_TO_REVIEW.equals(event)) {
+        if (EVENT_BACK_TO_REVIEW.equals(event) || EVENT_DISCARD.equals(event)) {
             return;
         }
         if (EVENT_CONFIRM_REMAINING.equals(event)) {
@@ -1472,6 +1498,9 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                 values -> values.putLiteral(DataReviewForm.choiceId(field.element()), Action.Correct.key())));
                 yield onAutoSaveFromStaffTaskView(context, draft);
             }
+            case EVENT_DISCARD -> throw new ProcessNodeExecutionExceptionTaskInvalidated(
+                    "Die begonnene Prüfung wurde verworfen. Führen Sie die Aufgabe erneut aus.",
+                    "Die Prüfung wurde mit einer früheren Version von Prosuna begonnen und konnte nicht fortgesetzt werden. Führen Sie die Aufgabe erneut aus.");
             default -> throw unavailableStaffTaskEvent(event, update);
         };
     }
@@ -1675,7 +1704,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var layout = staffLayout(definition, internalDefinition);
             forms.add(form(context, state, internalDefinition, layout, internalDerived, deriveUneditedForStaff(context, layout), context.getCurrentProcessExecutionData(), true));
         }
-        return DataReviewChanges.collect(context.getThisTask().getProcessData(), Objects.requireNonNullElse(state.changes(), DataReviewChanges.NONE), forms, isDecision);
+        return DataReviewChanges.collect(context.getThisTask().getProcessData(), state.startChanges(), forms, isDecision);
     }
 
     /**
@@ -1825,6 +1854,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
         var configuration = context.getConfigurationOfExecutingNode();
         var state = DataReviewState.from(task.getNodeData());
+        if (state.isFromEarlierVersion()) {
+            return receipt("Die Korrektur kann nicht fortgesetzt werden",
+                    "Diese Korrektur wurde mit einer früheren Version von Prosuna begonnen. Die zuständige Stelle muss die Prüfung neu starten. Wenden Sie sich an die zuständige Stelle.");
+        }
         var inputs = new AuthoredElementValues();
         var states = lockParticipantInputs(context, inputs, new ElementDerivationOptions()).states();
         var data = withBindings(participantData(context, state, states), inputs)
@@ -1938,7 +1971,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                                                   @Nonnull AuthoredElementValues inputs,
                                                   @Nonnull ElementDerivationOptions options) throws ResponseException {
         // Otherwise the link only shows a receipt or the expiry notice, which have no inputs. The notice has no configuration either.
-        if (context.getThisTask().getStatus() != ProcessTaskStatus.AwaitingCustomer) {
+        if (context.getThisTask().getStatus() != ProcessTaskStatus.AwaitingCustomer
+                || inputs.isEmpty() && DataReviewState.from(context.getThisTask().getNodeData()).isFromEarlierVersion()) {
             return;
         }
         requireCurrentRevision(context, inputs);
@@ -2227,13 +2261,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var key = entry.getKey();
             var proposal = entry.getValue();
             var isKept = keptFieldIds.contains(proposal.decidedBy());
-            if (proposal.parts().isEmpty()) {
+            if (proposal.openParts().isEmpty()) {
                 return !isKept && isChanged(key, proposal, trusted, current, addedRows);
             }
             if (!isKept) {
-                entry.setValue(proposal.withParts(DataReviewPart.stillInPlace(proposal.parts(), DataReviewForm.valueAt(trusted, key), DataReviewForm.valueAt(current, key))));
+                entry.setValue(proposal.withParts(DataReviewPart.stillInPlace(proposal.openParts(), DataReviewForm.valueAt(trusted, key), DataReviewForm.valueAt(current, key))));
             }
-            return entry.getValue().parts().isEmpty();
+            return entry.getValue().openParts().isEmpty();
         });
         var history = new ArrayList<>(entries);
         var agreedFieldIds = new HashSet<String>();
@@ -2259,7 +2293,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         review.derived().getEffectiveValues(), review.state().internalValues(), fields, history)
                 .withInputs(dataKeys, review.state().internalDataKeys(), inputFields, openProposals)
                 .withComputedRows(loaded.computedRows())
-                .withChanges(DataReviewChanges.collect(context.getThisTask().getProcessData(), Objects.requireNonNullElse(review.state().changes(), DataReviewChanges.NONE),
+                .withChanges(DataReviewChanges.collect(context.getThisTask().getProcessData(), review.state().startChanges(),
                         List.of(form(context, review.state(), configuration.dataDefinition, configuration.dataDefinition, derivedDefinition, deriveUneditedForParticipant(context),
                                 context.getCurrentProcessExecutionData(), false)), false));
         handOverFiles(context, configuration, state, review.derived());
@@ -2427,8 +2461,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     private static String revision(@Nonnull ProcessNodeExecutionContextBase context) {
         var runtimeData = context.getThisTask().getRuntimeData();
         // Requests that were prepared before they got an ID have none.
-        return DataReviewState.from(context.getThisTask().getNodeData()).round()
+        return REVISION_FORMAT + DataReviewState.from(context.getThisTask().getNodeData()).round()
                 + (runtimeData.containsKey(REQUEST_RUNTIME_KEY) ? "-message" + Objects.toString(runtimeData.get(REQUEST_ID_RUNTIME_KEY), "") : "");
+    }
+
+    private static boolean hasCurrentFormat(@Nonnull AuthoredElementValues inputs) {
+        return inputs.getLiteral(REVISION_FIELD_ID) instanceof String revision && revision.startsWith(REVISION_FORMAT);
     }
 
     /** Rejects inputs from a view that shows something else by now, because they would apply to values nobody saw there. */
@@ -2593,7 +2631,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
     /** The process data with what the review has changed in them so far. */
     @Nonnull
     private static DataReviewChanges.Work work(@Nonnull ProcessNodeExecutionContextBase context, @Nonnull DataReviewState state, boolean withInternal) {
-        return Objects.requireNonNullElse(state.changes(), DataReviewChanges.NONE).apply(context.getThisTask().getProcessData(), withInternal);
+        return state.startChanges().apply(context.getThisTask().getProcessData(), withInternal);
     }
 
     /**

@@ -104,6 +104,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.TaskAssignmentSelection;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionInvalidConfiguration;
+import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTaskInvalidated;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeDefinitionConfigurationLayoutContext;
@@ -2967,6 +2968,63 @@ class DataReviewActionNodeV1Test {
                 assertEquals(json(data), json(task.getProcessData()));
             }
         }
+    }
+
+    /** Before the review stored its changes, the values of the last hand-over were all that was left of them. */
+    @Test
+    void aReviewFromAnEarlierVersionStopsInsteadOfLosingItsCorrections() throws Exception {
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral(choice("city"), "corrected").putLiteral(note("city"), "Laut Register")
+                .putLiteral("city", "Neustadt").putLiteral(choice("name"), "correction_needed").putLiteral(note("name"), "Bitte prüfen")));
+        var nodeData = new HashMap<>(task.getNodeData());
+        assertNotNull(nodeData.remove("changes"));
+        // Proposals had another name for their parts.
+        nodeData.put("proposals", json(JsonMapperFactory.getInstance().readValue(JsonMapperFactory.getInstance().writeValueAsString(nodeData.get("proposals")).replace("openParts", "parts"), Map.class)));
+        task.setNodeData(nodeData);
+
+        var view = participantView();
+        assertEquals(List.of(), view.events());
+        assertTrue(element(view.layout(), "data-review-receipt", AlertContentElement.class).getText().contains("früheren Version"));
+        assertEquals(new AuthoredElementValues(), view.data());
+        deriveLikeTheController(view, view.data());
+        var earlierTab = new AuthoredElementValues().putLiteral(REVISION, "1").putLiteral("name", "Ida Muster");
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseException.class,
+                () -> node.prepareCustomerTaskViewDerivation(participantContext(), earlierTab, new ElementDerivationOptions())).getStatus());
+
+        task.setStatus(ProcessTaskStatus.AwaitingStaff);
+        var staff = staffView();
+        assertEquals(List.of(EVENT_DISCARD), staff.events().stream().map(TaskViewEvent::event).toList());
+        assertTrue(element(staff.layout(), "data-review-outdated", AlertContentElement.class).getText().contains("erneut aus"));
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REJECT, EVENT_REQUEST_CORRECTION)) {
+            assertThrows(IllegalStateException.class, () -> node.onEventFromStaffTaskView(staffContext(), staff.data(), event), event);
+        }
+        // Only a failed task can start again.
+        var failure = assertThrows(ProcessNodeExecutionExceptionTaskInvalidated.class, () -> staffEvent(EVENT_DISCARD, staff.data()));
+        assertTrue(failure.getMessage().contains("erneut aus") && failure.getHistoryMessage().contains("früheren Version"));
+        assertEquals("Ida Mustr", task.getProcessData().get("name"));
+
+        // A review that is already completed keeps its summary.
+        assertTrue(node.generateExecutionSummary(new ProcessNodeExecutionSummaryContext<>(
+                configuration, nodeEntity, instance, task, null, reviewer, null, "rejected")).contains("endgültig abgelehnt"));
+    }
+
+    @Test
+    void draftsAndPreparedRequestsFromAnEarlierVersionAreDiscarded() throws Exception {
+        staffSave(staffView().data().putLiteral(choice("name"), "correct"));
+        assertEquals("correct", staffView().data().getLiteral(choice("name")));
+        task.setRuntimeData(Map.of(STAFF_TASK_VIEW_DATA_RUNTIME_KEY, draft().putLiteral(REVISION, "1")));
+        assertNull(staffView().data().getLiteral(choice("name")));
+
+        useManualMessage();
+        staffEvent(EVENT_REQUEST_CORRECTION, othersCorrect(staffView().data().putLiteral(choice("city"), "correction_needed").putLiteral(note("city"), "Bitte prüfen")));
+        var request = new HashMap<>(task.getRuntimeData());
+        assertEquals(List.of(EVENT_SEND_MESSAGE, EVENT_BACK_TO_REVIEW), staffView().events().stream().map(TaskViewEvent::event).toList());
+        request.put("dataReviewRequest", new AuthoredElementValues().putLiteral(REVISION, "1").putLiteral(choice("city"), "correction_needed"));
+        task.setRuntimeData(request);
+        var view = staffView();
+        assertEquals(EVENT_ACCEPT, view.events().getFirst().event());
+        assertNull(view.data().getLiteral(choice("city")));
+        staffEvent(EVENT_ACCEPT, othersCorrect(view.data()));
+        assertEquals("accepted", task.getNodeData().get("decision"));
     }
 
     private static List<String> rowIds(AuthoredElementValues data, String id) {
