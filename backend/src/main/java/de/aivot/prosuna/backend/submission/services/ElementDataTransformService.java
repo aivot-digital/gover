@@ -295,9 +295,24 @@ public class ElementDataTransformService {
                     && other.indices().get(row) != UNRELATED_ROW && !indices.get(row).equals(other.indices().get(row)));
         }
 
+        /** Whether the array had a row with this original position, even if it was removed since then. */
+        private boolean knows(int index) {
+            return index >= 0 && (index < originalSize || indices.contains(index));
+        }
+
+        private boolean hasRemoved(int index) {
+            return knows(index) && !indices.contains(index);
+        }
+
+        /** Whether a row with this original position would write into an item of another row or create a removed one again. */
+        private boolean isMisplaced(int position, int index) {
+            var orderedIndex = position < indices.size() ? indices.get(position) : UNRELATED_ROW;
+            return orderedIndex == UNRELATED_ROW ? knows(index) : orderedIndex != index;
+        }
+
         private void addRow(int index, @Nullable Object newRecord) {
             newRecords.put(indices.size(), newRecord);
-            indices.add(index);
+            indices.add(knows(index) ? UNRELATED_ROW : index);
             for (var list : lists) {
                 list.rows().add(MISSING_ROW);
                 // A list without rows has no value.
@@ -495,9 +510,16 @@ public class ElementDataTransformService {
                 var arrangedRows = followComputedRows(list, rows, originals, order, sharedArrays, alignment);
                 rows.clear();
                 rows.addAll(arrangedRows);
-                for (var array : sharedArrays) {
-                    var arrayOrder = alignment.rowOrders().get(append(scope.payloadPath(), array));
-                    currentIndices.stream().skip(arrayOrder.indices().size()).forEach(index -> arrayOrder.addRow(index, null));
+            }
+            keepNewRows(list, rows, sharedIndices, currentIndices, sharedArrays, findRowListSegments(sharedOrder.list()));
+            for (var array : sharedArrays) {
+                var order = alignment.rowOrders().get(append(scope.payloadPath(), array));
+                leaveOutMisplacedRows(list, rows, currentIndices, array, order, alignment);
+                // A further array only gets longer if the list writes something there.
+                var lastRow = IntStream.range(order.indices().size(), rows.size())
+                        .filter(row -> order == sharedOrder || findData(buildRecord(list, rows.get(row), array)) != null).max().orElse(-1);
+                for (var row = order.indices().size(); row <= lastRow; row++) {
+                    order.addRow(currentIndices.get(row), currentIndices.get(row) == RowOrder.NEW_ROW ? buildRecord(list, rows.get(row), array) : null);
                 }
             }
         } else if (list.computedBy() == null) {
@@ -1149,10 +1171,10 @@ public class ElementDataTransformService {
 
     /**
      * Brings the rows of a list into the order that another list has decided for the arrays which both address. Rows are
-     * only left out if somebody removed them from the deciding list and they have no data in another array.
+     * only left out if somebody removed them from a list and they have no data in another array.
      *
      * @param rows         the rows, which get {@link #MISSING_ROW} for those that this list does not have
-     * @param sharedArrays the arrays with an order, which gets the rows that only this list has
+     * @param sharedArrays the arrays with an order
      * @return the original positions of the arranged rows
      */
     @Nonnull
@@ -1192,21 +1214,19 @@ public class ElementDataTransformService {
 
         for (var row : openRows) {
             var index = currentIndices.get(row);
-            // Somebody removed the row from the deciding list, but its data in other arrays are still there.
-            var isUnrelated = index >= 0 && index < order.originalSize();
-            if (isUnrelated) {
-                if (rowListSegments.stream().noneMatch(segments -> !orders.containsKey(segments)
+            // Somebody removed the row from some of the arrays, but its data in others are still there.
+            var removedArrays = sharedArrays.stream().filter(segments -> orders.get(segments).hasRemoved(index)).collect(Collectors.toSet());
+            if (!removedArrays.isEmpty()) {
+                if (orders.values().stream().noneMatch(shared -> shared.indices().contains(index)) && rowListSegments.stream().noneMatch(segments -> !orders.containsKey(segments)
                         && readPayloadValue(scope.payload(), segments, 0) instanceof List<?> items && index < items.size() && items.get(index) != null)) {
                     continue;
                 }
                 if (resolveReplicatingContainerItemValues(rows.get(row)) instanceof Map<String, Object> values) {
-                    sharedIds.get(row).forEach(values::remove);
+                    findRowInputs(list, rows, row, removedArrays).forEach(values::remove);
                 }
             }
             arrangedRows.add(rows.get(row));
             arrangedIndices.add(index);
-            orders.forEach((segments, shared) -> shared.addRow(isUnrelated ? RowOrder.UNRELATED_ROW : index,
-                    index == RowOrder.NEW_ROW ? buildRecord(list, rows.get(row), segments) : null));
         }
         rows.clear();
         rows.addAll(arrangedRows);
@@ -1820,6 +1840,14 @@ public class ElementDataTransformService {
         return !Objects.equals(findData(changedItem), findData(newItem));
     }
 
+    private boolean changesItem(@Nonnull ScopedList list, @Nonnull Map<?, ?> item, @Nonnull Object row, @Nonnull List<String> segments) {
+        var payload = new LinkedHashMap<String, Object>();
+        writePayloadValue(payload, segments, 0, List.of(JsonMapperFactory.Utils.convertToMapPreservingNulls(item)));
+        var data = findData(readItems(payload, segments));
+        mergeReplicatingContainerPayload(list.element(), Map.of(list.element().getId(), List.of(row)), payload, list.scope().replicationIndices(), list.state());
+        return !Objects.equals(data, findData(readItems(payload, segments)));
+    }
+
     /**
      * The rows of a form without own array can belong to several arrays, of which some are shorter. Without a value, a row
      * must not extend an array that did not contain it, unless a later row extends the array anyway. A new row without any
@@ -1893,6 +1921,35 @@ public class ElementDataTransformService {
                     findRowInputs(list, rows, rowIndex, decidingArrays).filter(id -> values.get(id) == null).forEach(values::remove);
                 }
             }
+        }
+    }
+
+    /**
+     * The rows of a list follow one array, while other lists can have removed or moved them in a second one. Their values
+     * must not get into the item of another row there or create a removed item again, also not as an empty entry before a
+     * later row, so they are left out. The list is reported if something gets lost that way.
+     */
+    private void leaveOutMisplacedRows(@Nonnull ScopedList list,
+                                       @Nonnull List<?> rows,
+                                       @Nonnull List<Integer> indices,
+                                       @Nonnull List<String> array,
+                                       @Nonnull RowOrder order,
+                                       @Nonnull RowAlignment alignment) {
+        var haveLaterRowsValues = false;
+        for (var row = rows.size() - 1; row >= 0; row--) {
+            var record = buildRecord(list, rows.get(row), array);
+            var hasValues = findData(record) != null;
+            if (order.isMisplaced(row, indices.get(row)) && resolveReplicatingContainerItemValues(rows.get(row)) instanceof Map<String, Object> values) {
+                var items = readItems(list.scope().payload(), array);
+                var position = order.indices().indexOf(indices.get(row));
+                var isLost = position >= 0 && position < items.size() && items.get(position) instanceof Map<?, ?> item
+                        ? changesItem(list, item, rows.get(row), array) : hasValues;
+                if (alignment.conflicts() != null && list.state() != null && (isLost || haveLaterRowsValues && row >= order.indices().size())) {
+                    alignment.conflicts().add(list.conflict(list.editable() && list.computedBy() == null ? order.list().element() : null));
+                }
+                findRowInputs(list, rows, row, Set.of(array)).forEach(values::remove);
+            }
+            haveLaterRowsValues |= hasValues;
         }
     }
 

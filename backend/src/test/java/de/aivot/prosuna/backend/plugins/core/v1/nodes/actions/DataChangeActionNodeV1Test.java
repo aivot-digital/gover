@@ -1793,6 +1793,85 @@ class DataChangeActionNodeV1Test {
         }
     }
 
+    @Test
+    void aListForTwoArraysDoesNotRecreateAnItemThatAnotherListRemoved() throws Exception {
+        for (var kind : List.of("editable", "disabled", "computed")) {
+            var labels = listOf("labelsList", "members[*].label", "profiles[*].role", "rooms[*].place");
+            labels.setDisabled(!"editable".equals(kind));
+            if ("computed".equals(kind)) {
+                labels.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(
+                        "$.members.map(member => ({'labelsList-label': 'Hallo ' + member.name, 'labelsList-role': ($.staging.find(entry => entry.id === member.id) || {}).role || null}))")));
+            }
+            var notes = listOf("notesList", "profiles[*].note");
+            notes.setLabel("Notizen");
+            var lists = List.of(ListRowTestSupport.membersList(), notes, labels);
+            var context = staffContext(configuration(lists, null), Map.of("members", List.of(ADA, BOB), "staging", STAGING, "profiles", List.of(ADA_PROFILE, BOB_PROFILE)));
+            var inputs = node.getStaffTaskView(context).data();
+            inputs.putLiteral("notesList", ListRowTestSupport.arrange(inputs, "notesList", List.of(0), "", ""));
+
+            var states = rejectedStates(context, inputs);
+            assertTrue(states.get("labelsList").getError().startsWith("editable".equals(kind) ? "Diese Liste und die Liste „Notizen“" : "Die Datensätze dieser Liste"), kind);
+            assertNull(states.get("notesList").getError());
+
+            // The removed profile has no role, so the third list writes nothing into it.
+            var hasRole = "computed".equals(kind) ? STAGING.subList(0, 1) : STAGING;
+            var withoutRole = new HashMap<>(BOB_PROFILE);
+            withoutRole.put("role", null);
+            for (var profile : List.of(withoutRole, Map.of("id", "b", "level", 2))) {
+                context = staffContext(configuration(lists, null), Map.of("members", List.of(ADA, BOB), "staging", hasRole, "profiles", List.of(ADA_PROFILE, profile)));
+                inputs = node.getStaffTaskView(context).data();
+                inputs.putLiteral("notesList", ListRowTestSupport.arrange(inputs, "notesList", List.of(0), "", ""));
+                var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+                assertEquals(List.of("a Ada", "b Bob"), describe(processData.get("members"), "id", "name"), kind);
+                assertEquals(List.of("a Vorsitz 1"), describe(processData.get("profiles"), "id", "role", "level"), kind);
+            }
+
+            // There was never a second profile, so the arrays can have different lengths.
+            context = staffContext(configuration(lists, null), Map.of("members", List.of(ADA, BOB), "staging", STAGING, "profiles", List.of(ADA_PROFILE)));
+            var processData = node.onEventFromStaffTaskView(context, node.getStaffTaskView(context).data(), "complete").orElseThrow().getProcessData();
+            assertEquals(List.of("a Ada", "b Bob"), describe(processData.get("members"), "id", "name"), kind);
+            assertEquals("computed".equals(kind) ? List.of("a Vorsitz 1", "null Kasse null") : List.of("a Vorsitz 1"), describe(processData.get("profiles"), "id", "role", "level"), kind);
+        }
+    }
+
+    @Test
+    void aNestedListForTwoArraysDoesNotRecreateAnItemThatAnotherListRemoved() throws Exception {
+        for (var isEditable : List.of(true, false)) {
+            var outerLabels = listOf("outerLabels");
+            outerLabels.setChildren(List.of(listOf("labelsList", "teams[*].members[*].label", "teams[*].profiles[*].role")));
+            outerLabels.setDisabled(!isEditable);
+            var outerNames = listOf("outerNames");
+            outerNames.setChildren(List.of(listOf("namesList", "teams[*].members[*].name")));
+            var outerNotes = listOf("outerNotes");
+            outerNotes.setChildren(List.of(listOf("notesList", "teams[*].profiles[*].note")));
+            var context = staffContext(configuration(List.of(outerNames, outerNotes, outerLabels), null),
+                    Map.of("teams", List.of(Map.of("members", List.of(ADA, BOB), "profiles", List.of(ADA_PROFILE, BOB_PROFILE)))));
+            var inputs = node.getStaffTaskView(context).data();
+            var team = ReplicatingContainerLayoutElement._formatValue(inputs.getLiteral("outerNotes")).getFirst().getValues();
+            team.putLiteral("notesList", ListRowTestSupport.arrange(team, "notesList", List.of(0), "", ""));
+
+            var error = rejectedStates(context, inputs).get("outerLabels").getSubStates().getFirst().getStates().get("labelsList").getError();
+            assertTrue(error.startsWith(isEditable ? "Diese Liste und eine andere Liste" : "Die Datensätze dieser Liste"), error);
+        }
+    }
+
+    @Test
+    void rowsThatOnlyTheShorterOfTwoArraysHasLostKeepTheirItemsInTheOther() throws Exception {
+        var cemProfile = Map.<String, Object>of("id", "c", "role", "Archiv", "level", 3);
+        for (var isEditable : List.of(true, false)) {
+            var labels = listOf("labelsList", "members[*].label", "profiles[*].role");
+            labels.setDisabled(!isEditable);
+            var context = staffContext(configuration(List.of(ListRowTestSupport.membersList(), listOf("notesList", "profiles[*].note"), labels), null),
+                    Map.of("members", List.of(ADA, BOB), "profiles", List.of(ADA_PROFILE, BOB_PROFILE, cemProfile)));
+            var inputs = node.getStaffTaskView(context).data();
+            inputs.putLiteral("membersList", ListRowTestSupport.arrange(inputs, "membersList", List.of(0), "", ""));
+
+            var processData = node.onEventFromStaffTaskView(context, inputs, "complete").orElseThrow().getProcessData();
+            assertEquals(List.of("a Ada"), describe(processData.get("members"), "id", "name"));
+            assertEquals(List.of("a Vorsitz 1", "b Kasse 2", "c Archiv 3"), describe(processData.get("profiles"), "id", "role", "level"));
+        }
+    }
+
     private static List<String> describe(Object items, String... keys) {
         return ((List<?>) items).stream().map(item -> String.join(" ", Arrays.stream(keys).map(key -> String.valueOf(((Map<?, ?>) item).get(key))).toList())).toList();
     }
