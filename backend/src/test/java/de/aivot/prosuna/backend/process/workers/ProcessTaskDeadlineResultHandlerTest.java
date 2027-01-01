@@ -235,11 +235,11 @@ class ProcessTaskDeadlineResultHandlerTest {
             assertEquals(NEW_DEADLINE, task.getDeadline());
             verify(tasks).save(task);
             return null;
-        }).when(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false));
+        }).when(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false), any());
 
         handle(ProcessNodeExecutionResultTaskAssigned.of("staff").setNewDeadlineKey("customer"));
 
-        verify(mail).sendAssigned(null, assignee, instance, task, node, definition, false);
+        verify(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false), any());
         verify(tasks).save(task);
         assertDeadlineEvent(PREVIOUS_DEADLINE);
     }

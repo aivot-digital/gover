@@ -33,7 +33,9 @@ import de.aivot.prosuna.backend.dataObject.repositories.DataObjectItemRepository
 import de.aivot.prosuna.backend.dataObject.repositories.DataObjectSchemaRepository;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
 import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
+import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
+import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -164,6 +166,7 @@ import de.aivot.prosuna.backend.user.services.UserService;
 import de.aivot.prosuna.backend.xrepository.services.XRepositoryCodeListService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nonnull;
+import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.AfterEach;
@@ -230,6 +233,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1308,8 +1312,8 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(userId, sql.queryForObject("select assigned_user_id::text from process_instance_tasks where process_instance_id = ?", String.class, id));
         handler.finishAssignmentMails();
-        verify(mails).sendAssigned(any(), argThat(user -> userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
-        verify(mails, never()).sendAssigned(any(), argThat(user -> !userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean());
+        verify(mails).sendAssigned(any(), argThat(user -> userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean(), any());
+        verify(mails, never()).sendAssigned(any(), argThat(user -> !userId.equals(user.getId())), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     /** The mail would only have been sent after the review, so there is nothing for staff to check outside Prosuna. */
@@ -2302,7 +2306,7 @@ class ProcessExecutionPostgresTest {
             assertTrue(tasks.existsByProcessInstanceId(id));
             notified.add(call.<UserEntity>getArgument(1).getId() + " " + taskStatuses(id) + " " + canLock(id));
             return null;
-        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
 
         finishCalls();
         handler.finishAssignmentMails();
@@ -2326,7 +2330,7 @@ class ProcessExecutionPostgresTest {
     @Test
     void failedNotificationIsRecordedAlthoughTheAssignmentIsAlreadyCommitted() throws Exception {
         slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
-        doThrow(new IllegalStateException("unavailable")).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        doThrow(new IllegalStateException("unavailable")).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         var id = startSlowCall();
         intervene(id, ProcessInstanceIntervention.InstanceLocked, ProcessInstanceStatus.Running);
 
@@ -2348,7 +2352,7 @@ class ProcessExecutionPostgresTest {
             sending.countDown();
             answer.await();
             throw new IllegalStateException("unavailable");
-        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         var ids = List.of(startSlowCall(), startSlowCall(), startSlowCall(), startSlowCall());
 
         finishCalls();
@@ -2365,7 +2369,8 @@ class ProcessExecutionPostgresTest {
     /** Staff can reassign or end the task as soon as it is committed. Their own notices would arrive before this one. */
     @ParameterizedTest
     @CsvSource({"unchanged, false, sent", "reassigned, false, dropped", "ended, false, dropped", "deleted, false, dropped",
-            "unchanged, true, sent", "assigned back, true, dropped"})
+            "reassigned and back, false, dropped", "removed and assigned again, false, dropped", "assigned to the same person, false, sent",
+            "unchanged, true, sent", "assigned back, true, dropped", "assigned back and away, true, dropped"})
     void outdatedNotificationIsDropped(String change, boolean removal, String expected) throws Exception {
         var otherUser = UUID.randomUUID().toString();
         sql.update("insert into users (id, first_name, last_name) values (?::uuid, 'Max', 'Muster')", otherUser);
@@ -2388,7 +2393,7 @@ class ProcessExecutionPostgresTest {
         if (removal) {
             doAnswer(notice).when(mails).sendUnassigned(any(), any(), any(), any(), any(), any());
         } else {
-            doAnswer(notice).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+            doAnswer(notice).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         }
         var id = startSlowCall();
         if (removal) sql.update("update process_instance_tasks set assigned_user_id = ?::uuid where process_instance_id = ?", otherUser, id);
@@ -2397,6 +2402,14 @@ class ProcessExecutionPostgresTest {
         assertTrue(preparing.await(5, TimeUnit.SECONDS));
         switch (change) {
             case "reassigned", "assigned back" -> sql.update("update process_instance_tasks set assigned_user_id = ?::uuid where process_instance_id = ?", otherUser, id);
+            // The assignee is the same again, but the person has got newer notices about these changes.
+            case "reassigned and back" -> recordAssignments(id, "Zuweisung der Aufgabe geändert", otherUser, userId);
+            case "removed and assigned again" -> {
+                recordAssignments(id, "Aufgabenzuweisung automatisch aufgehoben", userId);
+                recordAssignments(id, "Aufgabe zugewiesen", userId);
+            }
+            case "assigned to the same person" -> recordAssignments(id, "Zuweisung der Aufgabe geändert", userId);
+            case "assigned back and away" -> recordAssignments(id, "Zuweisung der Aufgabe geändert", otherUser, userId);
             case "ended" -> intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
             case "deleted" -> sql.update("delete from process_instances where id = ?", id);
             default -> { }
@@ -2406,6 +2419,70 @@ class ProcessExecutionPostgresTest {
         assertEquals(expected, results.poll(5, TimeUnit.SECONDS));
         handler.finishAssignmentMails();
         assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'E-Mail-Benachrichtigung nicht versendet'", Integer.class, id));
+    }
+
+    private void recordAssignments(long id, String title, String... assignees) {
+        var log = new ProcessNodeExecutionLoggerFactory(events, null).create(id, tasks.findAllByProcessInstanceId(id).getFirst().getId(), null, null);
+        for (var assignee : assignees) {
+            log.logf(ProcessNodeExecutionLogLevel.Info, false, true, true, assignee, null, null, title, Map.of(), "Zuweisung");
+        }
+    }
+
+    /** Staff can change the deadline while the mail is prepared, also after the assignee has already got theirs. */
+    @Test
+    void noticeNamesTheDeadlineThatAppliesWhenItIsSent() throws Exception {
+        var sent = new CopyOnWriteArrayList<String>();
+        var changes = new HashSet<Integer>();
+        var id = notifyWithRealService(call -> {
+            Map<String, Object> data = call.getArgument(4);
+            // Changes once before the mail to the assignee is sent and once before the one to the deputy.
+            if (changes.add(sent.size())) {
+                sql.update("update process_instance_tasks set deadline = ?::timestamptz, deadline_key = 'review' where assigned_user_id = ?",
+                        "2030-04-0%d 10:00:00+00".formatted(changes.size()), userId);
+            }
+            return ExternalRequestGuard.send(() -> sent.add(data.get("title") + " " + data.get("deadlineLabel")));
+        });
+
+        assertEquals(List.of("Ihnen wurde eine Aufgabe zugewiesen 01.04.2030 12:00", "In Vertretung: Aufgabe zugewiesen 02.04.2030 12:00"), sent);
+        assertEquals(0, sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and title = 'E-Mail-Benachrichtigung nicht versendet'", Integer.class, id));
+    }
+
+    /** The copy for the deputy is outdated by then. That must not hide that the assignee was not notified. */
+    @Test
+    void failedNotificationIsRecordedOnceIfTheCopyForADeputyIsOutdated() throws Exception {
+        var id = notifyWithRealService(call -> {
+            if (call.getArgument(1).equals(userId)) {
+                sql.update("update process_instance_tasks set status = ? where assigned_user_id = ?", ProcessTaskStatus.Completed.getDatabaseValue(), userId);
+                throw new MessagingException("unavailable");
+            }
+            return ExternalRequestGuard.send(() -> true);
+        });
+
+        assertRecordsTheFailedNotification(id);
+    }
+
+    /** Assigns a task to a person with a deputy. The answer replaces the mail server for both of them. */
+    private long notifyWithRealService(Answer<Boolean> mailServer) throws Exception {
+        var mailService = mock(MailService.class);
+        when(mailService.sendMailToUser(any(), anyString(), any(), any(), any())).thenAnswer(mailServer);
+        when(mailService.sendMailToUser(any(), any(UserEntity.class), any(), any(), any())).thenAnswer(mailServer);
+        var processes = mock(ProcessService.class);
+        when(processes.retrieve(processId)).thenReturn(Optional.of(new ProcessEntity().setId(processId).setDepartmentId(1)));
+        var departments = mock(DepartmentService.class);
+        when(departments.retrieve(1)).thenReturn(Optional.of(new DepartmentEntity().setId(1)));
+        var deputies = mock(UserDeputyService.class);
+        when(deputies.findActiveDeputies(Set.of(userId))).thenReturn(Map.of(userId, List.of(new UserEntity().setId("deputy"))));
+        var service = new ProcessTaskMailService(mailService, processes, departments, deputies);
+        doAnswer(call -> {
+            service.sendAssigned(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4),
+                    call.getArgument(5), call.getArgument(6), call.getArgument(7));
+            return null;
+        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        slow.result = ProcessNodeExecutionResultTaskAssigned.of(userId);
+        var id = startSlowCall();
+        finishCalls();
+        handler.finishAssignmentMails();
+        return id;
     }
 
     /** Another thread records the failure. */
@@ -2425,7 +2502,7 @@ class ProcessExecutionPostgresTest {
             new ProcessNodeExecutionLoggerFactory(events, null).create(task.getProcessInstanceId(), task.getId(), null, null)
                     .logException(new ProcessNodeExecutionExceptionUnknown("Das Dokument konnte nicht geprüft werden."));
             throw new IllegalStateException("unavailable");
-        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean());
+        }).when(mails).sendAssigned(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         var id = startSlowCall();
 
         finishCalls();
