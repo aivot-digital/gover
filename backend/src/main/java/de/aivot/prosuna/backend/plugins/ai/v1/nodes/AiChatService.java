@@ -161,7 +161,7 @@ public class AiChatService {
                 () -> AiProviderHttp.start(http, outgoing, properties.getMaxResponseBytes()));
         context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
         try {
-            var response = AiProviderHttp.await(pending, outgoing);
+            var response = AiProviderHttp.await(pending);
             if (response.statusCode() / 100 != 2) {
                 throw AiChatError.rejected(response.statusCode(), response.body(), budget);
             }
@@ -171,7 +171,7 @@ public class AiChatService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ProcessNodeExecutionExceptionIO("Die KI-Anfrage wurde unterbrochen. Eine Wiederholung kann zusätzliche Kosten verursachen.");
-        } catch (ExecutionException | TimeoutException e) {
+        } catch (ExecutionException e) {
             throw connectionFailure(e, "KI-Dienst", "Der KI-Dienst hat nicht innerhalb von %d Sekunden geantwortet. %s"
                     .formatted(properties.getReadTimeoutSeconds(), AiChatError.timeoutAdvice(budget)));
         }

@@ -9,7 +9,6 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /** Transport for authenticated requests to the configured AI provider. */
 final class AiProviderHttp {
@@ -23,25 +22,33 @@ final class AiProviderHttp {
 
     @Nonnull
     static HttpResponse<byte[]> send(@Nonnull HttpClient client, @Nonnull HttpRequest request, int maxBytes)
-            throws InterruptedException, ExecutionException, TimeoutException {
-        return await(start(client, request, maxBytes), request);
+            throws InterruptedException, ExecutionException {
+        return await(start(client, request, maxBytes));
     }
 
-    /** Starts the request without waiting, so this can run while a lock is held. */
+    /**
+     * Starts the request without waiting, so this can run while a lock is held. The time limit of the request starts now and
+     * covers the complete transfer, including a stalled body after the headers arrived. It does not depend on when the
+     * caller begins to wait.
+     */
     @Nonnull
     static CompletableFuture<HttpResponse<byte[]>> start(@Nonnull HttpClient client, @Nonnull HttpRequest request, int maxBytes) {
-        return client.sendAsync(request, HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), maxBytes));
+        var exchange = client.sendAsync(request, HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), maxBytes));
+        var pending = exchange.copy().orTimeout(request.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
+        pending.whenComplete((response, failure) -> {
+            if (failure != null) exchange.cancel(true);
+        });
+        return pending;
     }
 
     @Nonnull
-    static HttpResponse<byte[]> await(@Nonnull CompletableFuture<HttpResponse<byte[]>> pending, @Nonnull HttpRequest request)
-            throws InterruptedException, ExecutionException, TimeoutException {
-        var timeout = request.timeout().orElseThrow();
+    static HttpResponse<byte[]> await(@Nonnull CompletableFuture<HttpResponse<byte[]>> pending)
+            throws InterruptedException, ExecutionException {
         try {
-            // Bound the complete transfer, including a stalled body after the headers arrived.
-            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return pending.get();
         } finally {
-            if (!pending.isDone()) pending.cancel(true);
+            // Ends the transfer if this thread was interrupted.
+            pending.cancel(true);
         }
     }
 }
