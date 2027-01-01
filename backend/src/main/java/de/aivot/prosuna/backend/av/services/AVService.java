@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.av.services;
 import de.aivot.prosuna.backend.av.exceptions.AVCheckFailedException;
 import de.aivot.prosuna.backend.av.exceptions.AVFileTooLargeException;
 import de.aivot.prosuna.backend.av.exceptions.AVVirusFoundException;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ClamConfig;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
@@ -208,7 +209,12 @@ public class AVService {
              var uploadStream = new BufferedOutputStream(clamAvSocket.getOutputStream());
              var responseStream = clamAvSocket.getInputStream()) {
             try {
-                uploadStream.write(INSTREAM_COMMAND);
+                // Connecting is only preparation: the scanner receives the file after this command.
+                ExternalRequestGuard.dispatch(() -> {
+                    uploadStream.write(INSTREAM_COMMAND);
+                    uploadStream.flush();
+                    return null;
+                });
 
                 var buffer = new byte[CHUNK_SIZE];
                 int readBytes;

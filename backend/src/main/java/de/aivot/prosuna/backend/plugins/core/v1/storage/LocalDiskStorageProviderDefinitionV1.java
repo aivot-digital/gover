@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -289,7 +290,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var folderToCreatePathReal = getSecurePath(config.getRealRootPath(), pathFromRoot);
 
         try {
-            Files.createDirectories(folderToCreatePathReal);
+            ExternalRequestGuard.dispatch(() -> Files.createDirectories(folderToCreatePathReal));
             return withFileAttributes(new StorageFolder(
                     toSuffixWithSlash(toPrefixWithSlash(pathFromRoot)),
                     folderToCreatePathReal.getFileName().toString(),
@@ -618,7 +619,8 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         try {
             try {
                 Files.copy(data, partialDocumentPathReal);
-                Files.move(partialDocumentPathReal, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING);
+                ExternalRequestGuard.dispatch(() ->
+                        Files.move(partialDocumentPathReal, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING));
             } finally {
                 Files.deleteIfExists(partialDocumentPathReal);
             }

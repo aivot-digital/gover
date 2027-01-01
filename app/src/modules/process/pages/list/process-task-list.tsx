@@ -14,12 +14,13 @@ import {
 import {PageWrapper} from '../../../../components/page-wrapper/page-wrapper';
 import {ModuleIcons} from '../../../../shells/staff/data/module-icons';
 import {ProcessTaskListEntry} from '../../entities/process-list';
+import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessListApiService} from '../../services/process-list-api-service';
 import {useProcessListFilters} from '../../components/use-process-list-filters';
 import {processListColumns} from '../../components/process-list-columns';
 import {dispatchProcessAssignedTaskCountRefreshEvent} from '../../utils/process-assigned-task-count-events';
 import {Action} from '../../../../components/actions/actions-props';
-import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
+import {useStaffEvent, useStaffRecheck} from '../../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
 
 const filters: GenericListFilter[] = [
@@ -68,15 +69,20 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
     useEffect(() => {
         dispatchProcessAssignedTaskCountRefreshEvent();
     }, []);
+    // Unlike refresh, without the task count: the drawer follows the events itself.
+    const reload = () => {
+        listRef.current?.refresh();
+        refreshOptions();
+    };
     useStaffEvent({
         type: PROCESS_INSTANCE_STAFF_EVENT_TYPE,
         scope: instanceId,
-        // Unlike refresh, without the task count: the drawer follows the events itself.
-        onEvent: () => {
-            listRef.current?.refresh();
-            refreshOptions();
-        },
+        onEvent: reload,
     });
+    // Losing the backend that runs a task can also lose the event about its end.
+    const [hasExecutingTask, setHasExecutingTask] = useState(false);
+    const latestFetch = useRef(0);
+    useStaffRecheck({enabled: hasExecutingTask, onRecheck: reload});
     const columns = useMemo(() => processListColumns<ProcessTaskListEntry>(true, refresh), [refresh]);
     const fetchFilterCounts = useCallback<FetchListFilterCounts>(
         ({signal}) => new ProcessListApiService().tasksCounts({instanceId, assignee}, signal),
@@ -84,6 +90,7 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
     );
     const fetch = useCallback(
         async (options: GenericListPropsFetchOptions<ProcessTaskListEntry>) => {
+            const currentFetch = ++latestFetch.current;
             try {
                 const result = await new ProcessListApiService().tasks(
                     options.page,
@@ -102,6 +109,10 @@ export function ProcessTaskList({instanceId}: {instanceId?: number}) {
                     },
                 );
                 setLoadFailed(false);
+                // The list only shows the result of the latest request.
+                if (currentFetch === latestFetch.current) {
+                    setHasExecutingTask(result.content.some((task) => task.status === ProcessTaskStatus.Executing));
+                }
                 return result;
             } catch (error) {
                 setLoadFailed(true);

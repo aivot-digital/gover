@@ -169,7 +169,7 @@ public class StorageService {
 
         var createdFolder = storeWithin("Das Anlegen des Ordners %s".formatted(StringUtils.quote(normalizedPath)), () -> {
             try {
-                return ExternalRequestGuard.send(() -> definition.createFolder(config, normalizedPath));
+                return definition.createFolder(config, normalizedPath);
             } catch (StorageException e) {
                 throw wrapStorageException(e);
             }
@@ -440,7 +440,7 @@ public class StorageService {
         var config = createConfig(provider, definition);
 
         try {
-            return ExternalRequestGuard.send(() -> definition.retrieveDocumentContent(config, normalizedPath));
+            return definition.retrieveDocumentContent(config, normalizedPath);
         } catch (StorageException e) {
             throw wrapStorageException(e);
         }
@@ -623,10 +623,10 @@ public class StorageService {
                 : StorageItemMetadata.empty();
 
         var action = "Das Speichern der Datei %s".formatted(StringUtils.quote(normalizedPath));
-        ExternalRequestGuard.Request<Void, ResponseException> scan = () -> ExternalRequestGuard.send(() -> {
+        ExternalRequestGuard.Request<Void, ResponseException> scan = () -> {
             avService.testFile(new ByteArrayInputStream(contentBytes), normalizedPath);
             return null;
-        });
+        };
         var insideTransaction = TransactionSynchronizationManager.isActualTransactionActive();
         // The scan needs no database, so its limit also applies within a transaction.
         if (insideTransaction) storeOnOwnThread(action, scan);
@@ -637,8 +637,8 @@ public class StorageService {
             if (!insideTransaction) scan.send();
             indexedBefore.set(findIndexedAt(provider, targetPath));
             try {
-                return ExternalRequestGuard.send(() -> definition
-                        .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata));
+                return definition
+                        .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata);
             } catch (StorageException e) {
                 if (isCausedByMaxFileSizeExceeded(e)) {
                     throw createFileTooLargeException(provider);

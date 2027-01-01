@@ -262,7 +262,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         }
         // JPA merge may return a different instance and does not copy transient metadata.
         savedEntity.setSizeInBytes(doc.getSizeInBytes());
-        logAttachmentCreationEvent(savedEntity);
+        // The event names the key, so the one of a staged attachment follows with its publication.
+        if (savedEntity.getDeletionDueAt() == null) {
+            logAttachmentCreationEvent(savedEntity);
+        }
         return savedEntity;
     }
 
@@ -379,10 +382,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return page;
     }
 
+    /** Leaves out attachments that are staged or being deleted, because nobody may use their files. */
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentEntity> retrieve(@Nonnull UUID key) throws ResponseException {
-        var attachment = processInstanceAttachmentRepository.findById(key);
+        var attachment = processInstanceAttachmentRepository.findById(key)
+                .filter(entity -> entity.getDeletionDueAt() == null);
         attachment.ifPresent(entity -> populateFileSizes(List.of(entity)));
         return attachment;
     }
@@ -390,18 +395,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentEntity> retrieve(@Nonnull Specification<ProcessInstanceAttachmentEntity> specification) throws ResponseException {
-        var attachment = processInstanceAttachmentRepository.findOne(specification);
+        var attachment = processInstanceAttachmentRepository.findOne(specification)
+                .filter(entity -> entity.getDeletionDueAt() == null);
         attachment.ifPresent(entity -> populateFileSizes(List.of(entity)));
         return attachment;
-    }
-
-    @Nonnull
-    public List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndFileName(@Nonnull Long processInstanceId,
-                                                                                         @Nonnull String fileName) {
-        var attachments = processInstanceAttachmentRepository
-                .findAllByProcessInstanceIdAndFileName(processInstanceId, fileName);
-        populateFileSizes(attachments);
-        return attachments;
     }
 
     @Nonnull
@@ -521,12 +518,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     /**
-     * Shows the attachments that an attempt of an element outside the transaction has stored. Call this in the
-     * transaction that accepts its result, so both become visible together.
+     * Shows the attachments that an attempt of an element outside the transaction has stored, and records their
+     * creation. Call this in the transaction that accepts its result, so both become visible together.
      */
     public void publishAttachmentsOfAttempt(@Nonnull ProcessInstanceTaskEntity task) {
-        findStagedAttachments(task).forEach(attachment ->
-                processInstanceAttachmentRepository.save(attachment.setRemovedAt(null).setDeletionDueAt(null)));
+        findStagedAttachments(task).forEach(attachment -> logAttachmentCreationEvent(
+                processInstanceAttachmentRepository.save(attachment.setRemovedAt(null).setDeletionDueAt(null))));
     }
 
     /** Only staged attachments are due in the future; uploads that were removed are due at once. */

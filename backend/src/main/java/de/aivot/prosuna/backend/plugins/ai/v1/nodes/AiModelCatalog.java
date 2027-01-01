@@ -31,7 +31,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeoutException;
 
 import static de.aivot.prosuna.backend.plugins.ai.v1.nodes.AiRequestConfig.*;
 
@@ -101,7 +100,7 @@ public class AiModelCatalog {
                 model.setSuggestions(suggestions);
             }
             model.setHint(suggestionHint(requirement, mode, suggestions.isEmpty()));
-        } catch (ProcessNodeExecutionException | IOException | ExecutionException | TimeoutException | RuntimeException e) {
+        } catch (ProcessNodeExecutionException | IOException | ExecutionException | RuntimeException e) {
             // Neither the response nor a failing request (including its Authorization header) belongs in the layout.
             model.setHint(UNAVAILABLE + " " + requirement);
         } catch (InterruptedException e) {
@@ -186,7 +185,7 @@ public class AiModelCatalog {
 
     @Nonnull
     private Suggestions fetch(@Nonnull URI baseUri, @Nonnull String token, boolean images, boolean structured)
-            throws IOException, ExecutionException, TimeoutException, InterruptedException {
+            throws IOException, ExecutionException, InterruptedException {
         var request = HttpRequest.newBuilder(baseUri.resolve("models")).timeout(TIMEOUT)
                 .header("Authorization", "Bearer " + token)
                 .header("Accept", "application/json")

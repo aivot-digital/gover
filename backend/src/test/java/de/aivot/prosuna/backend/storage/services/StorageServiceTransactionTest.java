@@ -261,7 +261,7 @@ class StorageServiceTransactionTest {
             ended.set(true);
         };
         doAnswer(call -> {
-            ExternalRequestGuard.beforeDispatch();
+            ExternalRequestGuard.dispatch(() -> null);
             return Optional.of(stored.get());
         }).when(definition).retrieveDocument(any(), anyString());
 

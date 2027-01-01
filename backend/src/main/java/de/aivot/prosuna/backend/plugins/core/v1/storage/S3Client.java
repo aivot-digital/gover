@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedOkHttpInterceptor;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
@@ -62,12 +63,10 @@ final class S3Client {
      * the MinIO client passes through unchanged, so that this client can report the whole failure.
      * <p>
      * One call of the MinIO client can send several requests, for example to look up the region of the bucket first, and
-     * it sends them on threads of its own. The network interceptor runs once the connection is ready for each of them,
-     * also after a redirect or for a repetition.
+     * it sends them on threads of its own. The last interceptor checks each of them, also each repetition.
      */
     @Nonnull
     static OkHttpClient newHttpClient() {
-        var gate = ExternalRequestGuard.gate();
         return Http
                 .newDefaultClient()
                 .newBuilder()
@@ -76,17 +75,12 @@ final class S3Client {
                         return chain.proceed(chain.request());
                     } catch (IOException e) {
                         throw new FailedExchange(e);
-                    }
-                })
-                .addNetworkInterceptor(chain -> {
-                    try {
-                        gate.pass();
                     } catch (RuntimeException e) {
                         // The HTTP client only hands an IOException on to the caller. Others end its thread.
-                        throw new IOException(e);
+                        throw new FailedExchange(new IOException(e));
                     }
-                    return chain.proceed(chain.request());
                 })
+                .addInterceptor(new GuardedOkHttpInterceptor())
                 .build();
     }
 
@@ -138,7 +132,6 @@ final class S3Client {
     }
 
     private <T> T send(@Nonnull Request<T> request) throws MinioException {
-        ExternalRequestGuard.beforeDispatch();
         try {
             return httpClient == null ? request.send() : sendInterruptibly(httpClient, request);
         } catch (IllegalStateException e) {
@@ -161,6 +154,8 @@ final class S3Client {
             return answer.get();
         } catch (InterruptedException e) {
             httpClient.dispatcher().cancelAll();
+            // Within an element, these threads wait for a request of their own, which only their interruption ends.
+            httpClient.dispatcher().executorService().shutdownNow();
             Thread.currentThread().interrupt();
             throw new ConnectionFailedException(new InterruptedIOException("The request was interrupted"));
         } catch (ExecutionException e) {

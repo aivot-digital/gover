@@ -451,7 +451,7 @@ public class MailService {
 
         if (!mailHost.isEmpty()) {
             // Loading the logo and rendering the templates can take a while, and the reason for the mail can end meanwhile.
-            ExternalRequestGuard.beforeDispatch();
+            ExternalRequestGuard.dispatch(() -> null);
             try {
                 mailSender.send(message);
             } catch (RuntimeException exception) {

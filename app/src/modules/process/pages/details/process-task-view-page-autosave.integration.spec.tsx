@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
     useStaffEvent: ({onEvent}: {onEvent: () => void}) => { mocks.staffEvent = onEvent; },
+    useStaffRecheck: () => {},
 }));
 vi.mock('../../../elements/components/element-derivation-context', async () => {
     const {useRemovableFileUploadAttachments} = await import('../../../../components/file-upload-field/removable-file-upload-attachments-context');

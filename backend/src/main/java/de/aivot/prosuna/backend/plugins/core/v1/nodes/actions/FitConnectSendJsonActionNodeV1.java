@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedOkHttpInterceptor;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -39,6 +40,7 @@ import dev.fitko.fitconnect.core.http.api.RestApiException;
 import dev.fitko.fitconnect.core.http.config.HttpConfig;
 import dev.fitko.fitconnect.core.http.config.UserAgentConfig;
 import dev.fitko.fitconnect.core.http.impl.DefaultHttpService;
+import dev.fitko.fitconnect.core.http.useragent.UserAgentInterceptor;
 import dev.fitko.fitconnect.rest.client.config.FitConnectEnvironment;
 import dev.fitko.fitconnect.rest.model.event.EventState;
 import dev.fitko.fitconnect.rest.model.submission.SentSubmission;
@@ -53,9 +55,12 @@ import dev.fitko.fitconnect.sdk.config.SdkConfigLoader;
 import dev.fitko.fitconnect.sdk.config.settings.SdkSettings;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import okhttp3.Interceptor;
+import okhttp3.Response;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -77,6 +82,7 @@ import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.de
 public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<FitConnectSendJsonActionNodeV1.SendDataFitConnectActionNodeV1Config> {
     public static final String NODE_KEY = "fit_connect_send_json";
     private static final String PORT_SUCCESS = "success";
+    private static final int MAX_REDIRECTS = 4;
     private static final Set<String> SUPPORTED_ENVIRONMENTS = Set.of(
             SendDataFitConnectActionNodeV1Config.ENVIRONMENT_TEST,
             SendDataFitConnectActionNodeV1Config.ENVIRONMENT_STAGE,
@@ -391,7 +397,8 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         } catch (Exception e) {
             // If the task ended before the submission was handed in, there is nothing to check.
             if (!handedIn.get()) ExternalRequestGuard.requireNoneRefused();
-            if (hasRestCause(e, RestApiException::isNotFound)) {
+            // Only a PUT hands in the submission. The SDK repeats it, so even its rejection can follow a delivery.
+            if (hasRestCause(e, error -> error.isNotFound() && !"PUT".equals(error.getMethod()))) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
                         "Eine für den FIT-Connect-Versand benötigte Ressource wurde nicht gefunden. Empfänger-Zustellpunkt: „%s“. Umgebung: „%s“.",
@@ -399,7 +406,6 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                         environmentName
                 );
             }
-            // Only a PUT hands in the submission. The SDK repeats it, so even its rejection can follow a delivery.
             if (hasRestCause(e, error -> error.isClientError() && !"PUT".equals(error.getMethod()))) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
@@ -428,7 +434,7 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         }
     }
 
-    /** @param onHandIn runs before each PUT request, because only these hand in the submission */
+    /** @param onHandIn runs after each PUT request that was sent, because only these hand in the submission */
     @Nonnull
     OnlineService createOnlineService(@Nonnull String clientId,
                                       @Nonnull String clientSecret,
@@ -446,28 +452,53 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
     }
 
     /**
-     * The default client of the SDK, except that every request passes the gate. The SDK fetches a token and the
-     * destination first and repeats failed requests, even if its thread was interrupted. The gate therefore has to be
-     * where all of them pass, or a request could still be sent after the task has ended or the limit has expired.
-     *
-     * <p>A follow-up that the server asks for with a redirect or with {@code Retry-After: 0} still belongs to the running
-     * request: OkHttp sends it on its own, and neither it nor the SDK offers a check in between.
+     * The default client of the SDK, except that every request is checked and handed over under the lock on the instance.
+     * The SDK fetches a token, the destination and the schema first and repeats failed requests, even if its thread was
+     * interrupted. OkHttp would also send follow-ups on its own, e.g. a second PUT after {@code Retry-After: 0}.
      */
     @Nonnull
     static HttpService createHttpService(@Nonnull Runnable onHandIn) {
-        var gate = ExternalRequestGuard.gate();
         var sdk = SdkConfigLoader.loadBuildInfo(SdkSettings.BUILD_INFO_NAME);
         return new DefaultHttpService(
                 HttpConfig.builder().build(),
-                new UserAgentConfig(sdk.productName(), sdk.productVersion()),
-                List.of(chain -> {
-                    gate.pass();
-                    if ("PUT".equals(chain.request().method())) onHandIn.run();
-                    // OkHttp would repeat a request on another connection without passing the gate. The SDK does it itself.
-                    return chain.withRetryOnConnectionFailure(false).proceed(chain.request());
-                }),
+                // The SDK would add its interceptor after the guarded one, which replaces the rest of the chain.
+                null,
+                List.of(
+                        new UserAgentInterceptor(new UserAgentConfig(sdk.productName(), sdk.productVersion())),
+                        FitConnectSendJsonActionNodeV1::followRedirects,
+                        chain -> {
+                            var sent = true;
+                            try {
+                                return chain.proceed(chain.request());
+                            } catch (ExternalRequestGuard.RefusedException exception) {
+                                sent = false;
+                                throw exception;
+                            } finally {
+                                if (sent && "PUT".equals(chain.request().method())) onHandIn.run();
+                            }
+                        },
+                        new GuardedOkHttpInterceptor()
+                ),
                 null
         );
+    }
+
+    /** The address of a schema can redirect. Each redirect is a request of its own, and only those of GET are followed. */
+    @Nonnull
+    private static Response followRedirects(@Nonnull Interceptor.Chain chain) throws IOException {
+        var request = chain.request();
+        var response = chain.proceed(request);
+        for (int redirects = 0; redirects < MAX_REDIRECTS && "GET".equals(request.method()) && response.isRedirect(); redirects++) {
+            var location = response.header("Location");
+            var target = location == null ? null : request.url().resolve(location);
+            if (target == null || (request.isHttps() && !target.isHttps())) break;
+            response.close();
+            var next = request.newBuilder().url(target);
+            if (!target.host().equals(request.url().host()) || target.port() != request.url().port()) next.removeHeader("Authorization");
+            request = next.build();
+            response = chain.proceed(request);
+        }
+        return response;
     }
 
     @Nonnull

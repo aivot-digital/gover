@@ -290,6 +290,23 @@ class FitConnectSendJsonActionNodeV1Test {
         }
     }
 
+    /** The first PUT can have been accepted although its reply was lost, so the rejection of its repetition does not settle the delivery. */
+    @Test
+    void asksToCheckTheDeliveryIfTheRepetitionAfterALostReplyIsAnsweredWithNotFound() throws Exception {
+        var fixture = fixture();
+        try (var server = new FitConnectServer(FitConnectServer.LOST_REPLY, 404)) {
+            when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenAnswer(invocation -> FitConnectSendJsonActionNodeV1
+                    .createHttpService(() -> {}).put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class));
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> fixture.node().init(context(validConfig("TEST"), new ProcessExecutionData())));
+
+            assertEquals(List.of("PUT", "PUT"), server.requests);
+            assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+            assertTrue(exception.getMessage().endsWith("Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen."));
+        }
+    }
+
     /** The SDK waits at least 350 ms before its first repetition and ignores that its thread was interrupted. */
     @ParameterizedTest(name = "within an element: {0}")
     @ValueSource(booleans = {true, false})
@@ -326,12 +343,52 @@ class FitConnectSendJsonActionNodeV1Test {
         }
     }
 
+    /** OkHttp would answer these replies with a second request on its own, which could still deliver the submission. */
+    @ParameterizedTest
+    @CsvSource({"503, Retry-After, 0", "307, Location, /next", "308, Location, /next"})
+    void handsTheSubmissionInOnlyOnceIfTheTaskEndsMeanwhile(int statusCode, String header, String value) throws Exception {
+        try (var server = new FitConnectServer(statusCode); var ignored = server.guard()) {
+            server.headers = Map.of(header, value);
+            server.onRequest = () -> server.taskEnded.set(true);
+            var handedIn = new AtomicInteger();
+
+            assertThrows(RuntimeException.class, () -> FitConnectSendJsonActionNodeV1.createHttpService(handedIn::incrementAndGet)
+                    .put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class));
+
+            assertEquals(List.of("PUT"), server.requests);
+            assertEquals(1, handedIn.get());
+        }
+    }
+
+    /** The address of a schema can redirect. */
+    @ParameterizedTest
+    @CsvSource({"false, 2", "true, 1"})
+    void checksEachRedirectOfAGetRequest(boolean endsMeanwhile, int expectedRequests) throws Exception {
+        try (var server = new FitConnectServer(302, 200); var ignored = server.guard()) {
+            server.headers = Map.of("Location", "/next");
+            server.onRequest = () -> server.taskEnded.set(endsMeanwhile);
+            var http = FitConnectSendJsonActionNodeV1.createHttpService(() -> {});
+
+            if (endsMeanwhile) {
+                assertThrows(ExternalRequestGuard.RefusedException.class, () -> http.get(server.url(), Map.of(), byte[].class));
+            } else {
+                assertEquals(200, http.get(server.url(), Map.of(), byte[].class).statusCode());
+            }
+
+            assertEquals(Collections.nCopies(expectedRequests, "GET"), server.requests);
+        }
+    }
+
     /** Answers with the given status codes one after another and keeps the last one. */
     private static final class FitConnectServer implements AutoCloseable {
+        /** Closes the connection instead of answering. */
+        private static final int LOST_REPLY = 0;
+
         private final List<String> requests = new CopyOnWriteArrayList<>();
         private final AtomicBoolean taskEnded = new AtomicBoolean();
         private final HttpServer server;
         private volatile Runnable onRequest = () -> {};
+        private volatile Map<String, String> headers = Map.of();
         private volatile String userAgent;
 
         private FitConnectServer(int... statusCodes) throws IOException {
@@ -341,7 +398,9 @@ class FitConnectSendJsonActionNodeV1Test {
                 userAgent = exchange.getRequestHeaders().getFirst("User-Agent");
                 exchange.getRequestBody().readAllBytes();
                 onRequest.run();
-                exchange.sendResponseHeaders(statusCodes[Math.min(requests.size(), statusCodes.length) - 1], -1);
+                var statusCode = statusCodes[Math.min(requests.size(), statusCodes.length) - 1];
+                headers.forEach(exchange.getResponseHeaders()::add);
+                if (statusCode != LOST_REPLY) exchange.sendResponseHeaders(statusCode, -1);
                 exchange.close();
             });
             server.start();
@@ -411,7 +470,7 @@ class FitConnectSendJsonActionNodeV1Test {
         var fixture = fixture();
         var cause = new FitConnectSenderException(
                 "Could not load internal resource with private details",
-                new RestApiException("Resource does not exist.", 404)
+                new RestApiException("Resource does not exist.", 404, "GET", "https://private.example/destinations", null)
         );
         when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenThrow(cause);
 
@@ -434,6 +493,7 @@ class FitConnectSendJsonActionNodeV1Test {
                 Arguments.of(new RestApiException("Network error", new IOException("private client details"), "PUT", url), true),
                 // The SDK repeats the request after a lost answer, so the first attempt may have been accepted.
                 Arguments.of(new RestApiException("private client details", 409, "PUT", url, null), true),
+                Arguments.of(new RestApiException("private client details", 404, "PUT", url, null), true),
                 Arguments.of(new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details",
                         new RestApiException("private client details", 401, "POST", url, null)), false)
         );

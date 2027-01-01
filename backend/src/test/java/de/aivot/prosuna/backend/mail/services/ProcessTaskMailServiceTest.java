@@ -117,7 +117,7 @@ class ProcessTaskMailServiceTest {
                 new UserEntity().setId("daniel"), new UserEntity().setId("jana"))));
         var sent = new java.util.ArrayList<String>();
         when(mailService.sendMailToUser(any(), any(UserEntity.class), any(), any(), any())).thenAnswer(call ->
-                ExternalRequestGuard.send(() -> sent.add(call.<UserEntity>getArgument(1).getId())));
+                ExternalRequestGuard.dispatch(() -> sent.add(call.<UserEntity>getArgument(1).getId())));
         if (failedForAssignee) {
             doThrow(new jakarta.mail.MessagingException("SMTP unavailable")).when(mailService).sendMailToUser(any(), eq("philipp"), any(), any(), any());
         }

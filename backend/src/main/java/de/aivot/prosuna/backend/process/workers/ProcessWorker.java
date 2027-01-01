@@ -737,15 +737,22 @@ public class ProcessWorker {
      */
     private void startExternalCall(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Map<String, Object> nodeData,
                                    @Nonnull Runnable call) throws ProcessNodeExecutionException {
-        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)))
-                || !startWhileExecuting(instanceId, taskId, () -> ExternalRequestGuard.withoutGate(call))) {
+        if (!whileExecuting(instanceId, taskId, task -> processInstanceTaskRepository.save(task.setNodeData(nodeData)))) {
+            throw endedBeforeRequest();
+        }
+        try {
+            ExternalRequestGuard.dispatch(() -> {
+                call.run();
+                return null;
+            });
+        } catch (ExternalRequestGuard.RefusedException exception) {
             throw endedBeforeRequest();
         }
     }
 
     /**
-     * Starts a call under the instance lock, unless the task has ended. The call only hands the request to its transport
-     * or waits for the thread that does, so the lock is not held while the element waits for the answer.
+     * Runs the handoff of a request under the instance lock, unless the task has ended. The handoff takes no time, so the
+     * lock is not held while the element waits for the answer.
      */
     private boolean startWhileExecuting(@Nonnull Long instanceId, @Nonnull Long taskId, @Nonnull Runnable call) {
         var started = new AtomicBoolean();

@@ -78,7 +78,7 @@ class MailLogoServiceTest {
         ImageIO.write(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB), "png", image);
         var fixture = createFixture("image/png", image.toByteArray());
         var reads = fixture.storageService();
-        doAnswer(call -> ExternalRequestGuard.send(() -> new ByteArrayInputStream(image.toByteArray()))).when(reads).getDocumentContent(1, "/appearance/logo");
+        doAnswer(call -> ExternalRequestGuard.dispatch(() -> new ByteArrayInputStream(image.toByteArray()))).when(reads).getDocumentContent(1, "/appearance/logo");
 
         try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
             assertThrows(ExternalRequestGuard.RefusedException.class, () -> fixture.service().createSenderLogo(fixture.assetKey()));

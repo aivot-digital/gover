@@ -197,12 +197,19 @@ function InstanceHistory(props: InstanceHistoryProps) {
         replacedAttempt?: ProcessInstanceTaskEntity;
         nodeName?: string | null;
     } | null>(null);
+    const dataSelection = useRef(0);
+    const selectData = (target: typeof dataTarget) => {
+        dataSelection.current++;
+        setDataTarget(target);
+    };
     const showReplacedAttempt = async (attemptId: number, displayed: {taskId: number} | {nodeName?: string | null}) => {
+        // A late response must not replace a newer selection or reopen the dialog.
+        const selection = ++dataSelection.current;
         try {
             const replacedAttempt = await new ProcessInstanceTaskApiService().retrieve(attemptId);
-            setDataTarget({...displayed, kind: 'element-data', replacedAttempt});
+            if (selection === dataSelection.current) setDataTarget({...displayed, kind: 'element-data', replacedAttempt});
         } catch (error) {
-            dispatch(showApiErrorSnackbar(error, 'Die Elementdaten des vorherigen Ausführungsversuchs konnten nicht geladen werden.'));
+            if (selection === dataSelection.current) dispatch(showApiErrorSnackbar(error, 'Die Elementdaten des vorherigen Ausführungsversuchs konnten nicht geladen werden.'));
         }
     };
 
@@ -396,7 +403,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             nodeDefinition={task.nodeDefinition}
                             onRestarted={() => setRefreshCounter(counter => counter + 1)}
                             onShowEvents={() => setEventTarget({taskId: task.id})}
-                            onShowData={(kind) => setDataTarget({taskId: task.id, kind})}
+                            onShowData={(kind) => selectData({taskId: task.id, kind})}
                             onShowReplacedAttempt={(attemptId) => showReplacedAttempt(attemptId, {taskId: task.id})}
                             expanded={expandedTaskIds.has(task.id)}
                             onExpandedChange={(expanded) => setExpandedTaskIds(previous => {
@@ -481,7 +488,7 @@ function InstanceHistory(props: InstanceHistoryProps) {
                     taskLabel={[dataTaskName, dataTarget.replacedAttempt != null && `Aufgabe #${dataTarget.replacedAttempt.id}`].filter(Boolean).join(' · ')}
                     previousProcessData={dataTask?.previousProcessData ?? null}
                     kind={dataTarget.kind}
-                    onClose={() => setDataTarget(null)}
+                    onClose={() => selectData(null)}
                 />
             )}
         </Stack>
