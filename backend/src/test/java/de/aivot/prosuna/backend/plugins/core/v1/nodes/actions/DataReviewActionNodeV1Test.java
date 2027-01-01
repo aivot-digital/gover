@@ -147,6 +147,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -3056,49 +3057,177 @@ class DataReviewActionNodeV1Test {
         return listRows(data, id).stream().map(row -> row.getValues().getLiteral(field)).toList();
     }
 
+    /** Somebody edits, somebody else reviews, and staff decide. */
+    private enum Course {
+        /** Staff edit and decide at once. */
+        Direct,
+        /** The same with the fields in another order. */
+        Reversed,
+        /** Staff edit, and the participant leaves everything as it is. */
+        HandedOver,
+        /** The participant makes the same edits. */
+        ByParticipant,
+        /** Staff, the participant and staff again edit one field after the other. */
+        Spread,
+        /** Nobody edits anything in any round. */
+        Unedited
+    }
+
     /**
-     * Applies random edits to lists that share arrays, and compares the complete data before and after the acceptance. It
-     * has to keep every record and every value that nobody removed or edited, or to reject edits that contradict each other
-     * without changing anything.
+     * Applies random edits to fields that share data, and compares the complete data with what the edits have to result in.
+     * A review has to keep every record and value that nobody removed or edited, or to reject edits that contradict each
+     * other without changing anything. The result must neither depend on the order of the fields nor on the rounds.
      */
     @Test
-    void randomEditsInListsThatShareArraysLoseNoData() throws Exception {
+    void randomEditsInFieldsThatShareDataLoseNothing() throws Exception {
         var problems = new ArrayList<String>();
-        var acceptedCount = 0;
-        var count = 80;
+        var acceptedCounts = new EnumMap<Course, Integer>(Course.class);
+        var count = 20;
         for (var seed = 0; seed < count; seed++) {
-            var edits = new SharedListEdits(seed);
-            var lists = edits.randomLists();
-            // The last list is internal in every other run, and a group can rate a list as a whole.
-            var reviewedCount = lists.size() - seed % 2;
-            var fields = new ArrayList<BaseFormElement>(lists.subList(0, reviewedCount));
-            if (seed % 3 == 0) {
-                fields.set(0, dynamic("firstGroup", "element.children", lists.getFirst()));
-            }
-            configuration.dataDefinition = group("data", fields.toArray(BaseFormElement[]::new));
-            configuration.internalInformation = reviewedCount == lists.size() ? null : group("internal", lists.getLast());
-            task.setProcessData(json(SharedListEdits.data())).setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>());
-
-            var update = staffView().data();
-            for (var list : lists) {
-                var isEdited = edits.edit(list, update, lists.indexOf(list) < reviewedCount);
-                if (list == lists.getFirst()) {
-                    SharedListEdits.rate(update, fields.getFirst(), fields.getFirst() == list ? edits.areRowsChanged() : isEdited);
+            Object direct = null;
+            for (var course : Course.values()) {
+                // Participants cannot make the same edits if some of them are internal.
+                if (course == Course.ByParticipant && isInternal(seed)) {
+                    continue;
                 }
-            }
-            var name = "Seed " + seed + ", " + configuration.dataDefinition.getChildren().size() + " reviewed: " + edits;
-            try {
-                staffEvent(EVENT_ACCEPT, update);
-                acceptedCount++;
-                edits.findProblems(task.getProcessData()).forEach(problem -> problems.add(name + problem + " in " + task.getProcessData()));
-            } catch (ResponseException e) {
-                if (!e.getMessage().contains("lassen sich nicht zusammen speichern") || !json(SharedListEdits.data()).equals(task.getProcessData())) {
-                    problems.add(name + e.getMessage());
+                var edits = new SharedListEdits(seed);
+                var result = reviewRandomly(seed, course, edits, problems);
+                direct = course == Course.Direct ? result : direct;
+                if (course != Course.Spread && course != Course.Unedited && !result.equals(direct)) {
+                    problems.add(name(seed, course, edits) + result + " instead of " + direct);
                 }
+                acceptedCounts.merge(course, result instanceof Map ? 1 : 0, Integer::sum);
             }
         }
         assertEquals("", String.join("\n", problems));
-        assertTrue(acceptedCount > count / 3, "Only " + acceptedCount + " accepted");
+        assertEquals(count, acceptedCounts.get(Course.Unedited));
+        // Most of the others contain two contradicting edits.
+        assertTrue(acceptedCounts.get(Course.Direct) > count / 3 && acceptedCounts.get(Course.Spread) > count / 2, acceptedCounts.toString());
+    }
+
+    private static boolean isInternal(long seed) {
+        return seed % 4 == 1;
+    }
+
+    private static String name(long seed, Course course, SharedListEdits edits) {
+        return "Seed " + seed + " " + course + ", " + edits;
+    }
+
+    /** @return the process data after the decision, or the message that stopped it */
+    private Object reviewRandomly(long seed, Course course, SharedListEdits edits, List<String> problems) throws Exception {
+        var fields = edits.randomFields();
+        var internal = isInternal(seed) ? fields.get(1) : null;
+        var reviewed = new ArrayList<>(fields);
+        reviewed.remove(internal);
+        // A group rates a list as a whole.
+        var group = seed % 3 == 0 ? reviewed.getFirst() : null;
+        if (group != null) {
+            reviewed.set(0, dynamic("firstGroup", "element.children", group));
+        }
+        if (course == Course.Reversed) {
+            Collections.reverse(reviewed);
+        }
+        // Another array appears with the other mode. A structure only sees the values of the fields before it.
+        var mode = reviewed.stream().map(BaseElement::getId).toList().indexOf("mode");
+        if (mode >= 0) {
+            reviewed.add(mode + 1, dynamic("switch", "[{...element.children[0], children: [{...element.children[0].children[0], destinationKey: ctx.effectiveValues.mode === 'addresses' ? 'addresses[*].city' : 'people[*].age'}]}]",
+                    list("switched", null, text("switchedText", "Wert", null))));
+        }
+        configuration.internalInformation = internal == null ? null : group("internal", internal);
+        startRounds(SharedListEdits.data(), reviewed);
+
+        var roundCount = switch (course) {
+            case Direct, Reversed -> 1;
+            case HandedOver, ByParticipant, Spread -> 3;
+            case Unedited -> 5;
+        };
+        for (var round = 1; ; round++) {
+            var isStaff = round % 2 == 1;
+            var isDecision = round == roundCount;
+            var view = isStaff ? null : participantView();
+            var update = isStaff ? staffView().data() : view.data();
+            var editRound = course == Course.ByParticipant ? 2 : 1;
+            edits.startTurn(course == Course.Spread || course != Course.Unedited && round == editRound);
+            for (var field : fields) {
+                var isActive = switch (course) {
+                    case Direct, Reversed, HandedOver, ByParticipant -> round == editRound;
+                    case Spread -> fields.indexOf(field) == round - 1 && (isStaff || field != internal);
+                    case Unedited -> false;
+                };
+                var isEdited = edits.edit(field, update, isActive);
+                if (field == group) {
+                    SharedListEdits.rate(update, configuration.dataDefinition.getChildren().stream().filter(other -> other.getId().equals("firstGroup")).findFirst().orElseThrow(), isEdited);
+                }
+            }
+            var name = name(seed, course, edits);
+            if (!isStaff) {
+                requireNothingHidden(problems, name, view.layout(), view.data(), deriveLikeTheController(view, update.clone()));
+            }
+            var nodeData = json(task.getNodeData());
+            try {
+                if (!isStaff) {
+                    answerOthers(configuration.dataDefinition.getChildren(), update);
+                    submitRandomEdits(update, () -> participantEvent(view, update));
+                } else if (isDecision) {
+                    return decideRandomly(edits, update, problems, name);
+                } else {
+                    update.putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Bitte prüfen");
+                    submitRandomEdits(update, () -> staffEvent(EVENT_REQUEST_CORRECTION, update));
+                }
+            } catch (ResponseException e) {
+                if (!e.getMessage().contains("lassen sich nicht zusammen speichern") || !json(SharedListEdits.data()).equals(task.getProcessData()) || !nodeData.equals(json(task.getNodeData()))) {
+                    problems.add(name + e.getMessage());
+                }
+                return "stopped";
+            }
+        }
+    }
+
+    /** Both decisions save the same data, which are the complete data with the edits. */
+    private Map<String, Object> decideRandomly(SharedListEdits edits, AuthoredElementValues update, List<String> problems, String name) throws Exception {
+        var nodeData = task.getNodeData();
+        var runtimeData = task.getRuntimeData();
+        var rejection = update.clone().putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Fehlt");
+        submitRandomEdits(rejection, () -> staffEvent(EVENT_REJECT, rejection));
+        var rejected = json(task.getProcessData());
+        task.setNodeData(nodeData).setRuntimeData(runtimeData).setProcessData(json(SharedListEdits.data()));
+        submitRandomEdits(update, () -> staffEvent(EVENT_ACCEPT, update));
+        var accepted = json(task.getProcessData());
+        edits.findProblems(accepted).forEach(problem -> problems.add(name + problem + " in " + accepted));
+        // The history also stores the original values with their IDs, but only shows the texts.
+        var shown = DataReviewState.from(task.getNodeData()).history().stream().flatMap(entry -> entry.changes().stream()).map(change -> change.oldText() + change.newText());
+        if (Stream.concat(Stream.of(task.getNodeData().get("data").toString()), shown).anyMatch(text -> text.contains(TableInputElement.RECORD_KEY))) {
+            problems.add(name + "shows internal keys");
+        }
+        if (!accepted.equals(rejected)) {
+            problems.add(name + "rejected with " + rejected + ", accepted with " + accepted);
+        }
+        return accepted;
+    }
+
+    /** The first attempt fails if another array appeared. The form then shows it. */
+    private void submitRandomEdits(AuthoredElementValues update, Executable event) throws Exception {
+        for (var attempt = 1; ; attempt++) {
+            try {
+                rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+                event.execute();
+                return;
+            } catch (ResponseException e) {
+                if (attempt > 1 || !e.getMessage().contains("jetzt andere Daten")) {
+                    throw e;
+                }
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    private static void requireNothingHidden(List<String> problems, String name, Object... responses) {
+        for (var response : responses) {
+            if (JsonMapperFactory.getInstance().writeValueAsString(response).contains(SharedListEdits.HIDDEN)) {
+                problems.add(name + "shows hidden data");
+            }
+        }
     }
 
     private static List<Map<?, ?>> withoutEmptyValues(Object records) {
