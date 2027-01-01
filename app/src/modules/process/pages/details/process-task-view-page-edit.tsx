@@ -570,6 +570,12 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
     useEffect(() => {
         const handleOnline = () => {
+            if (readOnly) {
+                // Only the current status can release the inputs. They are saved afterwards.
+                if (!submittingEvent) refresh({background: true});
+                return;
+            }
+
             if (!pendingOfflineRetryRef.current) {
                 return;
             }
@@ -582,7 +588,12 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         return () => {
             window.removeEventListener('online', handleOnline);
         };
-    }, [flushCurrentTaskInputData]);
+    }, [flushCurrentTaskInputData, readOnly, refresh, submittingEvent]);
+
+    // Nothing is saved while the inputs are read-only, so the connection can return before they are released.
+    useEffect(() => {
+        if (!readOnly && !submittingEvent && pendingOfflineRetryRef.current && navigator.onLine) void flushCurrentTaskInputData();
+    }, [readOnly, submittingEvent]);
 
     useEffect(() => {
         let cancelled = false;

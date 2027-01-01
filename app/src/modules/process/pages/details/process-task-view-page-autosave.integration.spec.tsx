@@ -536,10 +536,9 @@ describe('Task timestamps after autosave', () => {
         expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
         expect(input).toHaveAttribute('readonly');
         fireEvent.change(input, {target: {value: 'Late change'}});
-        await act(async () => {
-            window.dispatchEvent(new Event('online'));
-            await vi.advanceTimersByTimeAsync(5000);
-        });
+        // The reconnection asks for the status again at once and replaces the pending repetition.
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
         expect(input).toHaveValue('Payment request');
         expect(putView).toHaveBeenCalledOnce();
 
@@ -551,6 +550,38 @@ describe('Task timestamps after autosave', () => {
         expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
         expect(input).toHaveValue('Payment request');
         expect(input).not.toHaveAttribute('readonly');
+    });
+
+    it('saves an offline draft as soon as the status shows that the task is editable again', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.InProgress, {
+            events: [{label: 'Versenden', event: 'send'}],
+        });
+        const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+        getDetails.mockRejectedValue({status: 503, message: 'Unavailable', displayableToUser: false});
+        putView.mockRejectedValueOnce({status: 503, message: 'Unavailable', displayableToUser: false});
+        const input = screen.getByRole('textbox', {name: 'Betreff'});
+        fireEvent.change(input, {target: {value: 'Offline draft'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Versenden'}));
+            // All automatic repetitions of the status request fail as well.
+            await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(input).toHaveAttribute('readonly');
+        expect(putView).toHaveBeenCalledOnce();
+
+        online.mockReturnValue(true);
+        const reloaded = Promise.withResolvers<ProcessTaskDetailsPageItem>();
+        getDetails.mockReturnValueOnce(reloaded.promise).mockImplementation(async () => getSavedDetails());
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+        expect(input).toHaveAttribute('readonly');
+        expect(putView).toHaveBeenCalledOnce();
+
+        await act(async () => reloaded.resolve(getSavedDetails()));
+        expect(input).not.toHaveAttribute('readonly');
+        expect(putView).toHaveBeenCalledTimes(2);
+        expect(putView).toHaveBeenLastCalledWith(10, 20, {subject: literalAuthoredValue('Offline draft')}, []);
+        expect(screen.getByText('Eingaben wurden zwischengespeichert')).toBeInTheDocument();
     });
 
     it('lets people leave the page while the task is being executed after a lost response', async () => {
