@@ -2,7 +2,7 @@ import * as staffEvents from '../../../staff-events/hooks/use-staff-event';
 import {ProcessHistoryEventScope} from '../../enums/process-history-event-scope';
 import {type ProcessInstanceHistoryTasks} from '../../models/process-instance-history-tasks';
 import {type ProcessInstanceHistoryEvent} from '../../entities/process-instance-event-entity';
-import {act, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {ThemeProvider} from '@mui/material';
 import {BaseTheme} from '../../../../theming/base-theme';
@@ -1017,6 +1017,38 @@ describe('Process instance history preview', () => {
             expect(dialog).toHaveTextContent('1. Text mit KI erstellen · Aufgabe #42');
             expect(dialog).toHaveTextContent('Erste Anfrage');
             expect(dialog).not.toHaveTextContent('Zweite Anfrage');
+        });
+
+        it('ignores the data of an earlier attempt once another selection was made or the dialog was closed', async () => {
+            const first = {...task(41, 1, ProcessTaskStatus.Restarted), nodeData: {request: 'Erste Anfrage'}};
+            const second = {...task(42, 1, ProcessTaskStatus.Restarted), restartForTaskId: 41, nodeData: {request: 'Zweite Anfrage'}};
+            historyEvents.mockResolvedValue(page([
+                {...historyEvent(), id: 7, processInstanceTaskId: 41, title: 'Ergebnis unbekannt', details: {executionNotice: true}},
+                {...historyEvent(), id: 8, processInstanceTaskId: 42, title: 'Ergebnis unbekannt', details: {executionNotice: true}},
+            ]));
+            await renderHistory([node(1, 'Text mit KI erstellen')], [], [first, second, {...task(43, 1), restartForTaskId: 42}]);
+            await userEvent.click(screen.getByRole('button', {name: /^1\. Text mit KI erstellen:/}));
+            const [openFirst, openSecond] = screen.getAllByRole('button', {name: 'Elementdaten dieses Versuchs anzeigen'});
+            const retrieve = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve');
+
+            const replacedBySelection = Promise.withResolvers<ProcessInstanceTaskEntity>();
+            const replacedByClosing = Promise.withResolvers<ProcessInstanceTaskEntity>();
+            retrieve.mockReturnValueOnce(replacedBySelection.promise).mockResolvedValueOnce(second);
+            await userEvent.click(openFirst);
+            await userEvent.click(openSecond);
+            const dialog = await screen.findByRole('dialog', {name: 'Elementdaten'});
+            expect(dialog).toHaveTextContent('Zweite Anfrage');
+            await act(async () => replacedBySelection.resolve(first));
+            expect(dialog).toHaveTextContent('Zweite Anfrage');
+            expect(dialog).not.toHaveTextContent('Erste Anfrage');
+
+            // Closing the dialog ends a pending request as well.
+            retrieve.mockReturnValueOnce(replacedByClosing.promise);
+            fireEvent.click(openFirst);
+            await userEvent.keyboard('{Escape}');
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            await act(async () => replacedByClosing.resolve(first));
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         });
 
         it('keeps the notice and the request of a restarted attempt that has no replacement yet', async () => {

@@ -1,18 +1,19 @@
 package de.aivot.prosuna.backend.core.services;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.junit.jupiter.api.Timeout;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,30 +25,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(10)
 class ExternalRequestGuardTest {
     @Test
-    void sendsRequestsDirectlyWhileNoElementRunsOnTheThread() {
-        assertSame(Thread.currentThread(), ExternalRequestGuard.send(Thread::currentThread));
+    void handsRequestsOverDirectlyWhileNoElementRunsOnTheThread() {
+        assertSame(Thread.currentThread(), ExternalRequestGuard.dispatch(Thread::currentThread));
+        assertTrue(ExternalRequestGuard.gate().isOpen());
 
         try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
-            assertThrows(ExternalRequestGuard.RefusedException.class, () -> ExternalRequestGuard.send(Thread::currentThread));
+            assertFalse(ExternalRequestGuard.gate().isOpen());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> ExternalRequestGuard.dispatch(Thread::currentThread));
         }
 
-        assertSame(Thread.currentThread(), ExternalRequestGuard.send(Thread::currentThread));
+        assertSame(Thread.currentThread(), ExternalRequestGuard.dispatch(Thread::currentThread));
         ExternalRequestGuard.requireNoneRefused();
     }
 
-    /** The starter holds the instance lock, so it must return before the response arrives. */
+    /** Ending the task needs the same lock, so it must wait for a handoff that has started. The response can take longer. */
     @Test
-    void waitsForTheResponseAfterTheStarterHasReturned() throws Exception {
-        var starterReturns = new CountDownLatch(1);
+    void holdsTheLockUntilTheHandoffIsDoneAndNotUntilTheResponseArrives() throws Exception {
+        var lock = new ReentrantLock();
+        var ended = new AtomicBoolean();
+        var handsOver = new CountDownLatch(1);
+        var response = new CompletableFuture<String>();
         try (var ignored = ExternalRequestGuard.startWith(request -> {
-            request.run();
-            starterReturns.countDown();
-            return true;
+            lock.lock();
+            try {
+                if (ended.get()) return false;
+                request.run();
+                return true;
+            } finally {
+                lock.unlock();
+            }
         })) {
-            assertEquals("response", ExternalRequestGuard.send(() -> {
-                starterReturns.await();
-                return "response";
-            }));
+            var end = Thread.ofPlatform().start(() -> {
+                try {
+                    handsOver.await();
+                } catch (InterruptedException exception) {
+                    throw new AssertionError(exception);
+                }
+                lock.lock();
+                ended.set(true);
+                lock.unlock();
+            });
+
+            var handedOver = ExternalRequestGuard.dispatch(() -> {
+                handsOver.countDown();
+                while (!lock.hasQueuedThread(end)) {
+                    assertFalse(ended.get());
+                    Thread.sleep(1);
+                }
+                return response;
+            });
+
+            end.join();
+            assertFalse(handedOver.isDone());
+            response.complete("response");
+            assertEquals("response", handedOver.get());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> ExternalRequestGuard.dispatch(() -> "sent"));
         }
     }
 
@@ -60,10 +92,10 @@ class ExternalRequestGuardTest {
             request.run();
             return true;
         })) {
-            assertEquals(1, ExternalRequestGuard.send(sent::incrementAndGet));
+            assertEquals(1, ExternalRequestGuard.dispatch(sent::incrementAndGet));
             ExternalRequestGuard.requireNoneRefused();
             for (int i = 0; i < 2; i++) {
-                assertThrows(ExternalRequestGuard.RefusedException.class, () -> ExternalRequestGuard.send(sent::incrementAndGet));
+                assertThrows(ExternalRequestGuard.RefusedException.class, () -> ExternalRequestGuard.dispatch(sent::incrementAndGet));
                 assertThrows(ExternalRequestGuard.RefusedException.class, ExternalRequestGuard::requireNoneRefused);
             }
         }
@@ -73,27 +105,31 @@ class ExternalRequestGuardTest {
 
     /** Callers handle the exceptions of their client, so these must not arrive wrapped. */
     @Test
-    void failsLikeTheRequest() {
-        try (var ignored = ExternalRequestGuard.startWith(ExternalRequestGuardTest::start)) {
+    void failsLikeTheHandoffAndReleasesTheLock() throws Exception {
+        var released = new CountDownLatch(3);
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            request.run();
+            released.countDown();
+            return true;
+        })) {
             var checked = new IOException("checked");
-            assertSame(checked, assertThrows(IOException.class, () -> ExternalRequestGuard.send(() -> { throw checked; })));
+            assertSame(checked, assertThrows(IOException.class, () -> ExternalRequestGuard.dispatch(() -> { throw checked; })));
             var unchecked = new IllegalArgumentException("unchecked");
-            assertSame(unchecked, assertThrows(IllegalArgumentException.class, () -> ExternalRequestGuard.send(() -> { throw unchecked; })));
+            assertSame(unchecked, assertThrows(IllegalArgumentException.class, () -> ExternalRequestGuard.dispatch(() -> { throw unchecked; })));
             var error = new AssertionError("error");
-            assertSame(error, assertThrows(AssertionError.class, () -> ExternalRequestGuard.send(() -> { throw error; })));
+            assertSame(error, assertThrows(AssertionError.class, () -> ExternalRequestGuard.dispatch(() -> { throw error; })));
             ExternalRequestGuard.requireNoneRefused();
+            released.await();
         }
     }
 
     /** At shutdown, the listener interrupts elements that take too long. */
     @Test
-    void keepsAnInterruptForTheRequest() {
+    void keepsAnInterruptForTheClient() {
         try (var ignored = ExternalRequestGuard.startWith(ExternalRequestGuardTest::start)) {
             Thread.currentThread().interrupt();
-            assertThrows(InterruptedException.class, () -> ExternalRequestGuard.send(() -> {
-                new CountDownLatch(1).await();
-                return null;
-            }));
+            ExternalRequestGuard.dispatch(() -> "sent");
+            assertTrue(Thread.interrupted());
         }
     }
 
@@ -101,58 +137,9 @@ class ExternalRequestGuardTest {
     void failsIfTheTaskCannotBeChecked() {
         var failure = new IllegalArgumentException("The database is not available");
         try (var ignored = ExternalRequestGuard.startWith(request -> { throw failure; })) {
-            assertSame(failure, assertThrows(IllegalArgumentException.class, () -> ExternalRequestGuard.send(() -> "sent")));
+            assertSame(failure, assertThrows(IllegalArgumentException.class, () -> ExternalRequestGuard.dispatch(() -> "sent")));
             ExternalRequestGuard.requireNoneRefused();
         }
-    }
-
-    /** The starter releases the lock when it returns. Until then, staff cannot end the task. */
-    @Test
-    void keepsTheLockWhileTheSendingThreadWaitsForABusyCarrierThread() throws Exception {
-        var carriers = Runtime.getRuntime().availableProcessors();
-        var occupied = new CountDownLatch(carriers);
-        var busy = new AtomicBoolean(true);
-        var checked = new CountDownLatch(1);
-        var released = new CountDownLatch(1);
-        var sent = new CountDownLatch(1);
-        try (var ignored = ExternalRequestGuard.startWith(request -> {
-            var lockHolder = Thread.ofPlatform().start(() -> {
-                try {
-                    for (int i = 0; i < carriers; i++) {
-                        Thread.ofVirtual().start(() -> {
-                            occupied.countDown();
-                            while (busy.get()) Thread.onSpinWait();
-                        });
-                    }
-                    occupied.await();
-                } catch (InterruptedException exception) {
-                    throw new AssertionError(exception);
-                }
-                checked.countDown();
-                request.run();
-                released.countDown();
-            });
-            try {
-                lockHolder.join();
-            } catch (InterruptedException exception) {
-                throw new AssertionError(exception);
-            }
-            return true;
-        })) {
-            Thread.ofVirtual().start(ExternalRequestGuard.task(() -> {
-                sent.countDown();
-                return null;
-            }));
-        }
-        checked.await();
-        try {
-            assertFalse(released.await(200, TimeUnit.MILLISECONDS));
-            assertEquals(1, sent.getCount());
-        } finally {
-            busy.set(false);
-        }
-        sent.await();
-        released.await();
     }
 
     /** Some clients send a request on a thread of their own, e.g. the one for S3. */
@@ -166,34 +153,60 @@ class ExternalRequestGuardTest {
                  return true;
              })) {
             var gate = ExternalRequestGuard.gate();
-            var call = ExternalRequestGuard.<Void, RuntimeException>task(() -> {
-                ExternalRequestGuard.beforeDispatch();
+            var call = ExternalRequestGuard.<String, RuntimeException>task(() -> {
+                ExternalRequestGuard.dispatch(() -> "first");
                 ended.set(true);
-                ExternalRequestGuard.beforeDispatch();
-                return null;
+                return ExternalRequestGuard.dispatch(() -> "second");
             });
-            executor.submit(gate::pass).get();
+            assertEquals("sent", executor.submit(() -> gate.dispatch(() -> "sent")).get());
 
             executor.execute(call);
 
             assertInstanceOf(ExternalRequestGuard.RefusedException.class, assertThrows(ExecutionException.class, call::get).getCause());
             assertInstanceOf(ExternalRequestGuard.RefusedException.class,
-                    assertThrows(ExecutionException.class, () -> executor.submit(gate::pass).get()).getCause());
+                    assertThrows(ExecutionException.class, () -> executor.submit(() -> gate.dispatch(() -> "sent")).get()).getCause());
             assertThrows(ExternalRequestGuard.RefusedException.class, ExternalRequestGuard::requireNoneRefused);
             // The thread belongs to its pool again.
-            executor.submit(ExternalRequestGuard::beforeDispatch).get();
+            assertEquals("sent", executor.submit(() -> ExternalRequestGuard.dispatch(() -> "sent")).get());
         }
     }
 
-    /** A task created too late would not know its element, so nothing would check its requests. */
+    /** An element starts its call in a handoff, and the client it uses hands the request over itself. */
     @Test
-    void rejectsATaskThatIsCreatedWhileTheLockIsHeld() {
-        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
-            ExternalRequestGuard.withoutGate(() -> {
-                ExternalRequestGuard.beforeDispatch();
-                assertThrows(IllegalStateException.class, () -> ExternalRequestGuard.task(() -> "sent"));
+    void usesTheLockThatIsAlreadyHeldForTheThread() throws Exception {
+        var checks = new AtomicInteger();
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            checks.incrementAndGet();
+            request.run();
+            return true;
+        })) {
+            assertEquals("sent", ExternalRequestGuard.dispatch(() -> ExternalRequestGuard.dispatch(() -> "sent")));
+            assertEquals(1, checks.get());
+
+            // Another thread does not wait for the response within the handoff, so its requests need a check of their own.
+            var call = ExternalRequestGuard.dispatch(() -> {
+                var task = ExternalRequestGuard.task(() -> ExternalRequestGuard.dispatch(() -> "sent"));
+                Thread.ofVirtual().start(task);
+                return task;
             });
-            assertThrows(ExternalRequestGuard.RefusedException.class, ExternalRequestGuard::beforeDispatch);
+            assertEquals("sent", call.get());
+            assertEquals(3, checks.get());
+        }
+    }
+
+    /** The thread would wait for a lock that its own transaction can hold. */
+    @Test
+    void rejectsARequestWithinATransaction() {
+        var checks = new AtomicInteger();
+        try (var ignored = ExternalRequestGuard.startWith(request -> checks.incrementAndGet() > 0)) {
+            TransactionSynchronizationManager.setActualTransactionActive(true);
+            try {
+                assertThrows(IllegalStateException.class, () -> ExternalRequestGuard.dispatch(() -> "sent"));
+            } finally {
+                TransactionSynchronizationManager.setActualTransactionActive(false);
+            }
+            assertEquals(0, checks.get());
+            ExternalRequestGuard.requireNoneRefused();
         }
     }
 
@@ -206,15 +219,13 @@ class ExternalRequestGuardTest {
         var refused = new CompletableFuture<Boolean>();
         try (var ignored = withinElement ? ExternalRequestGuard.startWith(ExternalRequestGuardTest::start) : null) {
             var call = ExternalRequestGuard.<Void, RuntimeException>task(() -> {
-                ExternalRequestGuard.beforeDispatch();
-                sent.incrementAndGet();
+                ExternalRequestGuard.dispatch(sent::incrementAndGet);
                 try {
                     waits.countDown();
                     new CountDownLatch(1).await();
                 } catch (InterruptedException swallowed) {
                     try {
-                        ExternalRequestGuard.beforeDispatch();
-                        sent.incrementAndGet();
+                        ExternalRequestGuard.dispatch(sent::incrementAndGet);
                         refused.complete(false);
                     } catch (ExternalRequestGuard.RefusedException exception) {
                         refused.complete(true);
@@ -231,7 +242,7 @@ class ExternalRequestGuardTest {
             assertEquals(1, sent.get());
             // The task itself has not ended, so the element can still send other requests.
             ExternalRequestGuard.requireNoneRefused();
-            ExternalRequestGuard.beforeDispatch();
+            assertEquals(2, ExternalRequestGuard.dispatch(sent::incrementAndGet));
         }
     }
 

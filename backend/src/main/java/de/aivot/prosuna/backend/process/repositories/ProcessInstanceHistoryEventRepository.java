@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 public interface ProcessInstanceHistoryEventRepository extends JpaRepository<ProcessInstanceEventEntity, Long>, JpaSpecificationExecutor<ProcessInstanceEventEntity> {
@@ -22,6 +24,13 @@ public interface ProcessInstanceHistoryEventRepository extends JpaRepository<Pro
             @Nonnull Long instanceId, @Nonnull ProcessInstanceEventType eventType, @Nonnull Long id);
 
     long countByProcessInstanceTaskIdAndTitle(@Nullable Long taskId, @Nonnull String title);
+
+    @Nonnull
+    Optional<ProcessInstanceEventEntity> findFirstByProcessInstanceTaskIdOrderByIdDesc(@Nullable Long taskId);
+
+    @Nonnull
+    List<ProcessInstanceEventEntity> findAllByProcessInstanceTaskIdAndIdGreaterThanAndTitleIn(
+            @Nullable Long taskId, @Nonnull Long id, @Nonnull Collection<String> titles);
 
     @Nonnull
     Optional<ProcessInstanceEventEntity> findFirstByProcessInstanceIdAndEventTypeOrderByTimestampDescIdDesc(

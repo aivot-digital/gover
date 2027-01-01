@@ -14,8 +14,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public class ProcessNodeExecutionLogger {
@@ -156,6 +158,21 @@ public class ProcessNodeExecutionLogger {
 
     public long countLogged(@Nonnull String title) {
         return repository.countByProcessInstanceTaskIdAndTitle(processInstanceTaskId, title);
+    }
+
+    /** The last event of this task so far, to find out with {@link #eventsAfter} what has happened since. */
+    @Nullable
+    public Long latestEventId() {
+        return repository.findFirstByProcessInstanceTaskIdOrderByIdDesc(processInstanceTaskId)
+                .map(ProcessInstanceEventEntity::getId)
+                .orElse(null);
+    }
+
+    /** The events of this task with one of these titles that were recorded after the given one. */
+    @Nonnull
+    public List<ProcessInstanceEventEntity> eventsAfter(@Nullable Long eventId, @Nonnull Collection<String> titles) {
+        return eventId == null ? List.of()
+                : repository.findAllByProcessInstanceTaskIdAndIdGreaterThanAndTitleIn(processInstanceTaskId, eventId, titles);
     }
 
     public void logException(@Nonnull ProcessNodeExecutionException exception) {

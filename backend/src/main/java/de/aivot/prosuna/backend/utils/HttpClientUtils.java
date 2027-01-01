@@ -30,8 +30,7 @@ public final class HttpClientUtils {
                 .plus(request.timeout().orElseThrow(() -> new IllegalArgumentException("The request needs a timeout")));
 
         // The payment providers with a client of their own send all their requests here.
-        ExternalRequestGuard.beforeDispatch();
-        var future = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var future = ExternalRequestGuard.dispatch(() -> client.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
         try {
             return future.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

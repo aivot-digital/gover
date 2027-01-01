@@ -30,9 +30,6 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
 
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndRemovedAtIsNull(Long processInstanceId);
 
-    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndFileName(Long processInstanceId,
-                                                                                 String fileName);
-
     @Nonnull
     @Query("""
             SELECT attachment.key AS key, item.sizeInBytes AS sizeInBytes

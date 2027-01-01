@@ -135,13 +135,13 @@ class ProcessNodeExecutionInitContextTest {
         })) {
             assertEquals("answer", context((nodeData, call) -> call.run()).runExternalCall(
                     NODE_DATA, ProcessTaskExecutionStep.WaitingForResponse, SHORT, () -> {
-                        ExternalRequestGuard.beforeDispatch();
+                        ExternalRequestGuard.dispatch(() -> null);
                         return "answer";
                     }));
             var interrupted = new CountDownLatch(1);
             assertThrows(TimeoutException.class, () -> context((nodeData, call) -> call.run()).runExternalCall(
                     NODE_DATA, ProcessTaskExecutionStep.WaitingForResponse, SHORT, () -> {
-                        ExternalRequestGuard.beforeDispatch();
+                        ExternalRequestGuard.dispatch(() -> null);
                         return waitFor(interrupted);
                     }));
         }
@@ -158,8 +158,7 @@ class ProcessNodeExecutionInitContextTest {
                     NODE_DATA, ProcessTaskExecutionStep.WaitingForResponse, SHORT, () -> {
                         try {
                             while (true) {
-                                ExternalRequestGuard.beforeDispatch();
-                                events.add("sent");
+                                ExternalRequestGuard.dispatch(() -> events.add("sent"));
                                 try {
                                     new CountDownLatch(1).await();
                                 } catch (InterruptedException exception) {

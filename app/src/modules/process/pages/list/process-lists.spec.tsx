@@ -1,15 +1,18 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {render, screen, waitFor, fireEvent} from '@testing-library/react';
+import {act, render, screen, waitFor, fireEvent} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {MemoryRouter, useLocation, useNavigate} from 'react-router-dom';
 import {ProcessTaskList} from './process-task-list';
 import {ProcessInstanceListPage} from './process-instance-page';
 import {ProcessListApiService} from '../../services/process-list-api-service';
+import type {ProcessTaskListEntry} from '../../entities/process-list';
 import {ProcessListPage} from './process-list-page';
 import {ProcessDefinitionApiService} from '../../services/process-definition-api-service';
 import {ManualTriggerApiService} from '../../services/manual-trigger-api-service';
 import {Permission} from '../../../../data/permissions/permission';
 import {selectPermissions} from '../../../../slices/user-slice';
+import * as staffEvents from '../../../staff-events/hooks/use-staff-event';
+import {ProcessTaskStatus} from '../../enums/process-task-status';
 
 const mocks = vi.hoisted(() => ({
     api: {},
@@ -211,6 +214,30 @@ describe('Process lists', () => {
         await waitFor(() =>
             expect(fetch).toHaveBeenLastCalledWith(0, 12, 'deadline', 'ASC', expect.objectContaining({view: 'open'})),
         );
+    });
+
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the tasks while a listed one is executing and stops once none is left', async () => {
+        const recheck = vi.spyOn(staffEvents, 'useStaffRecheck');
+        const tasks = (status: ProcessTaskStatus) => ({
+            ...page,
+            content: [{id: 1, processInstanceId: 17, taskName: 'Text mit KI erstellen', assignedUserDeputies: [], status} as unknown as ProcessTaskListEntry],
+        });
+        const fetch = vi.spyOn(ProcessListApiService.prototype, 'tasks').mockResolvedValue(tasks(ProcessTaskStatus.Executing));
+        render(<MemoryRouter><ProcessTaskList instanceId={17}/></MemoryRouter>);
+        await waitFor(() => expect(recheck.mock.lastCall?.[0].enabled).toBe(true));
+        const calls = fetch.mock.calls.length;
+
+        // A response that a newer request has replaced is not displayed.
+        const outdated = Promise.withResolvers<ReturnType<typeof tasks>>();
+        fetch.mockReturnValueOnce(outdated.promise);
+        act(() => recheck.mock.lastCall?.[0].onRecheck());
+        fetch.mockResolvedValue(tasks(ProcessTaskStatus.Failed));
+        act(() => recheck.mock.lastCall?.[0].onRecheck());
+        await waitFor(() => expect(recheck.mock.lastCall?.[0].enabled).toBe(false));
+        expect(fetch).toHaveBeenCalledTimes(calls + 2);
+        await act(async () => outdated.resolve(tasks(ProcessTaskStatus.Executing)));
+        expect(recheck.mock.lastCall?.[0].enabled).toBe(false);
     });
 
     it('shows all tasks and assignments in an instance, preserving its scope', async () => {

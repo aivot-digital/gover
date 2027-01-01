@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
@@ -52,7 +51,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class ProcessInstanceAttachmentService implements ReadEntityService<ProcessInstanceAttachmentEntity, UUID>,
@@ -62,6 +64,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private static final Duration DELETION_RETRY_DELAY = Duration.ofMinutes(5);
     /** An attempt decides about its attachments right after storing them, so this only applies if that never happens. */
     private static final Duration STAGED_LIFETIME = Duration.ofDays(1);
+    /** The storage may be the reason why the file could not be stored, so the element must not wait for it again. */
+    private static final Duration CLEANUP_LIMIT = Duration.ofMinutes(1);
 
     private final ProcessInstanceAttachmentRepository processInstanceAttachmentRepository;
     @Nullable
@@ -259,7 +263,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         }
         // JPA merge may return a different instance and does not copy transient metadata.
         savedEntity.setSizeInBytes(doc.getSizeInBytes());
-        logAttachmentCreationEvent(savedEntity);
+        // The event names the key, so the one of a staged attachment follows with its publication.
+        if (savedEntity.getDeletionDueAt() == null) {
+            logAttachmentCreationEvent(savedEntity);
+        }
         return savedEntity;
     }
 
@@ -310,19 +317,23 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             return;
         }
+        // The task can have ended, which must not keep the file. Another thread does not check the task.
+        var deletion = new FutureTask<Void>(() -> {
+            storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+            return null;
+        });
         try {
             // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
-            if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
-                // The task can have ended, which must not keep the file.
-                ExternalRequestGuard.withoutGate(() -> {
-                    try {
-                        storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
-                    } catch (ResponseException exception) {
-                        throw new IllegalStateException(exception);
-                    }
-                });
+            if (processInstanceAttachmentRepository.existsById(attachment.getKey())) {
+                return;
             }
-        } catch (RuntimeException exception) {
+            Thread.ofVirtual().name("attachment-cleanup").start(deletion);
+            deletion.get(CLEANUP_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException exception) {
+            // The deletion goes on without this thread.
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException | RuntimeException exception) {
+            deletion.cancel(true);
             logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
         }
     }
@@ -372,10 +383,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         return page;
     }
 
+    /** Leaves out attachments that are staged or being deleted, because nobody may use their files. */
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentEntity> retrieve(@Nonnull UUID key) throws ResponseException {
-        var attachment = processInstanceAttachmentRepository.findById(key);
+        var attachment = processInstanceAttachmentRepository.findById(key)
+                .filter(entity -> entity.getDeletionDueAt() == null);
         attachment.ifPresent(entity -> populateFileSizes(List.of(entity)));
         return attachment;
     }
@@ -383,18 +396,10 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentEntity> retrieve(@Nonnull Specification<ProcessInstanceAttachmentEntity> specification) throws ResponseException {
-        var attachment = processInstanceAttachmentRepository.findOne(specification);
+        var attachment = processInstanceAttachmentRepository.findOne(specification)
+                .filter(entity -> entity.getDeletionDueAt() == null);
         attachment.ifPresent(entity -> populateFileSizes(List.of(entity)));
         return attachment;
-    }
-
-    @Nonnull
-    public List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndFileName(@Nonnull Long processInstanceId,
-                                                                                         @Nonnull String fileName) {
-        var attachments = processInstanceAttachmentRepository
-                .findAllByProcessInstanceIdAndFileName(processInstanceId, fileName);
-        populateFileSizes(attachments);
-        return attachments;
     }
 
     @Nonnull
@@ -518,12 +523,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     }
 
     /**
-     * Shows the attachments that an attempt of an element outside the transaction has stored. Call this in the
-     * transaction that accepts its result, so both become visible together.
+     * Shows the attachments that an attempt of an element outside the transaction has stored, and records their
+     * creation. Call this in the transaction that accepts its result, so both become visible together.
      */
     public void publishAttachmentsOfAttempt(@Nonnull ProcessInstanceTaskEntity task) {
-        findStagedAttachments(task).forEach(attachment ->
-                processInstanceAttachmentRepository.save(attachment.setRemovedAt(null).setDeletionDueAt(null)));
+        findStagedAttachments(task).forEach(attachment -> logAttachmentCreationEvent(
+                processInstanceAttachmentRepository.save(attachment.setRemovedAt(null).setDeletionDueAt(null))));
     }
 
     /** Only staged attachments are due in the future; uploads that were removed are due at once. */

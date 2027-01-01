@@ -29,6 +29,7 @@ import io.minio.messages.DeleteRequest;
 import io.minio.messages.Item;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import okhttp3.OkHttpClient;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
@@ -47,6 +48,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
     private static final String PRECONDITION_FAILED_ERROR_CODE = "PreconditionFailed";
     // S3 answers a request header it does not support with this code.
     private static final String NOT_IMPLEMENTED_ERROR_CODE = "NotImplemented";
+    private static final int MAX_OBJECT_KEY_BYTES = 1024;
     private static final String WRITABLE_CHECK_OBJECT_PREFIX = "permissions-check-temp-";
     private static final String WRITABLE_CHECK_FAILED_MESSAGE = "Fehler beim Überprüfen der Schreibberechtigung im S3-kompatiblen Speicher.";
     private static final String CONNECTION_FAILED_MESSAGE = "Die Verbindung zum S3-kompatiblen Speicher konnte nicht hergestellt werden.";
@@ -672,6 +674,16 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
 
     @Nonnull
     @Override
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
+        if (pathFromRoot.substring(1).getBytes(StandardCharsets.UTF_8).length > MAX_OBJECT_KEY_BYTES) {
+            throw new StorageException("Der Pfad %s ist für den S3-kompatiblen Speicher zu lang. Kürzen Sie den Namen der Datei oder der Ordner.",
+                    StringUtils.quote(pathFromRoot));
+        }
+        return pathFromRoot;
+    }
+
+    @Nonnull
+    @Override
     public StorageDocument storeDocument(@Nonnull Config config, @Nonnull String path, @Nonnull InputStream data, @Nonnull StorageItemMetadata metadata) throws StorageException {
         var mimeType = knownExtensionsService
                 .determineMimeType(path)
@@ -925,10 +937,11 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             throw new StorageException(invalidBucketName);
         }
 
-        return new S3Client(getClient(config));
+        var httpClient = S3Client.newHttpClient();
+        return new S3Client(getClient(config, httpClient), httpClient);
     }
 
-    MinioClient getClient(@Nonnull Config config) throws StorageException {
+    MinioClient getClient(@Nonnull Config config, @Nonnull OkHttpClient httpClient) throws StorageException {
         var invalidEndpoint = describeInvalidEndpoint(config.endpoint);
         if (invalidEndpoint != null) {
             throw new StorageException(invalidEndpoint);
@@ -958,7 +971,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 .builder()
                 .endpoint(config.endpoint)
                 .credentials(config.accessKey, storageSecretKey)
-                .httpClient(S3Client.newHttpClient())
+                .httpClient(httpClient)
                 .build();
         // MinIO waits up to 5 minutes by default. The limits apply to each network operation, not to a whole transfer.
         var connectTimeout = TimeUnit.SECONDS.toMillis(httpServiceProperties.getConnectionTimeoutSeconds());

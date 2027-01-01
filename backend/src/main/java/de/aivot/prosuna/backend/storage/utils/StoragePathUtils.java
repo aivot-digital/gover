@@ -13,6 +13,10 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 public final class StoragePathUtils {
+    /** The index stores no longer names of files and folders. */
+    private static final int MAX_NAME_LENGTH = 255;
+    private static final int MAX_PATH_LENGTH = 2048;
+
     private StoragePathUtils() {
     }
 
@@ -37,7 +41,7 @@ public final class StoragePathUtils {
     /**
      * Returns the path under which the provider will store a file with this normalized path. Refuses a path that still
      * contains a percent sign: every later request decodes the path again, so the stored file could neither be indexed
-     * nor opened.
+     * nor opened. The lengths are checked here as well, because a provider can replace one character of a name by several.
      */
     @Nonnull
     public static String resolveDocumentPath(@Nonnull StorageProviderDefinition<?> definition,
@@ -46,7 +50,18 @@ public final class StoragePathUtils {
         if (resolvedPath.contains("%")) {
             throw new StorageException("Der Pfad %s darf kein Prozentzeichen enthalten.", StringUtils.quote(resolvedPath));
         }
+        for (var name : resolvedPath.split("/")) {
+            if (name.length() > MAX_NAME_LENGTH) throw nameTooLong(name);
+        }
+        if (resolvedPath.length() > MAX_PATH_LENGTH) {
+            throw new StorageException("Der Pfad darf höchstens %d Zeichen lang sein: %s", MAX_PATH_LENGTH, StringUtils.quote(resolvedPath));
+        }
         return resolvedPath;
+    }
+
+    @Nonnull
+    public static StorageException nameTooLong(@Nonnull String name) {
+        return new StorageException("Der Name %s ist für den Speicheranbieter zu lang. Kürzen Sie den Namen der Datei oder des Ordners.", StringUtils.quote(name));
     }
 
     @Nonnull

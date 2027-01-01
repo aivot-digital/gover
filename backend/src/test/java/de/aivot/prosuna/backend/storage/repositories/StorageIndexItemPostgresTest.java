@@ -23,6 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +65,21 @@ class StorageIndexItemPostgresTest {
         assertEquals(21L, stored.getSizeInBytes());
         assertEquals("Erika", stored.getMetadata().get("author"));
         assertEquals("application/pdf", stored.getMimeType());
+    }
+
+    /** The entity stays in the persistence context, so only a query of its own shows the change of another transaction. */
+    @Test
+    void theVersionOfAProviderIsReadFromTheDatabase() {
+        jdbc.update("""
+                insert into storage_providers (id, storage_provider_definition_key, storage_provider_definition_version, name, description, type, lock_version)
+                values (-2, 'test', 1, 'Test', '', 0, 3)
+                """);
+        var providers = new JpaRepositoryFactory(em).getRepository(StorageProviderRepository.class);
+        assertEquals(3L, providers.findById(-2).orElseThrow().getLockVersion());
+        jdbc.update("update storage_providers set lock_version = 4 where id = -2");
+
+        assertEquals(Optional.of(4L), providers.findLockVersionForShare(-2));
+        assertEquals(Optional.empty(), providers.findLockVersionForShare(-3));
     }
 
     private static StorageIndexItemEntity item(Long size, String mimeType, String author, Instant updated) {

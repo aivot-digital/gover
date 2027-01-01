@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -37,6 +38,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -318,6 +320,49 @@ class ProcessInstanceAttachmentServiceTest {
 
         assertEquals(1234L, service.retrieve(attachment.getKey()).orElseThrow().getSizeInBytes());
         verifyNoInteractions(storageService);
+    }
+
+    /** A time in the future marks a file whose result is not accepted yet, a time in the past one that is being deleted. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, -1})
+    void retrieve_LeavesOutAttachmentsThatAreDueForDeletion(int dueInHours) throws Exception {
+        var now = Instant.now();
+        var attachment = attachment().setKey(UUID.randomUUID()).setRemovedAt(now).setDeletionDueAt(now.plus(Duration.ofHours(dueInHours)));
+        Specification<ProcessInstanceAttachmentEntity> specification = (root, query, builder) -> null;
+        when(attachmentRepository.findById(attachment.getKey())).thenReturn(Optional.of(attachment));
+        when(attachmentRepository.findOne(specification)).thenReturn(Optional.of(attachment));
+
+        assertEquals(Optional.empty(), service.retrieve(attachment.getKey()));
+        assertEquals(Optional.empty(), service.retrieve(specification));
+    }
+
+    /** An upload field can still refer to this file again until its task ends. */
+    @Test
+    void retrieve_ReturnsAnUploadThatWasOnlyRemovedFromItsField() throws Exception {
+        var attachment = attachment().setKey(UUID.randomUUID()).setRemovedAt(Instant.now());
+        when(attachmentRepository.findById(attachment.getKey())).thenReturn(Optional.of(attachment));
+
+        assertSame(attachment, service.retrieve(attachment.getKey()).orElseThrow());
+    }
+
+    @Test
+    void create_LogsTheCreationOfAStagedAttachmentWithItsPublication() throws Exception {
+        when(attachmentRepository.findTaskStatus(9L)).thenReturn(Optional.of(ProcessTaskStatus.Executing));
+
+        var staged = service.create(attachment());
+
+        assertNotNull(staged.getDeletionDueAt());
+        verifyNoInteractions(eventRepository);
+
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndDeletionDueAtAfter(eq(9L), any())).thenReturn(List.of(staged));
+        service.publishAttachmentsOfAttempt(new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L));
+
+        assertNull(staged.getRemovedAt());
+        assertNull(staged.getDeletionDueAt());
+        var eventCaptor = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(eventRepository).save(eventCaptor.capture());
+        assertEquals("Anlage erstellt", eventCaptor.getValue().getTitle());
+        assertEquals(staged.getKey(), eventCaptor.getValue().getDetails().get("attachmentKey"));
     }
 
     @Test

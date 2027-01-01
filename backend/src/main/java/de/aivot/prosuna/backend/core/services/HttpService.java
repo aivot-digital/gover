@@ -9,7 +9,6 @@ import de.aivot.prosuna.backend.utils.MultipartUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.boot.http.client.HttpRedirects;
@@ -21,7 +20,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.ResourceAccessException;
@@ -29,15 +27,11 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -47,18 +41,11 @@ import java.util.stream.Collectors;
 @Primary
 @Service
 public class HttpService {
-    private static final Consumer<HttpClient.Builder> HTTP_1_1 = builder -> builder.version(HttpClient.Version.HTTP_1_1);
     // The largest array the JVM reliably allocates.
     private static final int MAX_RESPONSE_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
-    private static final int MAX_REDIRECTS = 4;
-    private static final Set<Integer> REDIRECT_STATUS_CODES = Set.of(301, 302, 303, 307, 308);
-    private static final Set<String> HEADERS_OF_ONE_ORIGIN = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-
-    static {
-        HEADERS_OF_ONE_ORIGIN.addAll(Set.of("Authorization", "Cookie", "Origin", "Referer", "Host"));
-    }
 
     private final HttpClientSettings settings;
+    private final GuardedHttpClient redirectingClient;
     private final RestClient httpClient;
     private final RestClient httpClientWithoutRedirects;
 
@@ -69,17 +56,28 @@ public class HttpService {
 
     protected HttpService(@Nonnull HttpClientSettings settings) {
         this.settings = settings;
-        this.httpClient = restClient(clientHttpRequestFactory(settings));
-        this.httpClientWithoutRedirects = restClient(clientHttpRequestFactory(settings.withRedirects(HttpRedirects.DONT_FOLLOW)));
+        this.redirectingClient = jdkClient(settings, true);
+        this.httpClient = restClient(redirectingClient);
+        this.httpClientWithoutRedirects = restClient(jdkClient(settings, false));
     }
 
-    /** The gate comes last, when the headers and the body are ready. */
     @Nonnull
-    private static RestClient restClient(@Nonnull ClientHttpRequestFactory requestFactory) {
+    private static GuardedHttpClient jdkClient(@Nonnull HttpClientSettings settings, boolean followRedirects) {
+        var builder = new JdkHttpClientBuilder().withCustomizer(client -> client.version(HttpClient.Version.HTTP_1_1));
+        // The request factory applies the read timeout, which the client does not know.
+        var transportSettings = settings.withReadTimeout(null).withRedirects(HttpRedirects.DONT_FOLLOW);
+        return new GuardedHttpClient(() -> builder.build(transportSettings), followRedirects);
+    }
+
+    @Nonnull
+    private RestClient restClient(@Nonnull HttpClient client) {
+        var requestFactory = new JdkClientHttpRequestFactory(client);
+        if (settings.readTimeout() != null) {
+            requestFactory.setReadTimeout(settings.readTimeout());
+        }
         return RestClient
                 .builder()
                 .requestFactory(requestFactory)
-                .defaultRequest(spec -> spec.httpRequest(request -> ExternalRequestGuard.beforeDispatch()))
                 .build();
     }
 
@@ -94,13 +92,6 @@ public class HttpService {
                 .withConnectTimeout(Duration.ofSeconds(httpConfig.getConnectionTimeoutSeconds()))
                 .withReadTimeout(Duration.ofSeconds(httpConfig.getReadTimeoutSeconds()));
         return addressFilter == null ? settings : settings.withInetAddressFilter(addressFilter);
-    }
-
-    static ClientHttpRequestFactory clientHttpRequestFactory(HttpClientSettings settings) {
-        return ClientHttpRequestFactoryBuilder
-                .jdk()
-                .withHttpClientCustomizer(HTTP_1_1)
-                .build(settings);
     }
 
     // region HTTP-Get
@@ -400,9 +391,10 @@ public class HttpService {
      * @param clientCertificate the key material for servers that require a client certificate (mutual TLS), or
      *                          {@code null}
      * @param onRedirect        runs before each redirect is followed, so the caller knows that a server has already
-     *                          answered. {@code null} for requests with a client certificate or secrets in headers: only
-     *                          Authorization and Cookie are dropped when a redirect leads to another origin, everything
-     *                          else would be sent there. Without following, the redirect is the response.
+     *                          answered. {@code null} for requests with a client certificate or secrets in headers. When a
+     *                          redirect leads to another origin, {@link GuardedHttpClient} drops only the standard
+     *                          headers for credentials and would send everything else there. Without following, the
+     *                          redirect is the response.
      * @throws HttpResponseTooLargeException if the response is larger than {@code maxResponseBytes}
      */
     @Nonnull
@@ -414,70 +406,15 @@ public class HttpService {
                                           @Nullable SslBundle clientCertificate,
                                           @Nullable Runnable onRedirect) throws HttpConnectionException {
         if (clientCertificate == null) {
-            return exchangeWithRedirects(httpClientWithoutRedirects, method, uri, body, headers, maxResponseBytes, onRedirect);
+            var client = onRedirect == null ? httpClientWithoutRedirects : restClient(redirectingClient.onRedirect(onRedirect));
+            return exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
         }
 
         // The JDK client takes its key material when it is built, so a client certificate needs a client of its own.
         // shortcut: one client per call; cache clients per certificate if calls with certificates become frequent.
-        var certificateSettings = settings.withRedirects(HttpRedirects.DONT_FOLLOW).withSslBundle(clientCertificate);
-        try (var jdkClient = new JdkHttpClientBuilder()
-                .withCustomizer(HTTP_1_1)
-                .build(certificateSettings.withReadTimeout(null))) {
-            var requestFactory = new JdkClientHttpRequestFactory(jdkClient);
-            if (certificateSettings.readTimeout() != null) {
-                requestFactory.setReadTimeout(certificateSettings.readTimeout());
-            }
-            return exchangeWithRedirects(restClient(requestFactory), method, uri, body, headers, maxResponseBytes, onRedirect);
+        try (var certificateClient = jdkClient(settings.withSslBundle(clientCertificate), onRedirect != null).onRedirect(onRedirect)) {
+            return exchangeWithinLimit(restClient(certificateClient), method, uri, body, headers, maxResponseBytes);
         }
-    }
-
-    /** Follows redirects by the rules of the JDK client, which does not tell whether a request failed after a redirect. */
-    @Nonnull
-    private static ResponseEntity<byte[]> exchangeWithRedirects(@Nonnull RestClient client,
-                                                                @Nonnull HttpMethod method,
-                                                                @Nonnull URI uri,
-                                                                @Nullable Object body,
-                                                                @Nullable HttpServiceHeaders headers,
-                                                                long maxResponseBytes,
-                                                                @Nullable Runnable onRedirect) throws HttpConnectionException {
-        var response = exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
-        for (int redirects = 0; onRedirect != null && redirects < MAX_REDIRECTS; redirects++) {
-            var target = redirectTarget(uri, response);
-            if (target == null) break;
-            onRedirect.run();
-
-            var status = response.getStatusCode().value();
-            if (status == 303 || (status < 303 && method == HttpMethod.POST)) {
-                method = HttpMethod.GET;
-                body = null;
-            }
-            if (headers != null && !(target.getScheme().equalsIgnoreCase(uri.getScheme())
-                    && target.getRawAuthority().equals(uri.getRawAuthority()))) {
-                var allowedHeaders = HttpServiceHeaders.create();
-                headers.forEach((name, value) -> {
-                    if (!HEADERS_OF_ONE_ORIGIN.contains(name)) allowedHeaders.with(name, value);
-                });
-                headers = allowedHeaders;
-            }
-            uri = target;
-            response = exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
-        }
-        return response;
-    }
-
-    /** The address to follow, or {@code null} if the response is no redirect or would leave HTTPS. */
-    @Nullable
-    private static URI redirectTarget(@Nonnull URI uri, @Nonnull ResponseEntity<byte[]> response) throws HttpConnectionException {
-        var location = response.getHeaders().getFirst(HttpHeaders.LOCATION);
-        if (location == null || !REDIRECT_STATUS_CODES.contains(response.getStatusCode().value())) return null;
-        try {
-            var target = uri.resolve(location);
-            if (!uri.getScheme().equalsIgnoreCase(target.getScheme()) && !"https".equalsIgnoreCase(target.getScheme())) return null;
-            if (target.getHost() != null) return target;
-        } catch (IllegalArgumentException ignored) {
-            // Not kept as the cause: its message quotes the URL, which can hold credentials.
-        }
-        throw new HttpConnectionException(new ProtocolException("The server redirected to an invalid URL."));
     }
 
     @Nonnull

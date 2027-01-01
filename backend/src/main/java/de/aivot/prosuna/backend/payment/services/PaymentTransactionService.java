@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.payment.services;
 
 import de.aivot.prosuna.backend.audit.services.AuditService;
 import de.aivot.prosuna.backend.audit.services.ScopedAuditService;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -175,11 +174,11 @@ public class PaymentTransactionService implements
         XBezahldienstePaymentTransaction xBezahldienstePaymentTransaction;
         try {
             try {
-                xBezahldienstePaymentTransaction = ExternalRequestGuard.send(() -> paymentProviderDefinition.initiatePayment(
+                xBezahldienstePaymentTransaction = paymentProviderDefinition.initiatePayment(
                         paymentProviderEntity,
                         derivedConfiguration,
                         paymentRequest
-                ));
+                );
             } catch (RestClientException | FilteredHostException e) {
                 // The HTTP client reports a missing answer like this. The provider may have created the payment anyway.
                 throw new PaymentException(e, "Die Verbindung zum Zahlungsdienstleister ist fehlgeschlagen oder er hat nicht rechtzeitig geantwortet.");

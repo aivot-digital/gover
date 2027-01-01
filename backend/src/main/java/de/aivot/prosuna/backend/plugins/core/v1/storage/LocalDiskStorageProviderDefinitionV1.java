@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -19,6 +20,7 @@ import de.aivot.prosuna.backend.storage.models.StorageItem;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -26,11 +28,13 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedList;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 @Component
 public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefinition<LocalDiskStorageProviderDefinitionV1.Config> {
@@ -286,7 +290,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var folderToCreatePathReal = getSecurePath(config.getRealRootPath(), pathFromRoot);
 
         try {
-            Files.createDirectories(folderToCreatePathReal);
+            ExternalRequestGuard.dispatch(() -> Files.createDirectories(folderToCreatePathReal));
             return withFileAttributes(new StorageFolder(
                     toSuffixWithSlash(toPrefixWithSlash(pathFromRoot)),
                     folderToCreatePathReal.getFileName().toString(),
@@ -585,9 +589,14 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
 
     @Nonnull
     @Override
-    public String resolveDocumentPath(@Nonnull String pathFromRoot) {
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
         var fileNameIndex = pathFromRoot.lastIndexOf('/') + 1;
-        return pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+        var resolvedPath = pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+        for (var name : resolvedPath.split("/")) {
+            // File systems limit the bytes of a name, and folders keep their umlauts.
+            if (name.getBytes(StandardCharsets.UTF_8).length > 255) throw StoragePathUtils.nameTooLong(name);
+        }
+        return resolvedPath;
     }
 
     @Nonnull
@@ -604,9 +613,17 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var sanitizedFilename = sanitizeFilename(documentPathReal.getFileName().toString());
         var sanitizedDocumentPathReal = parentDirectoryReal.resolve(sanitizedFilename);
 
-        // Write the data to the file
+        // Write the data to another file first. If writing fails or is given up, no partial file remains and the
+        // previous one is kept. Another upload to the same path can neither be mixed up with this one nor be deleted.
+        var partialDocumentPathReal = parentDirectoryReal.resolve(".upload-" + UUID.randomUUID());
         try {
-            Files.copy(data, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.copy(data, partialDocumentPathReal);
+                ExternalRequestGuard.dispatch(() ->
+                        Files.move(partialDocumentPathReal, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING));
+            } finally {
+                Files.deleteIfExists(partialDocumentPathReal);
+            }
             var relativePathFromRoot = config.getRealRootPath().relativize(sanitizedDocumentPathReal).toString();
             relativePathFromRoot = toPrefixWithSlash(relativePathFromRoot);
             var attributes = readFileAttributes(sanitizedDocumentPathReal);

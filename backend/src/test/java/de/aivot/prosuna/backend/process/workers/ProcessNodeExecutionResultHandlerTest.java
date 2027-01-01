@@ -2098,6 +2098,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 savedTasks.add(entity);
                 yield entity;
             }
+            case "findById" -> Optional.empty();
             default -> null;
         });
     }
@@ -2326,7 +2327,8 @@ class ProcessNodeExecutionResultHandlerTest {
                                  ProcessInstanceTaskEntity processInstanceTask,
                                  ProcessNodeEntity currentNode,
                                  ProcessNodeDefinition provider,
-                                 boolean isReassignment) {
+                                 boolean isReassignment,
+                                 Set<String> handledUserIds) {
             sendCount++;
             lastAssignedUserId = assignedUser.getId();
             lastReassignment = isReassignment;

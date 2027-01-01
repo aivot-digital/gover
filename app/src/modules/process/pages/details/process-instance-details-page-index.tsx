@@ -19,7 +19,9 @@ import {type StatusTablePropsItem} from '../../../../components/status-table/sta
 import {useGenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
 import {type ProcessInstanceDetails} from '../../entities/process-instance-details';
 import {ProcessInstanceStatusLabels} from '../../enums/process-instance-status';
+import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
+import {useStaffRecheck} from '../../../staff-events/hooks/use-staff-event';
 import {ProcessAssignee} from '../../components/process-assignee';
 import {ProcessInstanceLockAlert} from '../../components/process-instance-lock-alert';
 import {ProcessInstanceDeadlineValue} from '../../components/process-instance-deadline-value';
@@ -46,6 +48,11 @@ import {ProcessTaskDeadlineValue} from '../../components/process-task-deadline-v
 export function ProcessInstanceDetailsPageIndex() {
     const sectionId = useId();
     const {item, refresh} = useGenericDetailsPageContext<ProcessInstanceDetails, undefined>();
+    // Losing the backend that runs the task can also lose the event about its end.
+    useStaffRecheck({
+        enabled: item?.activeTasks.some((task) => task.status === ProcessTaskStatus.Executing) ?? false,
+        onRecheck: () => refresh({background: true}),
+    });
     const canReadProcess = useHasProcessPermission(item?.instance.processId, Permission.PROCESS_DEFINITION_READ);
     const [eventState, setEventState] = useState<{
         item: ProcessInstanceDetails;

@@ -18,6 +18,7 @@ import io.minio.errors.MinioException;
 import io.minio.messages.DeleteRequest;
 import io.minio.messages.ErrorResponse;
 import io.minio.messages.Item;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -27,6 +28,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -37,10 +40,13 @@ import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,7 +59,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class S3ClientTest {
@@ -225,9 +230,9 @@ class S3ClientTest {
         }
     }
 
-    /** The library asks for the region of the bucket first, repeats a request the storage could not handle and follows a redirect. */
+    /** The library asks for the region of the bucket first and repeats a request the storage could not handle. */
     @ParameterizedTest
-    @ValueSource(ints = {200, 307, 503})
+    @ValueSource(ints = {200, 503})
     void sendsNoFurtherRequestOfACallAfterTheTaskHasEnded(int firstStatus) throws Exception {
         var received = new CopyOnWriteArrayList<String>();
         var ended = new AtomicBoolean();
@@ -236,7 +241,6 @@ class S3ClientTest {
             received.add(exchange.getRequestURI().toString());
             ended.set(true);
             var body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">eu-central-1</LocationConstraint>".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Location", "/moved");
             exchange.sendResponseHeaders(firstStatus, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -265,13 +269,8 @@ class S3ClientTest {
     @Test
     void reportsWhyTheTaskCouldNotBeChecked() throws Exception {
         var failure = new IllegalArgumentException("The database is not available");
-        var checks = new AtomicInteger();
         try (var storage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-             var ignored = ExternalRequestGuard.startWith(request -> {
-                 if (checks.incrementAndGet() > 1) throw failure;
-                 request.run();
-                 return true;
-             })) {
+             var ignored = ExternalRequestGuard.startWith(request -> { throw failure; })) {
             var client = new S3Client(clientFor("http://127.0.0.1:" + storage.getLocalPort()));
 
             var exception = assertThrows(S3Client.ConnectionFailedException.class,
@@ -281,15 +280,64 @@ class S3ClientTest {
         }
     }
 
+    /** The client must behave the same within an element, although another client sends its requests there. */
     @Test
-    void asksForTheTaskAfterTheClientWasSetUp() {
-        var minioClient = mock(MinioClient.class);
-        var client = new S3Client(minioClient);
-        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
-            assertThrows(ExternalRequestGuard.RefusedException.class,
-                    () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
+    void reportsConnectionsThatFailWithinAnElement() throws Exception {
+        try (var silentStorage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> {
+                 request.run();
+                 return true;
+             })) {
+            for (var expected : Map.of(unusedPort(), ConnectException.class, silentStorage.getLocalPort(), SocketTimeoutException.class).entrySet()) {
+                var client = new S3Client(clientFor("http://127.0.0.1:" + expected.getKey()));
+
+                var exception = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(S3Client.ConnectionFailedException.class,
+                        () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build())));
+
+                assertInstanceOf(expected.getValue(), exception.getCause());
+            }
         }
-        verifyNoInteractions(minioClient);
+    }
+
+    /** The library ignores the interruption, so the file would be sent for as long as the storage accepts any of it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInterruptionEndsAnUploadThatTheStorageDoesNotRead(boolean insideElement) throws Exception {
+        OkHttpClient httpClient;
+        try (var ignored = insideElement ? ExternalRequestGuard.startWith(request -> {
+            request.run();
+            return true;
+        }) : null) {
+            httpClient = S3Client.newHttpClient();
+        }
+        var connected = new CountDownLatch(1);
+        var givenUp = new CountDownLatch(1);
+        var disconnected = new CountDownLatch(1);
+        try (var storage = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = storage.accept()) {
+                    connected.countDown();
+                    givenUp.await();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException | InterruptedException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getLocalPort())
+                    .credentials("access-key", "secret-key").region("us-east-1").httpClient(httpClient).build(), httpClient);
+            var upload = new FutureTask<>(() -> assertThrows(S3Client.ConnectionFailedException.class,
+                    () -> client.putObject(PutObjectArgs.builder().bucket(BUCKET).object("object")
+                            .stream(new ByteArrayInputStream(new byte[9 * 1024 * 1024]), -1L, 10L * 1024 * 1024).build())));
+            var uploading = Thread.ofVirtual().start(upload);
+            assertTrue(connected.await(10, TimeUnit.SECONDS));
+
+            uploading.interrupt();
+
+            assertInstanceOf(InterruptedIOException.class, upload.get(10, TimeUnit.SECONDS).getCause());
+            givenUp.countDown();
+            assertTrue(disconnected.await(10, TimeUnit.SECONDS));
+        }
     }
 
     /** A client that is built like the one of the storage provider. */

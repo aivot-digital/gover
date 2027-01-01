@@ -108,8 +108,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
 
     private static final String METADATA_ATTRIBUTES_PREFIX = "meta__attributes";
     private static final String REMAINS_AT_TARGET = "Bereits angelegte Ordner und gespeicherte Dateien bleiben am Ziel.";
-    // Only ends calls that hang: neither writing to the virus scanner nor reading a WebDAV file has a limit of its own.
-    // At 1 Mbit/s, storing a file of 100 MB, the default upload limit, takes about a quarter of an hour.
+    // Only ends calls that hang, e.g. while a WebDAV file is read. It exceeds the limit of the storage service for
+    // checking and storing a file, whose error then reaches the history.
     private static final Duration FILE_LIMIT = Duration.ofHours(1);
 
     private final TemplateRenderService templateRenderService;
@@ -590,14 +590,9 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
                     );
                 } catch (InterruptedException | TimeoutException e) {
                     if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                    throw new ProcessNodeExecutionExceptionUnknown(
-                            e,
-                            "Das Speichern der Anlage %s beim Speicheranbieter %d wurde %s. Die Datei kann trotzdem gespeichert worden sein. %s",
-                            StringUtils.quote(file.attachment().getFileName()),
-                            row.storageProviderId(),
-                            e instanceof TimeoutException ? "nach %d Minuten abgebrochen".formatted(FILE_LIMIT.toMinutes()) : "unterbrochen",
-                            REMAINS_AT_TARGET
-                    ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+                    throw storingAborted(row, file, e, e instanceof TimeoutException
+                            ? "nach %d Minuten abgebrochen".formatted(FILE_LIMIT.toMinutes())
+                            : "unterbrochen");
                 } catch (ProcessNodeExecutionExceptionTaskConflict | RuntimeException e) {
                     // This file was not started, so without an earlier one nothing is at the target, not even a folder.
                     if (storagePaths.isEmpty()) throw e;
@@ -654,6 +649,8 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
             );
         } catch (StorageService.StorageProviderChangedException e) {
             throw storageProviderChanged(row, file, e);
+        } catch (StorageService.StoringAbortedException e) {
+            throw storingAborted(row, file, e, "abgebrochen, weil es zu lange gedauert hat");
         } catch (ExternalRequestGuard.RefusedException e) {
             throw endedBeforeAllFilesWereStored();
         } catch (IOException | ResponseException | RuntimeException e) {
@@ -673,6 +670,18 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
     }
 
     @Nonnull
+    private static ProcessNodeExecutionException storingAborted(@Nonnull TargetRow row, @Nonnull TargetFile file, @Nonnull Exception cause, @Nonnull String end) {
+        return new ProcessNodeExecutionExceptionUnknown(
+                cause,
+                "Das Speichern der Anlage %s beim Speicheranbieter %d wurde %s. Die Datei kann trotzdem gespeichert worden sein. %s",
+                StringUtils.quote(file.attachment().getFileName()),
+                row.storageProviderId(),
+                end,
+                REMAINS_AT_TARGET
+        ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+    }
+
+    @Nonnull
     private static ProcessNodeExecutionException endedBeforeAllFilesWereStored() {
         var message = "Die Aufgabe wurde beendet, bevor alle Anlagen gespeichert waren. " + REMAINS_AT_TARGET;
         return new ProcessNodeExecutionExceptionTaskConflict(message, message).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
@@ -683,7 +692,7 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
     private static ProcessNodeExecutionException storageProviderChanged(@Nonnull TargetRow row, @Nonnull TargetFile file, @Nonnull Exception cause) {
         return new ProcessNodeExecutionExceptionUnknown(
                 cause,
-                "Der Speicheranbieter %s (ID %d) wurde während der Ablage geändert. Die Anlage %s und alle folgenden Anlagen wurden deshalb nicht gespeichert. %s",
+                "Der Speicheranbieter %s (ID %d) wurde während der Ablage geändert. Die Ablage wurde deshalb bei der Anlage %s abgebrochen, alle folgenden Anlagen wurden nicht gespeichert. %s",
                 StringUtils.quote(row.storageProvider().getName()),
                 row.storageProviderId(),
                 StringUtils.quote(file.attachment().getFileName()),

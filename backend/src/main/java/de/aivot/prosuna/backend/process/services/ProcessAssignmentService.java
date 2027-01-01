@@ -43,6 +43,8 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 
 @Service
 public class ProcessAssignmentService {
+    /** Title of the event for every change of a task's assignment by staff. */
+    public static final String TASK_ASSIGNMENT_CHANGED_TITLE = "Zuweisung der Aufgabe geändert";
     private static final List<String> INSTANCE_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ);
     private static final List<String> TASK_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final PermissionService permissions;
@@ -325,7 +327,7 @@ public class ProcessAssignmentService {
                         assignedUserId,
                         null,
                         null,
-                        "Zuweisung der Aufgabe geändert",
+                        TASK_ASSIGNMENT_CHANGED_TITLE,
                         ProcessHistoryInterventions.details(),
                         message
                 );

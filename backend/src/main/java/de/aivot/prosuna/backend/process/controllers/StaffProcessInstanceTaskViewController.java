@@ -31,6 +31,7 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.services.*;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
 import de.aivot.prosuna.backend.process.workers.ProcessWorker;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
@@ -48,6 +49,8 @@ import tools.jackson.core.JacksonException;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -302,6 +305,13 @@ public class StaffProcessInstanceTaskViewController {
             throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
+            // The task stays open, so staff must know before the next attempt that the external action may have taken place.
+            if (e instanceof ProcessNodeExecutionException failure && ProcessHistoryExecutionNotices.isNotice(failure.getHistoryDetails())) {
+                throw ResponseException.conflictWithDetails(
+                        Objects.requireNonNullElse(failure.getHistoryMessage(), failure.getMessage()),
+                        Map.of("reason", "check_before_repetition")
+                );
+            }
             throw ResponseException.internalServerError(e);
         }
 

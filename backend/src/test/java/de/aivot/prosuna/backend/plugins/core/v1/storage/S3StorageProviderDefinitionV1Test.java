@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import com.sun.net.httpserver.HttpServer;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
@@ -34,6 +35,7 @@ import io.minio.errors.MinioException;
 import io.minio.messages.DeleteResult;
 import io.minio.messages.ErrorResponse;
 import io.minio.messages.Item;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -48,7 +50,9 @@ import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ConnectException;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
@@ -64,6 +68,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -182,7 +187,7 @@ class S3StorageProviderDefinitionV1Test {
             config.endpoint = "http://127.0.0.1:" + silentStorage.getLocalPort();
             config.accessKey = "access-key";
             config.secretKeySecret = UUID.randomUUID().toString();
-            var client = provider.getClient(config);
+            var client = provider.getClient(config, S3Client.newHttpClient());
 
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(Exception.class,
                     () -> client.bucketExists(BucketExistsArgs.builder().bucket("bucket").build())));
@@ -816,26 +821,39 @@ class S3StorageProviderDefinitionV1Test {
     /** The file is at the target, so its details still belong into the result and the storage index. */
     @Test
     void readsWhatAnUploadHasCreatedAlthoughTheTaskHasEndedMeanwhile() throws Exception {
-        var client = mock(MinioClient.class);
-        var uploaded = new AtomicBoolean();
-        when(client.putObject(any(PutObjectArgs.class))).thenAnswer(call -> {
-            uploaded.set(true);
-            return null;
+        var received = new CopyOnWriteArrayList<String>();
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.createContext("/", exchange -> {
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            received.add(exchange.getRequestMethod());
+            exchange.getResponseHeaders().add("ETag", "\"1\"");
+            exchange.getResponseHeaders().add("Last-Modified", "Fri, 01 Jan 2027 10:00:00 GMT");
+            if (exchange.getRequestMethod().equals("HEAD")) exchange.getResponseHeaders().add("Content-Length", "7");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
         });
-        var details = mock(StatObjectResponse.class);
-        when(details.size()).thenReturn(7L);
-        when(details.userMetadata()).thenReturn(new Http.Headers(Map.of()));
-        when(client.statObject(any(StatObjectArgs.class))).thenReturn(details);
-        var provider = new ClientOnlyS3StorageProviderDefinitionV1(client);
+        storage.start();
+        var provider = new S3StorageProviderDefinitionV1(mock(SecretService.class), mock(KnownExtensionsService.class),
+                mock(StorageProviderRepository.class), new HttpServiceProperties()) {
+            @Override
+            MinioClient getClient(Config config, OkHttpClient httpClient) {
+                return MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getAddress().getPort())
+                        .credentials("access-key", "secret-key").region("us-east-1").httpClient(httpClient).build();
+            }
+        };
 
         try (var ignored = ExternalRequestGuard.startWith(request -> {
-            if (uploaded.get()) return false;
+            if (received.contains("PUT")) return false;
             request.run();
             return true;
         })) {
             assertEquals(7L, provider.storeDocument(createConfig(), "/datei.txt", new ByteArrayInputStream(new byte[7]), StorageItemMetadata.empty()).getSizeInBytes());
             assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.retrieveDocument(createConfig(), "/datei.txt"));
+        } finally {
+            storage.stop(0);
         }
+
+        assertEquals(List.of("PUT", "HEAD"), received);
     }
 
     private static final String INVALID_BUCKET_NAME = "Der Bucket-Name „%s“ ist kein gültiger S3-Bucket-Name. ";
@@ -1121,7 +1139,7 @@ class S3StorageProviderDefinitionV1Test {
         }
 
         @Override
-        MinioClient getClient(Config config) {
+        MinioClient getClient(Config config, OkHttpClient httpClient) {
             return client;
         }
 
@@ -1152,7 +1170,7 @@ class S3StorageProviderDefinitionV1Test {
         }
 
         @Override
-        MinioClient getClient(Config config) {
+        MinioClient getClient(Config config, OkHttpClient httpClient) {
             return client;
         }
     }

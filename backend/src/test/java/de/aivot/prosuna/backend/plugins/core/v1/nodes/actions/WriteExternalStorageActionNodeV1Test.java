@@ -70,7 +70,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -718,6 +720,28 @@ class WriteExternalStorageActionNodeV1Test {
         verify(index).insertIfAbsent(argThat(item -> "/Rabatt 50_.pdf".equals(item.getPathFromRoot())));
     }
 
+    /** The provider can lengthen names, so a name that fits at first must not fail after the earlier files were stored. */
+    @Test
+    void init_StoresNothingIfALaterNameIsTooLongForTheProvider(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        var index = useLocalDisk(root);
+
+        for (var tooLong : Map.of(
+                "ue".repeat(126) + "-1.pdf", attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/", true, "ü".repeat(126)),
+                "ü".repeat(128), attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/" + "ü".repeat(128) + "/")
+        ).entrySet()) {
+            var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class, () -> node.init(context(configuration(
+                    attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/eins/"), tooLong.getValue()))));
+
+            assertEquals("Eintrag 2: Der Name „" + tooLong.getKey() + "“ ist für den Speicheranbieter zu lang. "
+                    + "Kürzen Sie den Namen der Datei oder des Ordners.", exception.getMessage());
+        }
+        try (var files = Files.list(root)) {
+            assertEquals(List.of(), files.toList());
+        }
+        verify(index, never()).insertIfAbsent(any());
+    }
+
     /** The result of the element is lost, so only the recorded path shows staff which file exists. */
     @Test
     void init_RecordsThePathOfTheStoredFileIfItsIndexEntryCannotBeSaved(@TempDir Path root) throws Exception {
@@ -755,12 +779,52 @@ class WriteExternalStorageActionNodeV1Test {
                 attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, secondFolder)), recorded)));
 
         assertMayRemainAtTarget("Der Speicheranbieter „Ziel“ (ID 77) wurde während der Ablage geändert. "
-                + "Die Anlage „b.pdf“ und alle folgenden Anlagen wurden deshalb nicht gespeichert.", exception);
+                + "Die Ablage wurde deshalb bei der Anlage „b.pdf“ abgebrochen, alle folgenden Anlagen wurden nicht gespeichert.", exception);
         assertTrue(Files.isRegularFile(Path.of(root + "/alt" + firstFolder + "a.pdf")));
         assertFalse(Files.exists(root.resolve("neu")));
         try (var files = Files.walk(root)) {
             assertEquals(1, files.filter(Files::isRegularFile).count());
         }
+    }
+
+    /** The file already lies at the previous place, so an entry for it would be wrong. */
+    @Test
+    void init_StopsIfTheProviderChangesDuringAnUpload(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"), attachment("b.pdf", 2, 11, "/source/b.pdf"));
+        var index = useLocalDisk(root.resolve("alt"));
+        when(index.insertIfAbsent(any())).thenAnswer(call -> {
+            when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(
+                    localDiskProvider(root.resolve("neu")).setLockVersion(2L)));
+            when(storageProviderRepository.findLockVersionForShare(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(2L));
+            return 1;
+        });
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/")), new ArrayList<>())));
+
+        assertMayRemainAtTarget("Der Speicheranbieter „Ziel“ (ID 77) wurde während der Ablage geändert. "
+                + "Die Ablage wurde deshalb bei der Anlage „a.pdf“ abgebrochen, alle folgenden Anlagen wurden nicht gespeichert.", exception);
+        assertTrue(Files.isRegularFile(root.resolve("alt/a.pdf")));
+        assertFalse(Files.exists(root.resolve("alt/b.pdf")));
+        assertFalse(Files.exists(root.resolve("neu")));
+    }
+
+    /** The storage service gives up before the limit of the element. */
+    @Test
+    void init_AsksToCheckTheTargetIfTheStorageServiceGivesUp(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        useLocalDisk(root);
+        ReflectionTestUtils.setField(storageService, "storeLimit", Duration.ofMillis(200));
+        doAnswer(call -> {
+            Thread.sleep(Duration.ofMinutes(1));
+            return null;
+        }).when((AVService) ReflectionTestUtils.getField(storageService, "avService")).testFile(any(InputStream.class), anyString());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/")), new ArrayList<>())));
+
+        assertMayRemainAtTarget("Das Speichern der Anlage „a.pdf“ beim Speicheranbieter 77 wurde abgebrochen, weil es zu lange gedauert hat. "
+                + "Die Datei kann trotzdem gespeichert worden sein.", exception);
     }
 
     /** Runs the element with the real storage service and the real provider. Only the database stands in. */
@@ -770,6 +834,7 @@ class WriteExternalStorageActionNodeV1Test {
         when(storageProviderDefinitionService.retrieveProviderDefinition(STORAGE_PROVIDER_DEFINITION_KEY, STORAGE_PROVIDER_DEFINITION_VERSION))
                 .thenReturn(Optional.of(localDisk));
         when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(localDiskProvider(root).setLockVersion(1L)));
+        when(storageProviderRepository.findLockVersionForShare(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(1L));
         var configurations = mock(StorageProviderConfigurationService.class);
         when(configurations.mapToConfig(any(), eq(localDisk))).thenAnswer(call -> {
             var config = new LocalDiskStorageProviderDefinitionV1.Config();
@@ -778,8 +843,10 @@ class WriteExternalStorageActionNodeV1Test {
         });
         var index = mock(StorageIndexItemRepository.class);
         when(index.insertIfAbsent(any())).thenReturn(1);
+        var transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         var realStorageService = spy(new StorageService(storageProviderRepository, storageProviderDefinitionService, configurations, index,
-                mock(AssetRepository.class), mock(KnownExtensionsService.class), mock(AVService.class), mock(PlatformTransactionManager.class),
+                mock(AssetRepository.class), mock(KnownExtensionsService.class), mock(AVService.class), transactionManager,
                 DataSize.ofMegabytes(1)));
         doAnswer(call -> new ByteArrayInputStream(new byte[1])).when(realStorageService).getDocumentContent(eq(11), anyString());
         storageService = realStorageService;

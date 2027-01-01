@@ -294,12 +294,14 @@ class PaymentTransactionServiceTest {
     }
 
     @Test
-    void doesNotAskTheProviderOnceTheTaskHasEnded() throws Exception {
+    void storesNoErrorIfTheTaskEndsBeforeTheProviderIsAsked() throws Exception {
+        when(definition.initiatePayment(any(), any(), any()))
+                .thenAnswer(call -> ExternalRequestGuard.dispatch(() -> providerResponse(XBezahldienstStatus.INITIAL)));
+
         try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
             assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.initiate(provider, preparedTransaction()));
         }
 
-        verify(definition, never()).initiatePayment(any(), any(), any());
         verifyNoInteractions(repository);
     }
 

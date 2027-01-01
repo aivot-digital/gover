@@ -15,10 +15,10 @@ import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 
-const staff = vi.hoisted(() => ({refresh: () => {}}));
+const staff = vi.hoisted(() => ({refresh: () => {}, recheck: {enabled: false, onRecheck: () => {}}}));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
-    useStaffRecheck: () => {},
     useStaffEvent: ({onEvent}: {onEvent: () => void}) => { staff.refresh = onEvent; },
+    useStaffRecheck: (options: typeof staff.recheck) => { staff.recheck = options; },
 }));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
@@ -110,6 +110,20 @@ describe('Task edit tab availability', () => {
         getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Running}});
         await act(async () => staff.refresh());
         expect(getEditTab()).toHaveAttribute('aria-disabled', 'false');
+    });
+
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the task while it is executing and stops once it has ended', async () => {
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        expect(staff.recheck.enabled).toBe(true);
+        await act(async () => staff.recheck.onRecheck());
+        expect(getDetails).toHaveBeenCalledTimes(2);
+        expect(staff.recheck.enabled).toBe(true);
+
+        getDetails.mockResolvedValue({...details, task: {...details.task, status: ProcessTaskStatus.Failed}});
+        await act(async () => staff.recheck.onRecheck());
+        expect(getDetails).toHaveBeenCalledTimes(3);
+        expect(staff.recheck.enabled).toBe(false);
     });
 
     it('honors denied access even if the parallel permission request failed first', async () => {
