@@ -290,6 +290,23 @@ class FitConnectSendJsonActionNodeV1Test {
         }
     }
 
+    /** The first PUT can have been accepted although its reply was lost, so the rejection of its repetition does not settle the delivery. */
+    @Test
+    void asksToCheckTheDeliveryIfTheRepetitionAfterALostReplyIsAnsweredWithNotFound() throws Exception {
+        var fixture = fixture();
+        try (var server = new FitConnectServer(FitConnectServer.LOST_REPLY, 404)) {
+            when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenAnswer(invocation -> FitConnectSendJsonActionNodeV1
+                    .createHttpService(() -> {}).put(server.url(), Map.of("Content-Type", "application/json"), "{}", Void.class));
+
+            var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class,
+                    () -> fixture.node().init(context(validConfig("TEST"), new ProcessExecutionData())));
+
+            assertEquals(List.of("PUT", "PUT"), server.requests);
+            assertTrue(ProcessHistoryExecutionNotices.isNotice(exception.getHistoryDetails()));
+            assertTrue(exception.getMessage().endsWith("Die Einreichung kann trotzdem zugestellt worden sein. Prüfen Sie den Versandstand, bevor Sie die Aufgabe erneut ausführen."));
+        }
+    }
+
     /** The SDK waits at least 350 ms before its first repetition and ignores that its thread was interrupted. */
     @ParameterizedTest(name = "within an element: {0}")
     @ValueSource(booleans = {true, false})
@@ -328,6 +345,9 @@ class FitConnectSendJsonActionNodeV1Test {
 
     /** Answers with the given status codes one after another and keeps the last one. */
     private static final class FitConnectServer implements AutoCloseable {
+        /** Closes the connection instead of answering. */
+        private static final int LOST_REPLY = 0;
+
         private final List<String> requests = new CopyOnWriteArrayList<>();
         private final AtomicBoolean taskEnded = new AtomicBoolean();
         private final HttpServer server;
@@ -341,7 +361,8 @@ class FitConnectSendJsonActionNodeV1Test {
                 userAgent = exchange.getRequestHeaders().getFirst("User-Agent");
                 exchange.getRequestBody().readAllBytes();
                 onRequest.run();
-                exchange.sendResponseHeaders(statusCodes[Math.min(requests.size(), statusCodes.length) - 1], -1);
+                var statusCode = statusCodes[Math.min(requests.size(), statusCodes.length) - 1];
+                if (statusCode != LOST_REPLY) exchange.sendResponseHeaders(statusCode, -1);
                 exchange.close();
             });
             server.start();
@@ -411,7 +432,7 @@ class FitConnectSendJsonActionNodeV1Test {
         var fixture = fixture();
         var cause = new FitConnectSenderException(
                 "Could not load internal resource with private details",
-                new RestApiException("Resource does not exist.", 404)
+                new RestApiException("Resource does not exist.", 404, "GET", "https://private.example/destinations", null)
         );
         when(fixture.onlineService().send(any(OutgoingSubmission.class))).thenThrow(cause);
 
@@ -434,6 +455,7 @@ class FitConnectSendJsonActionNodeV1Test {
                 Arguments.of(new RestApiException("Network error", new IOException("private client details"), "PUT", url), true),
                 // The SDK repeats the request after a lost answer, so the first attempt may have been accepted.
                 Arguments.of(new RestApiException("private client details", 409, "PUT", url, null), true),
+                Arguments.of(new RestApiException("private client details", 404, "PUT", url, null), true),
                 Arguments.of(new FitConnectSenderException("Authentifizierung fehlgeschlagen: private client details",
                         new RestApiException("private client details", 401, "POST", url, null)), false)
         );

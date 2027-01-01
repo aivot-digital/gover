@@ -391,7 +391,8 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
         } catch (Exception e) {
             // If the task ended before the submission was handed in, there is nothing to check.
             if (!handedIn.get()) ExternalRequestGuard.requireNoneRefused();
-            if (hasRestCause(e, RestApiException::isNotFound)) {
+            // Only a PUT hands in the submission. The SDK repeats it, so even its rejection can follow a delivery.
+            if (hasRestCause(e, error -> error.isNotFound() && !"PUT".equals(error.getMethod()))) {
                 throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                         e,
                         "Eine für den FIT-Connect-Versand benötigte Ressource wurde nicht gefunden. Empfänger-Zustellpunkt: „%s“. Umgebung: „%s“.",
@@ -399,7 +400,6 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                         environmentName
                 );
             }
-            // Only a PUT hands in the submission. The SDK repeats it, so even its rejection can follow a delivery.
             if (hasRestCause(e, error -> error.isClientError() && !"PUT".equals(error.getMethod()))) {
                 throw new ProcessNodeExecutionExceptionUnknown(
                         e,
