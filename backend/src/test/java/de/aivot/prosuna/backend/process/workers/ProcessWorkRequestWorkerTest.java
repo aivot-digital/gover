@@ -27,6 +27,7 @@ import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionListener;
 import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.amqp.autoconfigure.RabbitAutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.LifecycleAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -713,7 +714,7 @@ class ProcessWorkRequestWorkerTest {
     @Test
     void shutdownWaitsForTheListenersLongerThanForOtherParts() {
         new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(LifecycleAutoConfiguration.class))
+                .withConfiguration(AutoConfigurations.of(LifecycleAutoConfiguration.class, RabbitAutoConfiguration.class))
                 .withUserConfiguration(SlowListener.class)
                 .withPropertyValues("spring.lifecycle.timeout-per-shutdown-phase=50ms")
                 .run(context -> {
@@ -726,11 +727,6 @@ class ProcessWorkRequestWorkerTest {
     @Configuration(proxyBeanMethods = false)
     static class SlowListener implements SmartLifecycle {
         private final AtomicBoolean stopped = new AtomicBoolean();
-
-        @Bean
-        static RabbitListenerEndpointRegistry listeners() {
-            return new RabbitListenerEndpointRegistry();
-        }
 
         @Bean
         static SmartInitializingSingleton shutdownPhase(DefaultLifecycleProcessor lifecycle, RabbitListenerEndpointRegistry listeners) {
@@ -749,7 +745,7 @@ class ProcessWorkRequestWorkerTest {
         @Override public void start() {}
         @Override public void stop() {}
         @Override public boolean isRunning() { return !stopped.get(); }
-        @Override public int getPhase() { return listeners().getPhase(); }
+        @Override public int getPhase() { return new RabbitListenerEndpointRegistry().getPhase(); }
     }
 
     private ProcessTaskHandoffInvitation invitation() {
