@@ -284,6 +284,21 @@ class AuthoredTargetHttpServiceTest {
         assertEquals(2, redirects.get());
     }
 
+    /** The limit protects the memory, and nothing keeps the body of a redirect that is followed. */
+    @Test
+    void request_ShouldApplyTheLimitOnlyToTheResponseItReturns() throws Exception {
+        server.createContext("/moved", exchange -> {
+            exchange.getResponseHeaders().add("Location", exchange.getRequestURI().getQuery());
+            respond(exchange, 302, new byte[(int) LIMIT * 2], false);
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        assertArrayEquals("ok".getBytes(StandardCharsets.UTF_8), get(service, "/moved?/ok").getBody());
+        assertEquals(2, requests.get());
+        assertThrows(HttpResponseTooLargeException.class, () -> get(service, "/moved?/large"));
+        assertThrows(HttpResponseTooLargeException.class, () -> get(service, "/moved?/ok", null, false));
+    }
+
     private URI uri(String path) {
         return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
     }
