@@ -3067,6 +3067,13 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
         assertEquals(ProcessInstanceStatus.Running, instanceStatus(id));
 
+        if (failure.equals("message")) {
+            // The payment exists already, so this time the message is the only external action.
+            assertAdvisesStaff(failureOf(send(id)), CHECK_EXTERNAL_ACTION);
+            assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+            verify(communication, times(2)).sendMessageToEmail(anyString(), any());
+        }
+
         reset(communication);
         slow.staffCall = context -> requestPayment.run(context).setCommunicationRequest(message);
         if (!outcomeKnown) {
@@ -3492,6 +3499,23 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, commits.failing.get());
         assertEquals(0, commits.remaining.get());
         assertEquals(2, slow.runs.get());
+        verify(communication, times(1)).sendMessageToEmail(anyString(), any());
+    }
+
+    /** An element that uses a payment requested before starts no call of its own, but the action sends the message again. */
+    @Test
+    void unstoredMessageWithoutAnExternalCallAdvisesStaff() throws Exception {
+        slow.staffCall = context -> {
+            commits.failCommits(Thread.currentThread(), 3, () -> {});
+            return paymentRequested();
+        };
+        var id = staffTask();
+
+        assertAdvisesStaff(failureOf(send(id)), CHECK_EXTERNAL_ACTION);
+
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertNotice(id, "Nachricht trotz Fehler versendet", "noch einmal versendet");
+        assertEquals(0, slow.calls.get());
         verify(communication, times(1)).sendMessageToEmail(anyString(), any());
     }
 
