@@ -153,6 +153,8 @@ public class StorageSyncService {
             failureMessage = e.getMessage();
         }
 
+        // Uploads also lock the index entries before the provider. Without this, the entries would be written at the commit.
+        storageIndexItemRepository.flush();
         var current = storageProviderRepository
                 .findByIdForUpdate(storageProvider.getId())
                 .orElse(null);

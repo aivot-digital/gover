@@ -25,6 +25,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -734,16 +735,23 @@ public class StorageService {
      */
     private boolean writeIndex(@Nonnull StorageProviderEntity provider, @Nonnull BooleanSupplier write) {
         var checksProvider = !TransactionSynchronizationManager.isActualTransactionActive();
-        return Boolean.TRUE.equals(transaction.execute(status -> {
-            if (!write.getAsBoolean()) return false;
-            // A synchronization also locks the index entries first and the provider last.
-            if (checksProvider && !Objects.equals(
-                    storageProviderRepository.findLockVersionForShare(provider.getId()).orElse(null), provider.getLockVersion())) {
-                status.setRollbackOnly();
-                return false;
-            }
-            return true;
-        }));
+        try {
+            return Boolean.TRUE.equals(transaction.execute(status -> {
+                if (!write.getAsBoolean()) return false;
+                // A synchronization also locks the index entries first and the provider last.
+                if (checksProvider && !Objects.equals(
+                        storageProviderRepository.findLockVersionForShare(provider.getId()).orElse(null), provider.getLockVersion())) {
+                    status.setRollbackOnly();
+                    return false;
+                }
+                return true;
+            }));
+        } catch (PessimisticLockingFailureException exception) {
+            if (!checksProvider) throw exception;
+            // Deleting a provider locks it before its index entries, so one of the two can fail with a deadlock. The
+            // caller reads the provider again and then reports that it no longer exists.
+            return false;
+        }
     }
 
     @Nullable
