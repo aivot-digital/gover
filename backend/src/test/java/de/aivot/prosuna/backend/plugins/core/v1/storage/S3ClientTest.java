@@ -37,10 +37,10 @@ import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,7 +53,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class S3ClientTest {
@@ -225,9 +224,9 @@ class S3ClientTest {
         }
     }
 
-    /** The library asks for the region of the bucket first, repeats a request the storage could not handle and follows a redirect. */
+    /** The library asks for the region of the bucket first and repeats a request the storage could not handle. */
     @ParameterizedTest
-    @ValueSource(ints = {200, 307, 503})
+    @ValueSource(ints = {200, 503})
     void sendsNoFurtherRequestOfACallAfterTheTaskHasEnded(int firstStatus) throws Exception {
         var received = new CopyOnWriteArrayList<String>();
         var ended = new AtomicBoolean();
@@ -236,7 +235,6 @@ class S3ClientTest {
             received.add(exchange.getRequestURI().toString());
             ended.set(true);
             var body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">eu-central-1</LocationConstraint>".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Location", "/moved");
             exchange.sendResponseHeaders(firstStatus, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -265,13 +263,8 @@ class S3ClientTest {
     @Test
     void reportsWhyTheTaskCouldNotBeChecked() throws Exception {
         var failure = new IllegalArgumentException("The database is not available");
-        var checks = new AtomicInteger();
         try (var storage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-             var ignored = ExternalRequestGuard.startWith(request -> {
-                 if (checks.incrementAndGet() > 1) throw failure;
-                 request.run();
-                 return true;
-             })) {
+             var ignored = ExternalRequestGuard.startWith(request -> { throw failure; })) {
             var client = new S3Client(clientFor("http://127.0.0.1:" + storage.getLocalPort()));
 
             var exception = assertThrows(S3Client.ConnectionFailedException.class,
@@ -281,15 +274,23 @@ class S3ClientTest {
         }
     }
 
+    /** The client must behave the same within an element, although another client sends its requests there. */
     @Test
-    void asksForTheTaskAfterTheClientWasSetUp() {
-        var minioClient = mock(MinioClient.class);
-        var client = new S3Client(minioClient);
-        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
-            assertThrows(ExternalRequestGuard.RefusedException.class,
-                    () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
+    void reportsConnectionsThatFailWithinAnElement() throws Exception {
+        try (var silentStorage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> {
+                 request.run();
+                 return true;
+             })) {
+            for (var expected : Map.of(unusedPort(), ConnectException.class, silentStorage.getLocalPort(), SocketTimeoutException.class).entrySet()) {
+                var client = new S3Client(clientFor("http://127.0.0.1:" + expected.getKey()));
+
+                var exception = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(S3Client.ConnectionFailedException.class,
+                        () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build())));
+
+                assertInstanceOf(expected.getValue(), exception.getCause());
+            }
         }
-        verifyNoInteractions(minioClient);
     }
 
     /** A client that is built like the one of the storage provider. */

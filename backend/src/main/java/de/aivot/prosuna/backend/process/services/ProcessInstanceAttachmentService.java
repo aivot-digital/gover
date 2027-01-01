@@ -316,15 +316,12 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
             // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
             if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
                 // The task can have ended, which must not keep the file.
-                ExternalRequestGuard.withoutGate(() -> {
-                    try {
-                        storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
-                    } catch (ResponseException exception) {
-                        throw new IllegalStateException(exception);
-                    }
+                ExternalRequestGuard.followUp(() -> {
+                    storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                    return null;
                 });
             }
-        } catch (RuntimeException exception) {
+        } catch (ResponseException | RuntimeException exception) {
             logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
         }
     }

@@ -131,9 +131,10 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      *
      * <p>Every call and every repetition of it must go through this method. Prepare the client and the request first. The
      * call must only hand the request to its transport, e.g. with {@code HttpClient.sendAsync}, and leave waiting for the
-     * answer to the element. Use {@link #runExternalCall} for a client that blocks until the answer arrives. Requests that
-     * only prepare the call, e.g. to convert an
-     * attachment, go through {@link ExternalRequestGuard#send}, which stores no element data.
+     * answer to the element. The rules for the transport are described at {@link ExternalRequestGuard}. Use
+     * {@link #runExternalCall} for a client that follows them itself but blocks until the answer arrives. Requests that only
+     * prepare the call, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch} or a client that
+     * uses it. This stores no element data.
      *
      * <p>Elements that run within the transaction cannot store anything early, so this only starts the call for them.
      */

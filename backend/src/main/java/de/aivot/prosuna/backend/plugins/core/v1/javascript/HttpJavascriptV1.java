@@ -3,7 +3,6 @@ package de.aivot.prosuna.backend.plugins.core.v1.javascript;
 import de.aivot.prosuna.backend.core.exceptions.HttpConnectionException;
 import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.javascript.providers.JavascriptFunctionProvider;
 import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.plugins.core.CorePlugin;
@@ -96,8 +95,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
 
         HttpResponse<String> response;
         try {
-            response = ExternalRequestGuard.send(() -> httpService
-                    .get(URI.create(url), HttpServiceHeaders.of(headers)));
+            response = httpService
+                    .get(URI.create(url), HttpServiceHeaders.of(headers));
         } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
             // The client reports failed connections and blocked addresses unchecked.
             return failure(e);
@@ -124,8 +123,8 @@ public class HttpJavascriptV1 implements JavascriptFunctionProvider {
 
         HttpResponse<String> response;
         try {
-            response = ExternalRequestGuard.send(() -> httpService
-                    .post(URI.create(url), body, HttpServiceHeaders.of(headers)));
+            response = httpService
+                    .post(URI.create(url), body, HttpServiceHeaders.of(headers));
         } catch (HttpConnectionException | RestClientException | FilteredHostException | IllegalArgumentException e) {
             // The client reports failed connections and blocked addresses unchecked.
             return failure(e);

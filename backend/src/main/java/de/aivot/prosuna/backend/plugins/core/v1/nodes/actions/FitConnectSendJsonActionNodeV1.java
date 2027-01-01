@@ -461,7 +461,7 @@ public class FitConnectSendJsonActionNodeV1 implements ProcessNodeDefinition<Fit
                 HttpConfig.builder().build(),
                 new UserAgentConfig(sdk.productName(), sdk.productVersion()),
                 List.of(chain -> {
-                    gate.pass();
+                    gate.dispatch(() -> null);
                     if ("PUT".equals(chain.request().method())) onHandIn.run();
                     // OkHttp would repeat a request on another connection without passing the gate. The SDK does it itself.
                     return chain.withRetryOnConnectionFailure(false).proceed(chain.request());

@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.core.services;
 
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -13,23 +14,36 @@ import java.util.concurrent.TimeUnit;
  * Keeps an element that runs without a transaction from sending requests after its task has ended. Its scripts and
  * services send requests before the element itself does, and each of them can carry case data.
  *
- * <p>A client can prepare a request for a while, e.g. load a password or wait for a free thread. It therefore passes a
- * gate directly before it hands the request to its transport: {@link #beforeDispatch}. The gate locks the instance,
- * checks that the task has not ended and keeps the lock until the sending thread runs again. Between the gate and the
- * transport, a client must not wait for anything. The response is awaited without the lock.
+ * <p>Every request goes through {@link #dispatch}. It locks the instance, checks that the task has not ended, hands the
+ * request to its transport and only then releases the lock. Ending the task needs the same lock, so it either sees a
+ * request that is already on its way or prevents it. The response is awaited without the lock.
  *
- * <p>A client that sends several requests, e.g. for a token first, or that repeats a failed one passes the gate before
- * each of them. A redirect that the HTTP client of the JDK follows on its own still belongs to the first request. The
- * same applies to a GET request that this client repeats because the server closed a kept connection.
+ * <p>A client therefore sends each request in three steps:
+ * <ol>
+ *     <li>Prepare everything that can take time, e.g. load a password, resolve the host or convert a file.</li>
+ *     <li>Hand the prepared request to an asynchronous transport in {@link #dispatch}, e.g. with
+ *     {@code HttpClient.sendAsync}. The transport must accept it without waiting, also not for a free place in a queue.</li>
+ *     <li>Wait for the response.</li>
+ * </ol>
  *
- * <p>{@link HttpService} and the storage providers pass the gate themselves. Requests outside such an element, e.g. of
- * scripts in forms, pass it without a check.
+ * <p>A redirect, a repetition and a token request are requests of their own, so each of them needs its own dispatch. A
+ * transport that repeats requests or follows redirects by itself must not do so. {@link GuardedHttpClient} for the HTTP
+ * client of the JDK and {@link GuardedOkHttpInterceptor} for OkHttp follow these rules. {@link HttpService} and the
+ * storage providers for WebDAV and S3 use them, so their callers do not have to do anything.
+ *
+ * <p>A blocking protocol cannot hand a whole request over. There, everything before the command that triggers the action
+ * is preparation: connect, log in and, for an e-mail, name its recipients. Only the write of this command belongs in
+ * {@link #dispatch}, for SMTP the write of {@code DATA}, and the rest of the exchange follows without the lock. Creating a
+ * local file works the same way.
+ *
+ * <p>Requests outside such an element, e.g. of scripts in forms, are sent without a check.
  */
 public final class ExternalRequestGuard {
     private static final Gate OPEN = new Gate(null, null);
-    private static final Gate CHECKED = new Gate(null, null);
     // The element is configured and prepared on a single thread, including its scripts and templates.
     private static final ThreadLocal<Gate> GATE = ThreadLocal.withInitial(() -> OPEN);
+    // Another thread holds the lock for this one meanwhile, so a nested dispatch would wait for it forever.
+    private static final ThreadLocal<Boolean> DISPATCHING = ThreadLocal.withInitial(() -> false);
 
     private ExternalRequestGuard() {
     }
@@ -43,26 +57,15 @@ public final class ExternalRequestGuard {
     }
 
     /**
-     * Passes the gate and sends a request. Every service that an element can use while it is configured or prepares its
-     * request must send its own requests through this method, because it cannot rely on its client to pass the gate. A
-     * client that prepares the request itself or sends more than one also calls {@link #beforeDispatch}. The element itself
-     * sends its request with {@code ProcessNodeExecutionInitContext.runExternalCall}, which also records it and limits it.
+     * Hands a prepared request to its transport, unless the task of this thread's element has ended. Check and handoff
+     * happen under the lock on the instance. The handoff runs on this thread and must not wait for anything.
      *
-     * @throws RefusedException if the task has ended, so the request was not sent
+     * @return the result of the handoff, e.g. the future of the response
+     * @throws RefusedException      if the task has ended, so the request was not sent
+     * @throws IllegalStateException if this thread has a transaction, because it could hold the lock itself
      */
-    public static <T, E extends Exception> T send(@Nonnull Request<T, E> request) throws E {
-        beforeDispatch();
-        return request.send();
-    }
-
-    /**
-     * Waits until the task of this thread's element is checked. Clients call this directly before each request, after
-     * everything that can take time. The calling thread must not hold the lock on the instance.
-     *
-     * @throws RefusedException if the task has ended, so the request must not be sent
-     */
-    public static void beforeDispatch() {
-        gate().pass();
+    public static <T, E extends Exception> T dispatch(@Nonnull Request<T, E> handoff) throws E {
+        return gate().dispatch(handoff);
     }
 
     /** The gate of this thread's element, for clients that send their requests on threads of their own. */
@@ -72,11 +75,9 @@ public final class ExternalRequestGuard {
     }
 
     /**
-     * Prepares a call for a thread of its own, on which its requests pass the gate of this thread's element as well.
-     * Once the task is done or cancelled, the gate refuses all further requests of the call. A client that ignores its
-     * interruption therefore cannot repeat a request after the element has stopped waiting for it.
-     *
-     * <p>Create the task before {@code ProcessNodeExecutionInitContext.startExternalCall} and only start its thread there.
+     * Prepares a call for a thread of its own, whose requests are checked like those of this thread. Once the task is done
+     * or cancelled, all further requests of the call are refused. A client that ignores its interruption therefore cannot
+     * repeat a request after the element has stopped waiting for it.
      */
     @Nonnull
     public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call) {
@@ -85,20 +86,23 @@ public final class ExternalRequestGuard {
 
     /**
      * Like {@link #task(Request)}, but cancels the task once the call has taken longer than the limit. That does not
-     * depend on a thread that waits for the answer. The time at the gate does not count: it can pass while another
-     * action holds the lock on the instance, and nothing is sent meanwhile.
+     * depend on a thread that waits for the answer. Waiting for the check of a request does not count: it can take as long
+     * as another action holds the lock on the instance, and nothing is sent meanwhile.
      */
     @Nonnull
     public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call, @Nonnull Duration limit) {
         return new Call<>(call, limit);
     }
 
-    /** Runs a request that was checked under the lock this thread still holds. The gate would wait for that lock forever. */
-    public static void withoutGate(@Nonnull Runnable request) {
+    /**
+     * Sends a request without a check, because it only finishes or undoes one that was already sent, e.g. deletes the file
+     * of a discarded upload. The end of the task must not prevent it.
+     */
+    public static <T, E extends Exception> T followUp(@Nonnull Request<T, E> request) throws E {
         var gate = gate();
-        GATE.set(CHECKED);
+        GATE.set(OPEN);
         try {
-            request.run();
+            return request.send();
         } finally {
             GATE.set(gate);
         }
@@ -122,16 +126,14 @@ public final class ExternalRequestGuard {
     }
 
     private static final class Call<T> extends FutureTask<T> {
-        private final Gate creator;
+        private final Gate creator = gate();
         private long remainingNanos;
         private long resumedAt;
         @Nullable
         private CompletableFuture<Void> timer;
 
         private Call(@Nonnull Request<T, ?> call, @Nullable Duration limit) {
-            super(() -> send(call));
-            creator = gate();
-            if (creator == CHECKED) throw new IllegalStateException("The task must be created before the call that starts it");
+            super(call::send);
             remainingNanos = limit == null ? Long.MAX_VALUE : limit.toNanos();
         }
 
@@ -183,47 +185,65 @@ public final class ExternalRequestGuard {
             this.call = call;
         }
 
-        /** Does the same as {@link #beforeDispatch}, but on any thread. */
-        public void pass() {
-            if (scope != null) {
-                if (call != null) call.pause();
-                try {
-                    // An ended task never runs again, so there is no need to ask a second time.
-                    if (!scope.refused && !check(scope.starter)) scope.refused = true;
-                    if (scope.refused) throw new RefusedException();
-                } finally {
-                    if (call != null) call.resume();
-                }
+        /** Whether nothing is ever refused here, so a transport may repeat and redirect requests by itself. */
+        public boolean isOpen() {
+            return this == OPEN;
+        }
+
+        /** Does the same as {@link ExternalRequestGuard#dispatch}, but on any thread. */
+        public <T, E extends Exception> T dispatch(@Nonnull Request<T, E> handoff) throws E {
+            if (scope == null || DISPATCHING.get()) return handOver(handoff);
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new IllegalStateException("A request must not be sent within a transaction, which could hold the lock that the check needs");
             }
-            if (isAbandoned()) throw new RefusedException();
-        }
+            // An ended task never runs again, so there is no need to ask a second time.
+            if (scope.refused) throw new RefusedException();
 
-        private boolean isAbandoned() {
-            return call != null && call.isAbandoned();
-        }
-
-        private static boolean check(@Nonnull Starter starter) {
             var allowed = new CompletableFuture<Boolean>();
-            var passed = new CompletableFuture<Void>();
-            // The sending thread waits for the response later, so another one holds the lock. It releases the lock only
-            // once the sending thread runs again. Otherwise the task could end while that thread waits for a processor.
-            Thread.ofVirtual().name("external-request-gate").start(() -> {
+            var handedOver = new CompletableFuture<Void>();
+            // Another thread holds the lock, so its transaction is not left open on this one. It releases the lock only
+            // after the handoff. Otherwise the task could end between the check and the request.
+            Thread.ofVirtual().name("external-request-lock").start(() -> {
                 try {
-                    allowed.complete(starter.start(() -> {
+                    allowed.complete(scope.starter.start(() -> {
                         allowed.complete(true);
-                        passed.join();
+                        handedOver.join();
                     }));
                 } catch (Throwable failure) {
                     allowed.completeExceptionally(failure);
                 }
             });
             try {
+                if (!isAllowed(allowed)) {
+                    scope.refused = true;
+                    throw new RefusedException();
+                }
+                DISPATCHING.set(true);
+                return handOver(handoff);
+            } finally {
+                DISPATCHING.remove();
+                handedOver.complete(null);
+            }
+        }
+
+        private <T, E extends Exception> T handOver(@Nonnull Request<T, E> handoff) throws E {
+            if (isAbandoned()) throw new RefusedException();
+            return handoff.send();
+        }
+
+        private boolean isAbandoned() {
+            return call != null && call.isAbandoned();
+        }
+
+        private boolean isAllowed(@Nonnull CompletableFuture<Boolean> allowed) {
+            if (call != null) call.pause();
+            try {
                 return allowed.join();
             } catch (CompletionException exception) {
                 if (exception.getCause() instanceof RuntimeException failure) throw failure;
                 throw exception;
             } finally {
-                passed.complete(null);
+                if (call != null) call.resume();
             }
         }
     }

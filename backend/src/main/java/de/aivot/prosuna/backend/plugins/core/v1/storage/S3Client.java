@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedOkHttpInterceptor;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
@@ -51,12 +52,10 @@ final class S3Client {
      * the MinIO client passes through unchanged, so that this client can report the whole failure.
      * <p>
      * One call of the MinIO client can send several requests, for example to look up the region of the bucket first, and
-     * it sends them on threads of its own. The network interceptor runs once the connection is ready for each of them,
-     * also after a redirect or for a repetition.
+     * it sends them on threads of its own. The last interceptor checks each of them, also each repetition.
      */
     @Nonnull
     static OkHttpClient newHttpClient() {
-        var gate = ExternalRequestGuard.gate();
         return Http
                 .newDefaultClient()
                 .newBuilder()
@@ -65,17 +64,12 @@ final class S3Client {
                         return chain.proceed(chain.request());
                     } catch (IOException e) {
                         throw new FailedExchange(e);
-                    }
-                })
-                .addNetworkInterceptor(chain -> {
-                    try {
-                        gate.pass();
                     } catch (RuntimeException e) {
                         // The HTTP client only hands an IOException on to the caller. Others end its thread.
-                        throw new IOException(e);
+                        throw new FailedExchange(new IOException(e));
                     }
-                    return chain.proceed(chain.request());
                 })
+                .addInterceptor(new GuardedOkHttpInterceptor())
                 .build();
     }
 
@@ -127,7 +121,6 @@ final class S3Client {
     }
 
     private static <T> T send(@Nonnull Request<T> request) throws MinioException {
-        ExternalRequestGuard.beforeDispatch();
         try {
             return request.send();
         } catch (IllegalStateException e) {

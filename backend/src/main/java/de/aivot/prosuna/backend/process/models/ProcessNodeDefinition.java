@@ -74,7 +74,7 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      *     deleted if its result is not used,</li>
      *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}, or with
      *     {@link ProcessNodeExecutionInitContext#runExternalCall} if its client blocks until the answer arrives.
-     *     Requests that only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#send}
+     *     Requests that only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch}
      *     instead.</li>
      * </ul>
      * Scripts in its configuration can only read data. An interrupted execution is never repeated automatically,

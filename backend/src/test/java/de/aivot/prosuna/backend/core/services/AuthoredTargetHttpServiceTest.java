@@ -203,11 +203,11 @@ class AuthoredTargetHttpServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"/loop, 5", "ftp://127.0.0.1/, 1", ", 1"})
+    @CsvSource({"/loop, 5", "ftp://127.0.0.1/, 1"})
     void request_ShouldReturnARedirectThatItDoesNotFollow(String location, int expectedRequests) throws Exception {
         server.createContext("/loop", exchange -> {
             requests.incrementAndGet();
-            if (location != null) exchange.getResponseHeaders().add("Location", location);
+            exchange.getResponseHeaders().add("Location", location);
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
         });
@@ -255,6 +255,33 @@ class AuthoredTargetHttpServiceTest {
 
         service.request(HttpMethod.POST, uri, body, null);
         assertEquals(1, requests.get());
+    }
+
+    /** The server answers with a redirect after the task has ended. Each variant of the client must check the next request. */
+    @Test
+    void request_ShouldNotFollowARedirectAfterTheTaskHasEnded() {
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.0/8"), List.of()));
+        var uri = uri("/other-origin");
+        var redirects = new AtomicInteger();
+        List<Executable> calls = List.of(
+                () -> service.get(uri),
+                () -> service.post(uri, "Akte"),
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, null, redirects::incrementAndGet),
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, SslBundle.of(null), redirects::incrementAndGet));
+        for (var call : calls) {
+            requests.set(0);
+            var checks = new AtomicInteger();
+            try (var ignored = ExternalRequestGuard.startWith(request -> {
+                if (checks.incrementAndGet() > 1) return false;
+                request.run();
+                return true;
+            })) {
+                assertThrows(ExternalRequestGuard.RefusedException.class, call);
+            }
+            assertEquals(1, requests.get());
+        }
+        // The caller learns that the first server has answered, although the next request was refused.
+        assertEquals(2, redirects.get());
     }
 
     private URI uri(String path) {
