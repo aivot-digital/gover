@@ -34,6 +34,7 @@ import io.minio.errors.MinioException;
 import io.minio.messages.DeleteResult;
 import io.minio.messages.ErrorResponse;
 import io.minio.messages.Item;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -182,7 +183,7 @@ class S3StorageProviderDefinitionV1Test {
             config.endpoint = "http://127.0.0.1:" + silentStorage.getLocalPort();
             config.accessKey = "access-key";
             config.secretKeySecret = UUID.randomUUID().toString();
-            var client = provider.getClient(config);
+            var client = provider.getClient(config, S3Client.newHttpClient());
 
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(Exception.class,
                     () -> client.bucketExists(BucketExistsArgs.builder().bucket("bucket").build())));
@@ -1121,7 +1122,7 @@ class S3StorageProviderDefinitionV1Test {
         }
 
         @Override
-        MinioClient getClient(Config config) {
+        MinioClient getClient(Config config, OkHttpClient httpClient) {
             return client;
         }
 
@@ -1152,7 +1153,7 @@ class S3StorageProviderDefinitionV1Test {
         }
 
         @Override
-        MinioClient getClient(Config config) {
+        MinioClient getClient(Config config, OkHttpClient httpClient) {
             return client;
         }
     }

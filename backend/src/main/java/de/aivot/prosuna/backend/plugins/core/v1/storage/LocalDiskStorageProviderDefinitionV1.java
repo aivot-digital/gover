@@ -33,6 +33,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedList;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 @Component
 public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefinition<LocalDiskStorageProviderDefinitionV1.Config> {
@@ -611,9 +612,16 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var sanitizedFilename = sanitizeFilename(documentPathReal.getFileName().toString());
         var sanitizedDocumentPathReal = parentDirectoryReal.resolve(sanitizedFilename);
 
-        // Write the data to the file
+        // Write the data to another file first. If writing fails or is given up, no partial file remains and the
+        // previous one is kept. Another upload to the same path can neither be mixed up with this one nor be deleted.
+        var partialDocumentPathReal = parentDirectoryReal.resolve(".upload-" + UUID.randomUUID());
         try {
-            Files.copy(data, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.copy(data, partialDocumentPathReal);
+                Files.move(partialDocumentPathReal, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(partialDocumentPathReal);
+            }
             var relativePathFromRoot = config.getRealRootPath().relativize(sanitizedDocumentPathReal).toString();
             relativePathFromRoot = toPrefixWithSlash(relativePathFromRoot);
             var attributes = readFileAttributes(sanitizedDocumentPathReal);

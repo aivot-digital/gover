@@ -27,6 +27,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -39,6 +41,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -290,6 +295,40 @@ class S3ClientTest {
                     () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
         }
         verifyNoInteractions(minioClient);
+    }
+
+    /** The library ignores the interruption, so the file would be sent for as long as the storage accepts any of it. */
+    @Test
+    void anInterruptionEndsAnUploadThatTheStorageDoesNotRead() throws Exception {
+        var httpClient = S3Client.newHttpClient();
+        var connected = new CountDownLatch(1);
+        var givenUp = new CountDownLatch(1);
+        var disconnected = new CountDownLatch(1);
+        try (var storage = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = storage.accept()) {
+                    connected.countDown();
+                    givenUp.await();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException | InterruptedException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getLocalPort())
+                    .credentials("access-key", "secret-key").region("us-east-1").httpClient(httpClient).build(), httpClient);
+            var upload = new FutureTask<>(() -> assertThrows(S3Client.ConnectionFailedException.class,
+                    () -> client.putObject(PutObjectArgs.builder().bucket(BUCKET).object("object")
+                            .stream(new ByteArrayInputStream(new byte[9 * 1024 * 1024]), -1L, 10L * 1024 * 1024).build())));
+            var uploading = Thread.ofVirtual().start(upload);
+            assertTrue(connected.await(10, TimeUnit.SECONDS));
+
+            uploading.interrupt();
+
+            assertInstanceOf(InterruptedIOException.class, upload.get(10, TimeUnit.SECONDS).getCause());
+            givenUp.countDown();
+            assertTrue(disconnected.await(10, TimeUnit.SECONDS));
+        }
     }
 
     /** A client that is built like the one of the storage provider. */

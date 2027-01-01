@@ -2,7 +2,6 @@ package de.aivot.prosuna.backend.process.services;
 
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
-import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.CreateEntityService;
@@ -51,7 +50,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class ProcessInstanceAttachmentService implements ReadEntityService<ProcessInstanceAttachmentEntity, UUID>,
@@ -61,6 +63,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private static final Duration DELETION_RETRY_DELAY = Duration.ofMinutes(5);
     /** An attempt decides about its attachments right after storing them, so this only applies if that never happens. */
     private static final Duration STAGED_LIFETIME = Duration.ofDays(1);
+    /** The storage may be the reason why the file could not be stored, so the element must not wait for it again. */
+    private static final Duration CLEANUP_LIMIT = Duration.ofMinutes(1);
 
     private final ProcessInstanceAttachmentRepository processInstanceAttachmentRepository;
     @Nullable
@@ -309,19 +313,23 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             return;
         }
+        // The task can have ended, which must not keep the file. Another thread does not check the task.
+        var deletion = new FutureTask<Void>(() -> {
+            storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+            return null;
+        });
         try {
             // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
-            if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
-                // The task can have ended, which must not keep the file.
-                ExternalRequestGuard.withoutGate(() -> {
-                    try {
-                        storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
-                    } catch (ResponseException exception) {
-                        throw new IllegalStateException(exception);
-                    }
-                });
+            if (processInstanceAttachmentRepository.existsById(attachment.getKey())) {
+                return;
             }
-        } catch (RuntimeException exception) {
+            Thread.ofVirtual().name("attachment-cleanup").start(deletion);
+            deletion.get(CLEANUP_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException exception) {
+            // The deletion goes on without this thread.
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException | RuntimeException exception) {
+            deletion.cancel(true);
             logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
         }
     }

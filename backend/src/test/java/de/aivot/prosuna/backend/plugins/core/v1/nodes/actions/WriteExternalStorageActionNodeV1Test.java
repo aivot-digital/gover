@@ -70,6 +70,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.util.unit.DataSize;
@@ -806,6 +807,24 @@ class WriteExternalStorageActionNodeV1Test {
         assertTrue(Files.isRegularFile(root.resolve("alt/a.pdf")));
         assertFalse(Files.exists(root.resolve("alt/b.pdf")));
         assertFalse(Files.exists(root.resolve("neu")));
+    }
+
+    /** The storage service gives up before the limit of the element. */
+    @Test
+    void init_AsksToCheckTheTargetIfTheStorageServiceGivesUp(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"));
+        useLocalDisk(root);
+        ReflectionTestUtils.setField(storageService, "storeLimit", Duration.ofMillis(200));
+        doAnswer(call -> {
+            Thread.sleep(Duration.ofMinutes(1));
+            return null;
+        }).when((AVService) ReflectionTestUtils.getField(storageService, "avService")).testFile(any(InputStream.class), anyString());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/")), new ArrayList<>())));
+
+        assertMayRemainAtTarget("Das Speichern der Anlage „a.pdf“ beim Speicheranbieter 77 wurde abgebrochen, weil es zu lange gedauert hat. "
+                + "Die Datei kann trotzdem gespeichert worden sein.", exception);
     }
 
     /** Runs the element with the real storage service and the real provider. Only the database stands in. */

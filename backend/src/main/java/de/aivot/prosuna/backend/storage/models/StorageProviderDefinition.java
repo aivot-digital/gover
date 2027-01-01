@@ -353,6 +353,9 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
      * Nicht existierende Ordnerstrukturen sollten <u>nicht</u> unterstützt werden, d.h. wenn der Pfad {@code "/ordner1/ordner2/dokument.pdf"} angegeben wird, sollte zuerst
      * überprüft werden, ob "ordner1/ordner2" existiert, und wenn nicht, sollte eine {@link StorageException} mit einer aussagekräftigen Fehlermeldung geworfen werden, die klar
      * angibt, dass der übergeordnete Ordner "ordner1/ordner2" nicht existiert. Wenn "ordner1/ordner2" existiert, sollte dann "dokument.pdf" erstellt oder aktualisiert werden.
+     * <p>
+     * Dauert das Speichern zu lange, wird der aufrufende Thread unterbrochen. Die Implementierung muss dann die Verbindung schließen und, soweit möglich, unvollständige Dateien
+     * entfernen.
      *
      * @param config       Die Konfigurationsdaten für die Verbindung zum Speichersystem, die benötigt werden, um das Dokument zu speichern und darauf zuzugreifen.
      * @param pathFromRoot Der Pfad, relativ zum Stammverzeichnis des Speicheranbieters, an dem das Dokument erstellt oder aktualisiert werden soll. Der Pfad muss mit einem

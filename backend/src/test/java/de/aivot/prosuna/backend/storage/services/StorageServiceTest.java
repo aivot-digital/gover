@@ -6,6 +6,8 @@ import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.models.config.ClamConfig;
+import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionPropertiesV1;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.LocalDiskStorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -20,6 +22,7 @@ import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,6 +40,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -52,12 +56,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -71,6 +75,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -255,7 +260,11 @@ class StorageServiceTest {
     @Test
     void storesNothingAtTheProviderAfterTheTaskHasEnded() throws Exception {
         var provider = createWritableProvider();
-        var remainingRequests = new ArrayList<>(List.of("scan"));
+        var ended = new AtomicBoolean();
+        doAnswer(call -> {
+            ended.set(true);
+            return null;
+        }).when(avService).testFile(any(InputStream.class), anyString());
         when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
         when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
         when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
@@ -268,8 +277,7 @@ class StorageServiceTest {
 
         // The task ends during the scan, so the file must not be uploaded anymore.
         try (var ignored = ExternalRequestGuard.startWith(request -> {
-            if (remainingRequests.isEmpty()) return false;
-            remainingRequests.removeFirst();
+            if (ended.get()) return false;
             request.run();
             return true;
         })) {
@@ -280,6 +288,56 @@ class StorageServiceTest {
         verify(storageProviderDefinition, never()).storeDocument(any(), any(), any(), any());
         verify(storageIndexItemRepository, never()).insertIfAbsent(any());
         verifyNoInteractions(assetRepository);
+    }
+
+    /** A virus scanner or a storage that accepts the connection but reads nothing would otherwise block an execution forever. */
+    @ParameterizedTest
+    @CsvSource({"scan, false", "scan, true", "upload, false"})
+    void aFileThatNobodyReadsIsGivenUp(String stalled, boolean insideTransaction) throws Exception {
+        var content = new byte[16 * 1024 * 1024];
+        var provider = createWritableProvider();
+        when(storageProviderRepository.findById(1)).thenReturn(Optional.of(provider));
+        when(storageProviderDefinitionService.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(storageProviderDefinition));
+        when(storageProviderConfigurationService.mapToConfig(provider, storageProviderDefinition)).thenReturn(new Object());
+        var givenUp = new CountDownLatch(1);
+        var disconnected = new CountDownLatch(1);
+        try (var peer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             var client = HttpClient.newHttpClient()) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = peer.accept()) {
+                    givenUp.await();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException | InterruptedException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            if (stalled.equals("scan")) {
+                var scanner = new ClamConfig();
+                scanner.setHost("localhost");
+                scanner.setPort(String.valueOf(peer.getLocalPort()));
+                scanner.setTimeout(60_000);
+                ReflectionTestUtils.setField(storageService, "avService", new AVService(new ProsunaConfig(), scanner, new SimpleMeterRegistry()));
+            } else {
+                when(storageProviderDefinition.storeDocument(any(), any(), any(), any())).thenAnswer(call -> client.send(
+                        HttpRequest.newBuilder(URI.create("http://localhost:" + peer.getLocalPort()))
+                                .PUT(HttpRequest.BodyPublishers.ofByteArray(content)).build(),
+                        HttpResponse.BodyHandlers.discarding()));
+            }
+            ReflectionTestUtils.setField(storageService, "storeLimit", Duration.ofMillis(500));
+            TransactionSynchronizationManager.setActualTransactionActive(insideTransaction);
+
+            var failure = assertThrows(StorageService.StoringAbortedException.class,
+                    () -> storageService.storeDocument(1, "/folder/report.txt", content, StorageItemMetadata.empty()));
+
+            assertEquals("Das Speichern der Datei „/folder/report.txt“ wurde nach 0 Minuten abgebrochen.", failure.getTitle());
+            givenUp.countDown();
+            assertTrue(disconnected.await(10, TimeUnit.SECONDS));
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+        if (stalled.equals("scan")) verify(storageProviderDefinition, never()).storeDocument(any(), any(), any(), any());
+        verify(storageIndexItemRepository, never()).insertIfAbsent(any());
     }
 
     private void storeReport() throws ResponseException {

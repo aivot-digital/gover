@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -194,6 +195,25 @@ class LocalDiskStorageProviderDefinitionTest {
         assertEquals("test-document.txt", document.getName());
         assertEquals("/documents/test-document.txt", document.getPathFromRoot());
         assertEquals("txt", document.getExtension());
+    }
+
+    @Test
+    void storeDocumentKeepsThePreviousFileAndNoPartialOneIfWritingFails() throws Exception {
+        provider.storeDocument(config, "/documents/report.txt", new ByteArrayInputStream("complete".getBytes()), new StorageItemMetadata());
+        var content = new SequenceInputStream(new ByteArrayInputStream(new byte[100_000]), new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("aborted");
+            }
+        });
+
+        assertThrows(StorageException.class, () -> provider.storeDocument(config, "/documents/report.txt", content, new StorageItemMetadata()));
+
+        var folder = config.getRealRootPath().resolve("documents");
+        assertEquals("complete", Files.readString(folder.resolve("report.txt")));
+        try (var files = Files.list(folder)) {
+            assertEquals(List.of("report.txt"), files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).toList());
+        }
     }
 
     @Test

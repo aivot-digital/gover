@@ -22,8 +22,11 @@ import jakarta.annotation.Nullable;
 import okhttp3.OkHttpClient;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.function.Supplier;
 
 /**
@@ -41,9 +44,17 @@ import java.util.function.Supplier;
  */
 final class S3Client {
     private final MinioClient client;
+    @Nullable
+    private final OkHttpClient httpClient;
 
     S3Client(@Nonnull MinioClient client) {
+        this(client, null);
+    }
+
+    /** With the HTTP client of the MinIO client, an interruption also ends the request that is waited for. */
+    S3Client(@Nonnull MinioClient client, @Nullable OkHttpClient httpClient) {
         this.client = client;
+        this.httpClient = httpClient;
     }
 
     /**
@@ -126,16 +137,39 @@ final class S3Client {
         return () -> new Entries<>(() -> client.removeObjects(args));
     }
 
-    private static <T> T send(@Nonnull Request<T> request) throws MinioException {
+    private <T> T send(@Nonnull Request<T> request) throws MinioException {
         ExternalRequestGuard.beforeDispatch();
         try {
-            return request.send();
+            return httpClient == null ? request.send() : sendInterruptibly(httpClient, request);
         } catch (IllegalStateException e) {
             var connectionFailure = asConnectionFailure(e);
             if (connectionFailure == null) {
                 throw e;
             }
             throw connectionFailure;
+        }
+    }
+
+    /**
+     * The MinIO client ignores an interruption while it waits. A file that the caller has given up would still be sent,
+     * for as long as the storage accepts any of it.
+     */
+    private static <T> T sendInterruptibly(@Nonnull OkHttpClient httpClient, @Nonnull Request<T> request) throws MinioException {
+        var answer = new FutureTask<>(request::send);
+        Thread.ofVirtual().name("s3-request").start(answer);
+        try {
+            return answer.get();
+        } catch (InterruptedException e) {
+            httpClient.dispatcher().cancelAll();
+            Thread.currentThread().interrupt();
+            throw new ConnectionFailedException(new InterruptedIOException("The request was interrupted"));
+        } catch (ExecutionException e) {
+            switch (e.getCause()) {
+                case MinioException failure -> throw failure;
+                case RuntimeException failure -> throw failure;
+                case Error failure -> throw failure;
+                default -> throw new IllegalStateException(e.getCause());
+            }
         }
     }
 

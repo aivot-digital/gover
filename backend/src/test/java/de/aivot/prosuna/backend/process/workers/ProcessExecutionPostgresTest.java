@@ -147,6 +147,7 @@ import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.services.PdfService;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
+import de.aivot.prosuna.backend.storage.exceptions.StorageException;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
@@ -325,6 +326,7 @@ class ProcessExecutionPostgresTest {
     private final VStorageIndexItemWithAssetRepository logoAssets = mock(VStorageIndexItemWithAssetRepository.class);
     private final ThemeEntity theme = new ThemeEntity();
     private Duration readLimit = Duration.ofMinutes(10);
+    private Duration storeLimit = Duration.ofMinutes(30);
     private ProcessNodeExecutionResultHandler handler;
     private final UserService users = mock(UserService.class);
     private final AuthoredTargetHttpService templateHttp = mock(AuthoredTargetHttpService.class);
@@ -402,7 +404,7 @@ class ProcessExecutionPostgresTest {
         commits = new UnacknowledgedCommits(transactions);
         execution = new ProcessTaskExecutionService(instances, tasks, deadlines, commits);
         var storage = storage();
-        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage, storageConfiguration(), instances,
+        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, storage, storageConfiguration("1"), instances,
                 new ProcessNodeExecutionLoggerFactory(events, null), attachmentSets, commits, DataSize.ofMegabytes(1));
         doAnswer(call -> {
             storedAttachments.deleteAttachmentsOfAttempt(call.getArgument(0));
@@ -1291,6 +1293,37 @@ class ProcessExecutionPostgresTest {
                 "select details ->> 'causeMessage' from process_instance_events where process_instance_id = ? and title = 'Prozessausführungsfehler'", String.class, id));
     }
 
+    /** Every element stores its attachments the same way, so a storage that hangs must not keep the execution slot. */
+    @Test
+    void elementGivesUpAnAttachmentThatTheStorageDoesNotAccept() throws Exception {
+        storeLimit = Duration.ofMillis(300);
+        storedAs = "together";
+        storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, files(), storageConfiguration("2"), instances,
+                null, attachmentSets, commits, DataSize.ofMegabytes(1));
+        when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
+        when(definition.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
+        var interrupted = new CountDownLatch(1);
+        when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(call -> {
+            try {
+                return new CompletableFuture<StorageDocument>().get();
+            } catch (InterruptedException exception) {
+                interrupted.countDown();
+                throw new StorageException(exception, "interrupted");
+            }
+        });
+        slow.storing = this::storeAttachment;
+        slow.answer.countDown();
+        var id = instance(slowNodeId);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> consumer.consumeExecution(startRequest(id)));
+
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(0, attachmentRows.count());
+        // A part of the file could have arrived.
+        verify(definition).deleteDocument(any(), anyString());
+    }
+
     /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
     @Test
     void mailReviewGoesToThePersonWhoIsResponsibleForTheInstanceByThen() throws Exception {
@@ -1515,6 +1548,7 @@ class ProcessExecutionPostgresTest {
         var files = new StorageService(providers, definitions, configurations, index, mock(AssetRepository.class),
                 mock(KnownExtensionsService.class), mock(AVService.class), transactions, DataSize.ofMegabytes(1));
         ReflectionTestUtils.setField(files, "readLimit", readLimit);
+        ReflectionTestUtils.setField(files, "storeLimit", storeLimit);
         return files;
     }
 
@@ -1844,10 +1878,10 @@ class ProcessExecutionPostgresTest {
         }
     }
 
-    private static SystemConfigRepository storageConfiguration() {
+    private static SystemConfigRepository storageConfiguration(String providerId) {
         var configuration = mock(SystemConfigRepository.class);
         when(configuration.findById(DefaultStorageProcessAttachmentsSystemConfigDefinition.KEY))
-                .thenReturn(Optional.of(new SystemConfigEntity().setValue("1")));
+                .thenReturn(Optional.of(new SystemConfigEntity().setValue(providerId)));
         return configuration;
     }
 

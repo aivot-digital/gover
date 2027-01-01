@@ -67,6 +67,11 @@ public class StorageService {
     private static final int INDEX_ATTEMPTS = 10;
     /** How long reading a whole file into memory may take. */
     private final Duration readLimit = Duration.ofMinutes(10);
+    /**
+     * How long checking a file for viruses and storing it may take. This only ends calls that hang: at 1 Mbit/s, a file
+     * of 100 MB, the default upload limit, takes about a quarter of an hour.
+     */
+    private final Duration storeLimit = Duration.ofMinutes(30);
 
     private final StorageProviderRepository storageProviderRepository;
     private final StorageProviderDefinitionService storageProviderDefinitionService;
@@ -162,13 +167,13 @@ public class StorageService {
                     );
         }
 
-        StorageFolder createdFolder;
-        try {
-            createdFolder = ExternalRequestGuard.send(() -> definition
-                    .createFolder(config, normalizedPath));
-        } catch (StorageException e) {
-            throw wrapStorageException(e);
-        }
+        var createdFolder = storeWithin("Das Anlegen des Ordners %s".formatted(StringUtils.quote(normalizedPath)), () -> {
+            try {
+                return ExternalRequestGuard.send(() -> definition.createFolder(config, normalizedPath));
+            } catch (StorageException e) {
+                throw wrapStorageException(e);
+            }
+        });
 
         var createdFolderPathFromRoot = normalizeInputFolderPath(createdFolder.getPathFromRoot());
         var createdFolderPathParts = StringUtils
@@ -460,24 +465,37 @@ public class StorageService {
         var opened = new AtomicReference<InputStream>();
         // This thread keeps the connection of its transaction, and another one would need a second to load the password.
         if (TransactionSynchronizationManager.isActualTransactionActive()) opened.set(getDocumentContent(providerId, path));
-        var bytes = ExternalRequestGuard.task(() -> {
-            if (opened.get() == null) opened.set(getDocumentContent(providerId, path));
-            try (var content = opened.get()) {
-                return content.readNBytes(maxBytes);
-            }
-        }, readLimit);
-        Thread.ofVirtual().name("document-read").start(bytes);
-        // Ends a read that still waits. Closing the file afterwards ends the request as well.
+        // Closing the file ends its request as well.
         try (Closeable ignored = () -> {
-            bytes.cancel(true);
             if (opened.get() != null) opened.get().close();
         }) {
-            return bytes.get();
+            return runWithin(readLimit, "Das Lesen der Datei", () -> {
+                if (opened.get() == null) opened.set(getDocumentContent(providerId, path));
+                try (var content = opened.get()) {
+                    return content.readNBytes(maxBytes);
+                }
+            });
+        }
+    }
+
+    /**
+     * Runs a call on a thread of its own and waits for it until the limit has expired. The interruption that follows
+     * closes the connection of the call, and the call cannot send further requests.
+     *
+     * @throws IOException if the call fails with it, if the limit has expired or if this thread was interrupted
+     */
+    private static <T> T runWithin(@Nonnull Duration limit,
+                                   @Nonnull String action,
+                                   @Nonnull ExternalRequestGuard.Request<T, ?> call) throws ResponseException, IOException {
+        var task = ExternalRequestGuard.task(call, limit);
+        Thread.ofVirtual().name("storage-call").start(task);
+        try {
+            return task.get();
         } catch (CancellationException exception) {
-            throw new IOException("Das Lesen der Datei wurde nach %d Minuten abgebrochen.".formatted(readLimit.toMinutes()), exception);
+            throw new IOException("%s wurde nach %d Minuten abgebrochen.".formatted(action, limit.toMinutes()), exception);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            throw new IOException("Das Lesen der Datei wurde unterbrochen.", exception);
+            throw new IOException(action + " wurde unterbrochen.", exception);
         } catch (ExecutionException exception) {
             switch (exception.getCause()) {
                 case IOException failure -> throw failure;
@@ -485,6 +503,26 @@ public class StorageService {
                 case RuntimeException failure -> throw failure;
                 default -> throw new IOException(exception.getCause());
             }
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    /**
+     * Runs a request that stores something within {@link #storeLimit}. Within a transaction, only the limits of the
+     * provider's own client apply: the request needs this thread, because another one would need a second connection to
+     * load the password.
+     */
+    private <T> T storeWithin(@Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) return request.send();
+        return storeOnOwnThread(action, request);
+    }
+
+    private <T> T storeOnOwnThread(@Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
+        try {
+            return runWithin(storeLimit, action, request);
+        } catch (IOException exception) {
+            throw new StoringAbortedException(exception);
         }
     }
 
@@ -578,34 +616,41 @@ public class StorageService {
             throw ResponseException.internalServerError(e, "Der Inhalt der Datei %s konnte nicht gelesen werden.", StringUtils.quote(normalizedPath));
         }
 
-        ExternalRequestGuard.send(() -> {
-            avService.testFile(new ByteArrayInputStream(contentBytes), normalizedPath);
-            return null;
-        });
-
         // Only respect metadata attributes if the provider definition supports them.
         // Additionally, filter out any metadata attributes that are not supported by the provider definition.
         var filteredMetadata = definition.getSupportsMetadataAttributes()
                 ? filterMetadataByRegisteredAttributes(provider, metadata)
                 : StorageItemMetadata.empty();
 
+        var action = "Das Speichern der Datei %s".formatted(StringUtils.quote(normalizedPath));
+        ExternalRequestGuard.Request<Void, ResponseException> scan = () -> ExternalRequestGuard.send(() -> {
+            avService.testFile(new ByteArrayInputStream(contentBytes), normalizedPath);
+            return null;
+        });
+        var insideTransaction = TransactionSynchronizationManager.isActualTransactionActive();
+        // The scan needs no database, so its limit also applies within a transaction.
+        if (insideTransaction) storeOnOwnThread(action, scan);
+
         // Store the document in the storage provider.
-        var indexedBefore = findIndexedAt(provider, targetPath);
-        StorageDocument createdDocument;
-        try {
-            createdDocument = ExternalRequestGuard.send(() -> definition
-                    .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata));
-        } catch (StorageException e) {
-            if (isCausedByMaxFileSizeExceeded(e)) {
-                throw createFileTooLargeException(provider);
+        var indexedBefore = new AtomicReference<Instant>();
+        var createdDocument = storeWithin(action, () -> {
+            if (!insideTransaction) scan.send();
+            indexedBefore.set(findIndexedAt(provider, targetPath));
+            try {
+                return ExternalRequestGuard.send(() -> definition
+                        .storeDocument(config, normalizedPath, new ByteArrayInputStream(contentBytes), filteredMetadata));
+            } catch (StorageException e) {
+                if (isCausedByMaxFileSizeExceeded(e)) {
+                    throw createFileTooLargeException(provider);
+                }
+                throw wrapStorageException(e);
             }
-            throw wrapStorageException(e);
-        }
+        });
 
         var createdDocumentFilteredMetadata = filterMetadataByRegisteredAttributes(provider, createdDocument.getMetadata());
         createdDocument.setMetadata(createdDocumentFilteredMetadata);
 
-        indexStoredDocument(provider, createdDocument, targetPath, indexedBefore);
+        indexStoredDocument(provider, createdDocument, targetPath, indexedBefore.get());
 
         return createdDocument;
     }
@@ -1113,6 +1158,13 @@ public class StorageService {
         private StorageProviderChangedException(@Nonnull StorageProviderEntity provider) {
             super(HttpStatus.CONFLICT, "Der Speicheranbieter %s (ID %d) wurde zwischenzeitlich geändert."
                     .formatted(StringUtils.quote(provider.getName()), provider.getId()), (String) null);
+        }
+    }
+
+    /** Storing was given up, but the provider can still have received the whole file. */
+    public static final class StoringAbortedException extends ResponseException {
+        private StoringAbortedException(@Nonnull IOException cause) {
+            super(HttpStatus.INTERNAL_SERVER_ERROR, cause.getMessage(), cause);
         }
     }
 

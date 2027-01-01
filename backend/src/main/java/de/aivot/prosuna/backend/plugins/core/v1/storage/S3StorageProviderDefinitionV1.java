@@ -29,6 +29,7 @@ import io.minio.messages.DeleteRequest;
 import io.minio.messages.Item;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import okhttp3.OkHttpClient;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
@@ -936,10 +937,11 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
             throw new StorageException(invalidBucketName);
         }
 
-        return new S3Client(getClient(config));
+        var httpClient = S3Client.newHttpClient();
+        return new S3Client(getClient(config, httpClient), httpClient);
     }
 
-    MinioClient getClient(@Nonnull Config config) throws StorageException {
+    MinioClient getClient(@Nonnull Config config, @Nonnull OkHttpClient httpClient) throws StorageException {
         var invalidEndpoint = describeInvalidEndpoint(config.endpoint);
         if (invalidEndpoint != null) {
             throw new StorageException(invalidEndpoint);
@@ -969,7 +971,7 @@ public class S3StorageProviderDefinitionV1 implements StorageProviderDefinition<
                 .builder()
                 .endpoint(config.endpoint)
                 .credentials(config.accessKey, storageSecretKey)
-                .httpClient(S3Client.newHttpClient())
+                .httpClient(httpClient)
                 .build();
         // MinIO waits up to 5 minutes by default. The limits apply to each network operation, not to a whole transfer.
         var connectTimeout = TimeUnit.SECONDS.toMillis(httpServiceProperties.getConnectionTimeoutSeconds());
