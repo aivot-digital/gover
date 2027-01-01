@@ -154,6 +154,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -2439,8 +2440,12 @@ class DataReviewActionNodeV1Test {
     }
 
     private void assertUnsafe(AuthoredElementValues update, String... labels) {
+        assertUnsafe(EVENT_ACCEPT, update, labels);
+    }
+
+    private void assertUnsafe(String event, AuthoredElementValues update, String... labels) {
         clearInvocations(attachmentService);
-        var message = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, update)).getMessage();
+        var message = assertThrows(ResponseException.class, () -> staffEvent(event, update)).getMessage();
         assertTrue(message.contains("lassen sich nicht zusammen speichern"), message);
         for (var label : labels) {
             assertTrue(message.contains("„" + label + "“"), message);
@@ -2469,8 +2474,9 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** The result must not depend on the side that makes the edit, or on the rounds until the decision. */
     private void assertAccepted(Map<String, Object> data, Map<String, Object> expected, ReviewEdit edit, String message) throws Exception {
-        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(json(data));
+        startReview(data);
         var update = staffView().data();
         edit.apply(update);
         rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
@@ -2481,15 +2487,68 @@ class DataReviewActionNodeV1Test {
             staffEvent(EVENT_ACCEPT, update);
             assertEquals(json(expected), json(task.getProcessData()), message);
         }
+
+        var definition = configuration.dataDefinition;
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        configuration.dataDefinition = group("data", Stream.concat(definition.getChildren().stream(), Stream.of(text("request", "Anfrage", null))).toArray(BaseFormElement[]::new));
+        for (var isParticipant : configuration.internalInformation == null ? List.of(false, true) : List.of(false)) {
+            var name = message + (isParticipant ? ", edited by the participant" : ", handed over");
+            startReview(data);
+            var request = staffView().data().putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Bitte prüfen");
+            if (!isParticipant) {
+                edit.apply(request);
+            }
+            rateOthersCorrect(configuration.dataDefinition.getChildren(), request);
+            if (!isParticipant && expected == null) {
+                assertUnsafe(EVENT_REQUEST_CORRECTION, request);
+                continue;
+            }
+            staffEvent(EVENT_REQUEST_CORRECTION, request);
+            var view = participantView();
+            var answer = view.data();
+            if (isParticipant) {
+                edit.apply(answer);
+            }
+            answerOthers(configuration.dataDefinition.getChildren(), answer);
+            if (isParticipant && expected == null) {
+                var problem = assertThrows(ResponseException.class, () -> participantEvent(view, answer), name);
+                assertTrue(problem.getMessage().contains("lassen sich nicht zusammen speichern"), name + problem.getMessage());
+                continue;
+            }
+            participantEvent(view, answer);
+            assertEquals(json(data), json(task.getProcessData()), name);
+            var decision = staffView().data();
+            rateOthersCorrect(configuration.dataDefinition.getChildren(), decision);
+            staffEvent(EVENT_ACCEPT, decision);
+            assertEquals(json(expected), json(task.getProcessData()), name);
+        }
+        configuration.editableFields = null;
+        configuration.dataDefinition = definition;
+    }
+
+    private void startReview(Map<String, Object> data) {
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(json(data));
     }
 
     private static void rateOthersCorrect(List<BaseFormElement> fields, AuthoredElementValues values) {
-        for (var field : fields) {
-            if (values.getLiteral(choice(field.getId())) == null) {
-                values.putLiteral(choice(field.getId()), "correct");
+        forEachField(fields, values, (row, id) -> {
+            if (row.getLiteral(choice(id)) == null) {
+                row.putLiteral(choice(id), "correct");
             }
+        });
+    }
+
+    /** Participants mark their edits in another way than staff. Without a comment, a field that they keep has no answer, so its rating stays. */
+    private static void answerOthers(List<BaseFormElement> fields, AuthoredElementValues values) {
+        forEachField(fields, values, (row, id) -> row.putLiteral(choice(id), "corrected".equals(row.getLiteral(choice(id))) ? "changed" : "kept")
+                .putLiteral(note(id), id.equals("request") ? "Stimmt so" : null));
+    }
+
+    private static void forEachField(List<BaseFormElement> fields, AuthoredElementValues values, BiConsumer<AuthoredElementValues, String> change) {
+        for (var field : fields) {
+            change.accept(values, field.getId());
             if (field instanceof ReplicatingContainerLayoutElement list) {
-                listRows(values, list.getId()).forEach(row -> rateOthersCorrect(list.getChildren(), row.getValues()));
+                listRows(values, list.getId()).forEach(row -> forEachField(list.getChildren(), row.getValues(), change));
             }
         }
     }
@@ -2692,6 +2751,153 @@ class DataReviewActionNodeV1Test {
         // A copy of the rows that is already stored can contain data that the table does not show.
         var data = Map.<String, Object>of("people", people, "copy", List.of(child("Kim", 3)));
         assertAccepted(data, data, update -> { }, "stored copy");
+    }
+
+    /** Two lists for the same children, of which the second one has no data key of its own. */
+    private static List<List<BaseFormElement>> listsOfTheSameChildren() {
+        var first = list("first", "children", text("firstName", "Vorname"));
+        var second = list("second", null, text("otherName", "Rufname", "children[*].firstName"));
+        return List.of(List.of(first, second), List.of(second, first));
+    }
+
+    private void startRounds(Map<String, Object> data, List<BaseFormElement> fields) {
+        configuration.editableFields = DataReviewActionNodeV1Config.EDITABLE_FIELDS_ALL;
+        configuration.dataDefinition = group("data", Stream.concat(fields.stream(), Stream.of(text("request", "Anfrage", null))).toArray(BaseFormElement[]::new));
+        startReview(data);
+    }
+
+    private void staffRound(String event, ReviewEdit edit) throws Exception {
+        var update = staffView().data();
+        if (event.equals(EVENT_REQUEST_CORRECTION)) {
+            update.putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Bitte prüfen");
+        }
+        edit.apply(update);
+        rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+        staffEvent(event, update);
+    }
+
+    private void participantRound(ReviewEdit edit) throws Exception {
+        var view = participantView();
+        var answer = view.data();
+        edit.apply(answer);
+        answerOthers(configuration.dataDefinition.getChildren(), answer);
+        participantEvent(view, answer);
+    }
+
+    @Test
+    void eachRoundStartsWithTheChangesOfTheEarlierOnes() throws Exception {
+        for (var fields : listsOfTheSameChildren()) {
+            startRounds(Map.of("children", List.of(child("Kim", 1), child("Robin", 2), child("Ada", 3))), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                editedRows(update, "first").removeFirst();
+                correct(listRows(update, "first").getFirst().getValues(), "firstName", "Robyn");
+            });
+            var ids = rowIds(participantView().data(), "second");
+            participantRound(answer -> {
+                assertEquals(List.of("Robyn", "Ada"), values(answer, "second", "otherName"));
+                var rows = editedRows(answer, "second");
+                Collections.reverse(rows);
+                rows.add(newRow("otherName", "Tom"));
+            });
+            staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                assertEquals(List.of("Ada", "Robyn", "Tom"), values(update, "first", "firstName"));
+                assertEquals(ids.reversed(), rowIds(update, "second").subList(0, 2), "The rows keep their IDs");
+                // The name from the process data is an edit like any other.
+                correct(listRows(update, "first").get(1).getValues(), "firstName", "Robin");
+                correct(listRows(update, "first").getLast().getValues(), "firstName", "Thomas");
+            });
+            participantRound(answer -> assertEquals(List.of("Ada", "Robin", "Thomas"), values(answer, "second", "otherName")));
+            assertEquals(3, ((List<?>) task.getProcessData().get("children")).size(), "Only the decision changes the process data");
+            staffRound(EVENT_ACCEPT, update -> { });
+            assertEquals(json(Map.of("children", List.of(child("Ada", 3), child("Robin", 2), Map.of("firstName", "Thomas")))), json(task.getProcessData()));
+        }
+    }
+
+    @Test
+    void aRecordThatSomebodyAddsInTwoListsStaysOneRecord() throws Exception {
+        for (var fields : listsOfTheSameChildren()) {
+            startRounds(Map.of("children", List.of(child("Kim", 1))), fields);
+            staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                editedRows(update, "first").add(newRow("firstName", "Tom"));
+                editedRows(update, "second").add(newRow("otherName", "Tom"));
+            });
+            participantRound(answer -> {
+                assertEquals(rowIds(answer, "first").getLast(), rowIds(answer, "second").getLast());
+                correct(listRows(answer, "second").getLast().getValues(), "otherName", "Thomas");
+            });
+            var update = staffView().data();
+            assertEquals(List.of("Kim", "Thomas"), values(update, "first", "firstName"));
+            // The rating of the other list belongs to the same row as before the hand-over.
+            assertNotNull(listRows(update, "first").getLast().getValues().getLiteral(choice("firstName")));
+            staffRound(EVENT_ACCEPT, other -> { });
+            assertEquals(json(Map.of("children", List.of(child("Kim", 1), Map.of("firstName", "Thomas")))), json(task.getProcessData()));
+        }
+    }
+
+    @Test
+    void aDefaultThatSomebodyClearedStaysEmpty() throws Exception {
+        var country = text("country", "Land");
+        country.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeStaticValue("Deutschland")));
+        startRounds(Map.of("name", "Ida"), List.of(text("name", "Name"), country));
+        staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update, "country", null));
+        participantRound(answer -> assertNull(answer.getLiteral("country")));
+        staffRound(EVENT_ACCEPT, update -> assertNull(update.getLiteral("country")));
+        assertEquals(Map.of("name", "Ida"), withoutEmptyValues(List.of(task.getProcessData())).getFirst());
+    }
+
+    /** Participants do not see the internal information, but they move and remove the records to which it belongs. */
+    @Test
+    void internalInformationStaysWithItsRecordWhenParticipantsMoveIt() throws Exception {
+        configuration.internalInformation = group("internal", list("internalList", "children", text("remark", "Vermerk", "remark")));
+        startRounds(Map.of("children", List.of(child("Kim", 1), child("Robin", 2), child("Ada", 3))), List.of(list("list", "children", text("firstName", "Vorname"))));
+        staffRound(EVENT_REQUEST_CORRECTION, update -> {
+            listRows(update, "internalList").getFirst().getValues().putLiteral("remark", "Erste");
+            listRows(update, "internalList").getLast().getValues().putLiteral("remark", "Dritte");
+        });
+        participantRound(answer -> {
+            var rows = editedRows(answer, "list");
+            rows.remove(1);
+            Collections.reverse(rows);
+        });
+        assertEquals(List.of("Dritte", "Erste"), values(staffView().data(), "internalList", "remark"));
+        staffRound(EVENT_ACCEPT, update -> { });
+        assertEquals(json(Map.of("children", List.of(Map.of("firstName", "Ada", "ref", 3, "remark", "Dritte"), Map.of("firstName", "Kim", "ref", 1, "remark", "Erste")))),
+                json(task.getProcessData()));
+    }
+
+    /** Whoever gets the message must be able to undo one of the edits. */
+    @Test
+    void contradictingEditsStopInTheRoundThatMakesThem() throws Exception {
+        ReviewEdit edit = update -> {
+            correct(listRows(update, "first").getFirst().getValues(), "firstName", "Kimba");
+            correct(listRows(update, "second").getFirst().getValues(), "otherName", "Kimmy");
+        };
+        var data = Map.<String, Object>of("children", List.of(child("Kim", 1)));
+        for (var fields : listsOfTheSameChildren()) {
+            useManualMessage();
+            startRounds(data, fields);
+            assertTrue(assertThrows(ResponseException.class, () -> staffRound(EVENT_REQUEST_CORRECTION, edit)).getMessage().contains("„first › Vorname“"));
+            assertEquals(ProcessTaskStatus.AwaitingStaff, task.getStatus());
+            configuration.messageConfig.executionType = SemiAutomaticMessageConfig.LayoutConfig.EXECUTION_TYPE_AUTOMATIC;
+
+            staffRound(EVENT_REQUEST_CORRECTION, update -> correct(listRows(update, "first").getFirst().getValues(), "firstName", "Kimberly"));
+            var nodeData = json(task.getNodeData());
+            var message = assertThrows(ResponseException.class, () -> participantRound(edit)).getMessage();
+            assertTrue(message.contains("„second › Rufname“"), message);
+            assertEquals(nodeData, json(task.getNodeData()));
+            // A later edit of the same value is no contradiction.
+            participantRound(answer -> correct(listRows(answer, "second").getFirst().getValues(), "otherName", "Kimmy"));
+            staffRound(EVENT_ACCEPT, update -> assertEquals(List.of("Kimmy"), values(update, "first", "firstName")));
+            assertEquals(json(Map.of("children", List.of(child("Kimmy", 1)))), json(task.getProcessData()));
+        }
+    }
+
+    private static List<String> rowIds(AuthoredElementValues data, String id) {
+        return listRows(data, id).stream().map(ReplicatingContainerLayoutElementValue::getId).toList();
+    }
+
+    private static List<Object> values(AuthoredElementValues data, String id, String field) {
+        return listRows(data, id).stream().map(row -> row.getValues().getLiteral(field)).toList();
     }
 
     /**
@@ -3844,17 +4050,24 @@ class DataReviewActionNodeV1Test {
                         }
                         var name = placeholderKey + (isParticipant ? " participant " : " staff ") + people.size() + jobs.size() + next.size();
                         staffEvent(EVENT_CONFIRM_REMAINING, deriveAgain(update));
-                        if (isParticipant && next.size() > jobs.size()) {
-                            // shortcut: the next turn does not load the further records of the other array yet. It has to start from the changes of this one.
-                            continue;
-                        }
-                        staffEvent(EVENT_ACCEPT, staffView().data());
+                        var nodeData = task.getNodeData();
+                        var runtimeData = task.getRuntimeData();
+                        for (var event : List.of(EVENT_REJECT, EVENT_ACCEPT)) {
+                            task.setNodeData(nodeData).setRuntimeData(runtimeData)
+                                    .setProcessData(new HashMap<>(Map.of("children", List.of(Map.of("firstName", "Ida", "people", people, "jobs", jobs, "next", next)))));
+                            var decision = staffView().data();
+                            if (event.equals(EVENT_REJECT)) {
+                                putInRow(decision, 0, choice("firstName"), "correction_needed");
+                                putInRow(decision, 0, note("firstName"), "Stimmt nicht");
+                            }
+                            staffEvent(event, decision);
 
-                        var expected = new ArrayList<>(people);
-                        expected.set(0, Map.of("name", "Robin", "ref", 1));
-                        var row = (Map<?, ?>) ((List<?>) task.getProcessData().get("children")).getFirst();
-                        assertEquals(expected, withoutEmptyRecords(row.get("people")), name);
-                        assertEquals(List.of(jobs, next), List.of(row.get("jobs"), row.get("next")), name);
+                            var expected = new ArrayList<>(people);
+                            expected.set(0, Map.of("name", "Robin", "ref", 1));
+                            var row = (Map<?, ?>) ((List<?>) task.getProcessData().get("children")).getFirst();
+                            assertEquals(expected, withoutEmptyRecords(row.get("people")), name);
+                            assertEquals(List.of(jobs, next), List.of(row.get("jobs"), row.get("next")), name);
+                        }
                     }
                 }
             }

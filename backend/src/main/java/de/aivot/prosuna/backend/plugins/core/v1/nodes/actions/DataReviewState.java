@@ -28,6 +28,9 @@ import java.util.stream.Stream;
  * @param notice  the notice to participants that came with the open correction request, or {@code null}
  * @param values  the values by element ID at the last hand-over, or {@code null} before the first one
  * @param internalValues the internal information by element ID, which participants never see, see {@code values}
+ * @param changes what the review changes in the process data so far, or {@code null} before the first hand-over. The next
+ *                turn starts with the process data and these changes. The values only matter for inputs without a data key and
+ *                for lists that follow their default.
  * @param dataKeys the data keys that the inputs of {@code values} had at the last hand-over, by the key of the input in the
  *                review. Dynamic structures can use the same element ID for other data later. Empty without such a structure.
  * @param internalDataKeys the same for {@code internalValues}, because both sections can use an ID at different times
@@ -47,6 +50,7 @@ record DataReviewState(
         @Nullable String notice,
         @Nullable Map<String, Object> values,
         @Nullable Map<String, Object> internalValues,
+        @Nullable DataReviewChanges changes,
         @Nonnull Map<String, String> dataKeys,
         @Nonnull Map<String, String> internalDataKeys,
         @Nonnull Map<String, String> inputFields,
@@ -63,6 +67,7 @@ record DataReviewState(
     static final String HISTORY = "history";
     static final String VALUES = "unmapped";
     static final String INTERNAL_VALUES = "internalValues";
+    static final String CHANGES = "changes";
     static final String DATA_KEYS = "dataKeys";
     static final String INTERNAL_DATA_KEYS = "internalDataKeys";
     static final String INPUT_FIELDS = "inputFields";
@@ -78,6 +83,7 @@ record DataReviewState(
                 data.get(NOTICE) instanceof String notice ? notice : null,
                 data.get(VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(VALUES)),
                 data.get(INTERNAL_VALUES) == null ? null : JsonMapperFactory.Utils.convertToMap(data.get(INTERNAL_VALUES)),
+                data.get(CHANGES) == null ? null : new DataReviewChanges(JsonMapperFactory.Utils.convertToList(data.get(CHANGES), DataReviewChanges.Change.class)),
                 texts(data.get(DATA_KEYS)),
                 texts(data.get(INTERNAL_DATA_KEYS)),
                 texts(data.get(INPUT_FIELDS)),
@@ -107,6 +113,7 @@ record DataReviewState(
         data.put(HISTORY, toJsonValue(history));
         data.put(VALUES, toJsonValue(values));
         data.put(INTERNAL_VALUES, toJsonValue(internalValues));
+        data.put(CHANGES, changes == null ? null : toJsonValue(changes.changes()));
         data.put(DATA_KEYS, dataKeys.isEmpty() ? null : dataKeys);
         data.put(INTERNAL_DATA_KEYS, internalDataKeys.isEmpty() ? null : internalDataKeys);
         data.put(INPUT_FIELDS, inputFields.isEmpty() ? null : inputFields);
@@ -121,14 +128,36 @@ record DataReviewState(
                          @Nonnull List<Field> nextFields, @Nonnull List<Entry> newEntries) {
         var nextHistory = new ArrayList<>(history);
         nextHistory.addAll(newEntries);
-        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, dataKeys, internalDataKeys, inputFields, proposals, computedRows, nextFields, nextHistory);
+        return new DataReviewState(nextRound, nextRemark, nextNotice, nextValues, nextInternalValues, changes, dataKeys, internalDataKeys, inputFields, proposals, computedRows, nextFields, nextHistory);
     }
 
     /** Describes the inputs whose values are handed over. */
     @Nonnull
     DataReviewState withInputs(@Nonnull Map<String, String> nextDataKeys, @Nonnull Map<String, String> nextInternalDataKeys,
                                @Nonnull Map<String, String> nextInputFields, @Nonnull Map<String, Proposal> nextProposals) {
-        return new DataReviewState(round, remark, notice, values, internalValues, nextDataKeys, nextInternalDataKeys, nextInputFields, nextProposals, computedRows, fields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, changes, nextDataKeys, nextInternalDataKeys, nextInputFields, nextProposals, computedRows, fields, history);
+    }
+
+    /** @param collected what the turn that ends with this state changes */
+    @Nonnull
+    DataReviewState withChanges(@Nonnull DataReviewChanges.Collected collected) {
+        var state = new DataReviewState(round, remark, notice, values, internalValues, collected.changes(), dataKeys, internalDataKeys, inputFields, proposals, computedRows, fields, history);
+        if (collected.recordIds().isEmpty()) {
+            return state;
+        }
+        // Several fields can show a record that somebody added in each of them. From now on, its rows have the same ID
+        // everywhere. Keys, values and proposals contain the ID of a row, which occurs nowhere else.
+        var json = JsonMapperFactory.getInstance().writeValueAsString(state.toNodeData());
+        for (var id : collected.recordIds().entrySet()) {
+            json = json.replace(id.getKey(), id.getValue());
+        }
+        return from(JsonMapperFactory.Utils.convertToMap(JsonMapperFactory.getInstance().readValue(json, Map.class)));
+    }
+
+    /** The process data contain the changes after the decision. */
+    @Nonnull
+    DataReviewState withoutChanges() {
+        return new DataReviewState(round, remark, notice, values, internalValues, DataReviewChanges.NONE, dataKeys, internalDataKeys, inputFields, proposals, computedRows, fields, history);
     }
 
     @Nonnull
@@ -138,7 +167,7 @@ record DataReviewState(
 
     @Nonnull
     DataReviewState withComputedRows(@Nonnull Map<String, Object> handedOver) {
-        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, proposals, handedOver, fields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, changes, dataKeys, internalDataKeys, inputFields, proposals, handedOver, fields, history);
     }
 
     /**
@@ -166,7 +195,7 @@ record DataReviewState(
             return !shown.isEmpty() && rated == 0 ? Stream.empty()
                     : Stream.of(new Field(field.elementId(), field.label(), rating, field.note(), lacksData(field.elementId(), bindings, nextInputFields, rowKeys)));
         }).toList();
-        return new DataReviewState(round, remark, notice, values, internalValues, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
+        return new DataReviewState(round, remark, notice, values, internalValues, changes, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
     }
 
     /**

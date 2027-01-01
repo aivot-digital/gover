@@ -1,7 +1,11 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
+import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -9,26 +13,45 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * Where the values on one level of a form belong in the process data. The level is the form itself or a row of a list.
- *
- * @param processData the process data, which do not change while the review runs
- * @param path        the keys and records up to the level. A record is its index in the process data, or an ID if it is new.
- * @param rows        the rows around the level from the outside in, which stand for the wildcards in the data keys
+ * Where the values on one level of a form belong in the process data. The level is the form itself or a row of a list. The
+ * data are those with which the turn started, so a row is known wherever somebody moves it.
  */
-record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<Object> path, @Nonnull List<Row> rows) {
+final class DataReviewScope {
     /** All records of an array, for an input outside of its rows. */
     static final String ALL_RECORDS = "*";
 
+    private final DataReviewChanges.Work work;
+    /** The keys and records up to the level. A record is its index in the process data, or an ID if it is new. */
+    private final List<Object> path;
+    /** The rows around the level from the outside in, which stand for the wildcards in the data keys. */
+    private final List<Row> rows;
+    private final Map<ReplicatingContainerLayoutElement, KnownRows> knownRows = new IdentityHashMap<>();
+
+    private DataReviewScope(@Nonnull DataReviewChanges.Work work, @Nonnull List<Object> path, @Nonnull List<Row> rows) {
+        this.work = work;
+        this.path = path;
+        this.rows = rows;
+    }
+
     @Nonnull
-    static DataReviewScope of(@Nonnull Map<String, Object> processData) {
-        return new DataReviewScope(processData, List.of(), List.of());
+    static DataReviewScope of(@Nonnull DataReviewChanges.Work work) {
+        return new DataReviewScope(work, List.of(), List.of());
+    }
+
+    @Nonnull
+    List<Object> path() {
+        return path;
     }
 
     /** The path of the value with this data key. It contains {@link #ALL_RECORDS} for each wildcard without a row. */
@@ -37,27 +60,36 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
         var located = new ArrayList<>(path);
         var level = 0;
         for (var segment : ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true)) {
-            located.add(ALL_RECORDS.equals(segment) && level < rows.size() ? rows.get(level++).record(size(processData, located))
-                    : segment.matches("\\d+") ? (Object) Integer.valueOf(segment)
+            located.add(ALL_RECORDS.equals(segment) && level < rows.size() ? record(rows.get(level++), located)
+                    : segment.matches("\\d+") ? work.recordAt(located, Integer.parseInt(segment))
                     : segment);
         }
         return List.copyOf(located);
     }
 
     /**
-     * @param rowId    the ID of the row, or {@code null} if it shows no record of the process data
-     * @param position where the row is in the list, which is where the search for its record begins
+     * @param earlierList the list as it was before an edit, whose rows can belong to other arrays, or {@code null}
+     * @param rowId       the ID of the row, or {@code null} if it shows no record of the process data
+     * @param position    names a row without an ID
      */
     @Nonnull
-    DataReviewScope row(@Nonnull ReplicatingContainerLayoutElement list, @Nullable String rowId, int position) {
-        var parent = rows.isEmpty() ? "" : rows.getLast().path();
-        var row = new Row(parent == null || rowId == null ? null : parent + list.getId() + "/", rowId == null ? "#" + position : rowId, position);
+    DataReviewScope row(@Nonnull ReplicatingContainerLayoutElement list, @Nullable ReplicatingContainerLayoutElement earlierList,
+                        @Nullable String rowId, int position) {
+        var lists = (earlierList == null ? List.of(list) : List.of(list, earlierList)).stream().map(this::knownRows).toList();
+        var arrays = lists.stream().flatMap(known -> known.arrays().keySet().stream()).collect(Collectors.toSet());
+        var id = rowId == null ? "#" + position : rowId;
+        var known = rowId == null ? null : lists.stream().flatMap(rowsOfList -> rowsOfList.rows().stream()).filter(row -> row.id().equals(rowId)).findFirst().orElse(null);
+        return inRow(list, known == null ? new Row(id, -1, null, rowPath(list, id), arrays) : new Row(id, known.position(), known.index(), known.path(), arrays));
+    }
+
+    @Nonnull
+    private DataReviewScope inRow(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Row row) {
         var rowPath = path;
         if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
             rowPath = new ArrayList<>(locate(list.getDestinationKey()));
-            rowPath.add(row.record(size(processData, rowPath)));
+            rowPath.add(record(row, rowPath));
         }
-        return new DataReviewScope(processData, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList());
+        return new DataReviewScope(work, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList());
     }
 
     /** What is at this path, or {@code null} without such a value. */
@@ -75,11 +107,162 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
     /** The record of an array that the innermost row shows. */
     @Nonnull
     Object record(@Nonnull List<Object> array) {
-        return rows.getLast().record(size(processData, array));
+        return record(rows.getLast(), array);
     }
 
-    private static int size(@Nonnull Map<String, Object> processData, @Nonnull List<Object> array) {
-        return valueAt(processData, array) instanceof List<?> records ? records.size() : 0;
+    /** Whether somebody added the innermost row in this turn. */
+    boolean isNewRow() {
+        return rows.getLast().position() < 0 && rows.getLast().index() == null;
+    }
+
+    /** The record that a row shows in an array, or the ID of the row if it is new there. */
+    @Nonnull
+    private Object record(@Nonnull Row row, @Nonnull List<Object> array) {
+        var records = work.records(array);
+        if (row.position() >= 0 && row.arrays().contains(array)) {
+            return row.position() < records.size() ? records.get(row.position()) : row.id();
+        }
+        // A summary can show another array next to the one that the list writes.
+        return row.index() != null && records.contains(row.index()) ? row.index() : row.id();
+    }
+
+    /**
+     * The arrays that the rows of a list write, and whether their records are single values. A list without its own array
+     * writes those that the fields in its rows address.
+     */
+    @Nonnull
+    Map<List<Object>, Boolean> arrays(@Nonnull ReplicatingContainerLayoutElement list) {
+        return knownRows(list).arrays();
+    }
+
+    @Nonnull
+    private Map<List<Object>, Boolean> findArrays(@Nonnull ReplicatingContainerLayoutElement list,
+                                                  @Nonnull Function<ReplicatingContainerLayoutElement, List<BaseFormElement>> childrenOf) {
+        var arrays = new LinkedHashMap<List<Object>, Boolean>();
+        if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
+            arrays.put(locate(list.getDestinationKey()), false);
+        } else {
+            collectArrays(childrenOf.apply(list), childrenOf, arrays);
+        }
+        return arrays;
+    }
+
+    private void collectArrays(@Nonnull List<BaseFormElement> children, @Nonnull Function<ReplicatingContainerLayoutElement, List<BaseFormElement>> childrenOf,
+                               @Nonnull Map<List<Object>, Boolean> arrays) {
+        for (var child : children) {
+            if (child instanceof BaseInputElement<?> input && StringUtils.isNotNullOrEmpty(input.getDestinationKey())) {
+                var located = locate(input.getDestinationKey());
+                var index = located.indexOf(ALL_RECORDS);
+                if (index >= 0) {
+                    arrays.merge(located.subList(0, index), index == located.size() - 1, Boolean::logicalAnd);
+                }
+            } else if (child instanceof ReplicatingContainerLayoutElement list) {
+                collectArrays(childrenOf.apply(list), childrenOf, arrays);
+            }
+        }
+    }
+
+    @Nonnull
+    private KnownRows knownRows(@Nonnull ReplicatingContainerLayoutElement list) {
+        var known = knownRows.get(list);
+        if (known == null) {
+            var arrays = findArrays(list, ReplicatingContainerLayoutElement::writableChildren);
+            known = new KnownRows(arrays, findRows(list, arrays.keySet()));
+            knownRows.put(list, known);
+        }
+        return known;
+    }
+
+    /** The rows that a list shows when the turn starts. */
+    @Nonnull
+    private List<Row> findRows(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Set<List<Object>> arrays) {
+        var found = new ArrayList<Row>();
+        var ids = new HashSet<String>();
+        var count = arrays.stream().mapToInt(array -> work.records(array).size()).max().orElse(0);
+        for (var position = 0; position < count; position++) {
+            var place = position;
+            var records = arrays.stream().map(work::records).filter(all -> place < all.size()).map(all -> all.get(place)).toList();
+            var index = records.stream().filter(Integer.class::isInstance).map(Integer.class::cast).findFirst().orElse(null);
+            var rowPath = rowPath(list, index == null ? records.getFirst() : index);
+            var id = index == null ? records.getFirst().toString() : AuthoredInputValueService.rowId(rowPath);
+            if (!ids.add(id)) {
+                // Arrays of different lengths can show the same record next to different ones.
+                id = AuthoredInputValueService.rowId(rowPath(list, records));
+                ids.add(id);
+            }
+            found.add(new Row(id, position, index, rowPath, arrays));
+        }
+        // Summaries and the placeholders of a dynamic structure can address further records. They follow the rows that the list writes.
+        for (var array : findArrays(list, ReplicatingContainerLayoutElement::getChildren).keySet()) {
+            for (var record : arrays.contains(array) ? List.of() : work.records(array)) {
+                var rowPath = rowPath(list, record);
+                var id = record instanceof Integer ? AuthoredInputValueService.rowId(rowPath) : record.toString();
+                if (arrays.stream().noneMatch(written -> work.isStored(written, record)) && found.stream().noneMatch(row -> record.equals(row.index())) && ids.add(id)) {
+                    found.add(new Row(id, -1, record instanceof Integer index ? index : null, rowPath, arrays));
+                }
+            }
+        }
+        return found;
+    }
+
+    /** See {@link AuthoredInputValueService#rowPath}, which only knows the indexes of rows. */
+    @Nonnull
+    private String rowPath(@Nonnull ReplicatingContainerLayoutElement list, @Nonnull Object record) {
+        return (rows.isEmpty() ? "" : rows.getLast().path()) + list.getId() + "/" + record + "/";
+    }
+
+    /** What the inputs of this level show when the turn starts. Inputs without such a value are missing. */
+    @Nonnull
+    AuthoredElementValues values(@Nonnull List<BaseFormElement> inputs) {
+        var values = new AuthoredElementValues();
+        for (var element : inputs) {
+            if (element instanceof ReplicatingContainerLayoutElement list) {
+                putRows(values, list);
+            } else if (element instanceof BaseInputElement<?> input && StringUtils.isNotNullOrEmpty(input.getDestinationKey())
+                    && work.find(locate(input.getDestinationKey())) instanceof List<Object> found) {
+                values.putLiteral(input.getId(), input instanceof TableInputElement ? withRecordKeys(found, work.valueAt(found)) : work.valueAt(found));
+            }
+        }
+        return values;
+    }
+
+    private void putRows(@Nonnull AuthoredElementValues values, @Nonnull ReplicatingContainerLayoutElement list) {
+        var known = knownRows(list);
+        if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
+            var found = work.find(locate(list.getDestinationKey()));
+            if (found == null) {
+                return;
+            }
+            if (!(work.valueAt(found) instanceof List)) {
+                values.putLiteral(list.getId(), work.valueAt(found));
+                return;
+            }
+        } else if (known.rows().isEmpty() && known.arrays().keySet().stream().noneMatch(work.orders()::containsKey)) {
+            // A default only fills a list that nobody emptied.
+            return;
+        }
+        values.putLiteral(list.getId(), known.rows().stream()
+                .map(row -> new ReplicatingContainerLayoutElementValue().setId(row.id()).setValues(inRow(list, row).values(list.getRowChildren(row.id()))))
+                .collect(Collectors.toCollection(ArrayList::new)));
+    }
+
+    @Nullable
+    private Object withRecordKeys(@Nonnull List<Object> array, @Nullable Object table) {
+        if (!(table instanceof List<?> items)) {
+            return table;
+        }
+        var records = work.records(array);
+        var named = new ArrayList<>();
+        for (var index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            if (item instanceof Map<?, ?> values) {
+                var row = new LinkedHashMap<Object, Object>(values);
+                row.put(TableInputElement.RECORD_KEY, recordKey(array, records.get(index)));
+                item = row;
+            }
+            named.add(item);
+        }
+        return named;
     }
 
     /** The name of a record in the rows of a table, see {@link TableInputElement#RECORD_KEY}. */
@@ -106,40 +289,17 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
         return record(recordKey) instanceof Integer;
     }
 
+    private record KnownRows(@Nonnull Map<List<Object>, Boolean> arrays, @Nonnull List<Row> rows) {
+    }
+
     /**
-     * A row of a list. Its ID belongs to the record that it showed in the process data, so it is known wherever the row is
-     * now, see {@link AuthoredInputValueService#assignPositionalRowIds}.
+     * A row of a list. Its ID belongs to its record, so it stays the same in all rounds.
+     *
+     * @param position where the row is in the arrays that the list writes, or -1 if it is in none of them yet
+     * @param index    the record of the process data to which its ID belongs, or {@code null} for a new one
+     * @param path     the path of the row in the form, which starts with the one of the row around its list
+     * @param arrays   the arrays that the list writes
      */
-    static final class Row {
-        @Nullable
-        private final String listPath;
-        private final String id;
-        private final int position;
-        @Nullable
-        private Integer index;
-        private int searched;
-
-        private Row(@Nullable String listPath, @Nonnull String id, int position) {
-            this.listPath = listPath;
-            this.id = id;
-            this.position = position;
-        }
-
-        /** The index of the record that the row shows in an array of this size, or the ID of the row if it is new there. */
-        @Nonnull
-        Object record(int size) {
-            if (index == null && listPath != null) {
-                index = IntStream.concat(IntStream.of(position), IntStream.range(searched, size))
-                        .filter(other -> AuthoredInputValueService.rowId(listPath + other + "/").equals(id)).boxed().findFirst().orElse(null);
-                searched = Math.max(searched, size);
-            }
-            return index != null && index < size ? index : id;
-        }
-
-        /** See {@link AuthoredInputValueService#rowPath}. The rows inside of a new one have no record either. */
-        @Nullable
-        private String path() {
-            return index == null ? null : listPath + index + "/";
-        }
+    private record Row(@Nonnull String id, int position, @Nullable Integer index, @Nonnull String path, @Nonnull Set<List<Object>> arrays) {
     }
 }

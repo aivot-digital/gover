@@ -117,9 +117,9 @@ class DataReviewChangesTest {
     void theReviewedDataAreAvailableWithoutTheInternalChanges() throws Exception {
         var data = Map.<String, Object>of("city", "Musterstadt", "note", "alt");
         var reviewed = form(values("city", "Musterstadt"), values("city", "Neustadt"), text("city", "city"));
-        var internal = new DataReviewChanges.Form(group(text("note", "note")), derived(values("note", "neu")), group(text("note", "note")), derived(values("note", "alt")), true);
+        var internal = form(new DataReviewChanges.View(group(text("note", "note")), derived(values("note", "neu"))), new DataReviewChanges.View(group(text("note", "note")), derived(values("note", "alt"))), true);
 
-        var collected = DataReviewChanges.collect(data, List.of(reviewed, internal));
+        var collected = DataReviewChanges.collect(data, DataReviewChanges.NONE, List.of(reviewed, internal), true);
 
         assertEquals(Map.of("city", "Neustadt", "note", "alt"), collected.changes().apply(data, false).data());
         var work = collected.changes().apply(data, true);
@@ -137,7 +137,7 @@ class DataReviewChangesTest {
         var before = values("table", List.of(Map.of("name", "Kim")));
         var after = values("table", List.of(Map.of("name", "Robin"), Map.of("name", "Sam")));
         for (var isInternal : List.of(false, true)) {
-            var form = new DataReviewChanges.Form(group(table), computed(after), group(table), computed(before), isInternal);
+            var form = form(new DataReviewChanges.View(group(table), computed(after)), new DataReviewChanges.View(group(table), computed(before)), isInternal);
             assertEquals(Map.of("people", after.get("table")), save(Map.of("people", before.get("table")), form).data());
             assertEquals(Map.of("people", after.get("table")), save(Map.of(), form).data());
 
@@ -146,7 +146,7 @@ class DataReviewChangesTest {
                 assertStopped(data, form, "table");
                 continue;
             }
-            var collected = DataReviewChanges.collect(data, List.of(form));
+            var collected = DataReviewChanges.collect(data, DataReviewChanges.NONE, List.of(form), true);
             assertEquals(Set.of("Interne Zusatzinformationen › table"), collected.skipped());
             assertEquals(data, collected.changes().apply(data, true).data());
         }
@@ -176,25 +176,30 @@ class DataReviewChangesTest {
 
     /** Saves the edits of the form. The order of its inputs must not matter. */
     private static DataReviewChanges.Work save(Map<String, Object> data, DataReviewChanges.Form form) throws ResponseException {
-        var work = DataReviewChanges.collect(data, List.of(form)).changes().apply(data, true);
-        assertEquals(work.data(), DataReviewChanges.collect(data, List.of(reversed(form))).changes().apply(data, true).data());
+        var work = DataReviewChanges.collect(data, DataReviewChanges.NONE, List.of(form), true).changes().apply(data, true);
+        assertEquals(work.data(), DataReviewChanges.collect(data, DataReviewChanges.NONE, List.of(reversed(form)), true).changes().apply(data, true).data());
         return work;
     }
 
     private static void assertStopped(Map<String, Object> data, DataReviewChanges.Form form, String... labels) {
         for (var ordered : List.of(form, reversed(form))) {
-            var error = assertThrows(ResponseException.class, () -> DataReviewChanges.collect(data, List.of(ordered)));
+            var error = assertThrows(ResponseException.class, () -> DataReviewChanges.collect(data, DataReviewChanges.NONE, List.of(ordered), true));
             Stream.of(labels).forEach(label -> assertTrue(error.getMessage().contains("„" + label + "“"), error.getMessage()));
         }
     }
 
     private static DataReviewChanges.Form reversed(DataReviewChanges.Form form) {
-        var inputs = new ArrayList<>(form.inputs().getChildren()).reversed().toArray(BaseFormElement[]::new);
-        return new DataReviewChanges.Form(group(inputs), form.derived(), group(inputs), form.unedited(), form.internal());
+        var inputs = group(new ArrayList<>(form.edited().inputs().getChildren()).reversed().toArray(BaseFormElement[]::new));
+        return form(new DataReviewChanges.View(inputs, form.edited().derived()), new DataReviewChanges.View(inputs, form.unedited().derived()), form.internal());
     }
 
     private static DataReviewChanges.Form form(EffectiveElementValues shown, EffectiveElementValues edited, BaseFormElement... inputs) {
-        return new DataReviewChanges.Form(group(inputs), derived(edited), group(inputs), derived(shown), false);
+        return form(new DataReviewChanges.View(group(inputs), derived(edited)), new DataReviewChanges.View(group(inputs), derived(shown)), false);
+    }
+
+    /** A form of the first turn. */
+    private static DataReviewChanges.Form form(DataReviewChanges.View edited, DataReviewChanges.View unedited, boolean internal) {
+        return new DataReviewChanges.Form(edited, unedited, unedited, internal);
     }
 
     private static DerivedRuntimeElementData derived(EffectiveElementValues values) {
