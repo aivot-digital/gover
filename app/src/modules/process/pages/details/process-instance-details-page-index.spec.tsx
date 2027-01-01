@@ -10,6 +10,7 @@ import {type ProcessInstanceDetails} from '../../entities/process-instance-detai
 import {RetentionTimeUnit} from '../../enums/retention-time-unit';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceStatus} from '../../enums/process-instance-status';
+import * as staffEvents from '../../../staff-events/hooks/use-staff-event';
 import {ProcessInstanceDetailsPageIndex} from './process-instance-details-page-index';
 
 const dispatch = vi.hoisted(() => vi.fn());
@@ -47,7 +48,7 @@ const createItem = (): ProcessInstanceDetails => ({
     pendingPaymentTaskIds: [],
     activeTasks: [],
 });
-function itemView(item: ProcessInstanceDetails) {
+function itemView(item: ProcessInstanceDetails, refresh = vi.fn()) {
     return (
         <MemoryRouter>
             <GenericDetailsPageContext.Provider
@@ -57,7 +58,7 @@ function itemView(item: ProcessInstanceDetails) {
                     setAdditionalData: vi.fn(),
                     isBusy: false,
                     setIsBusy: vi.fn(),
-                    refresh: vi.fn(),
+                    refresh,
                     subscribeEvent: vi.fn(() => vi.fn()),
                     isEditable: false,
                 }}
@@ -73,6 +74,20 @@ function renderItem(item: ProcessInstanceDetails) {
 }
 
 describe('Process instance information', () => {
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the page while an active task is executing and stops once it has ended', () => {
+        const recheck = vi.spyOn(staffEvents, 'useStaffRecheck');
+        const refresh = vi.fn();
+        const active = {id: 1, name: 'Text mit KI erstellen', assignedUserId: null, assignedUserDeputies: [], assignedCustomerIdentityId: null};
+        const withStatus = (status: ProcessTaskStatus) => ({...createItem(), activeTasks: [{...active, status}]});
+        const view = render(itemView(withStatus(ProcessTaskStatus.Executing), refresh));
+        expect(recheck.mock.lastCall?.[0].enabled).toBe(true);
+        recheck.mock.lastCall?.[0].onRecheck();
+        expect(refresh).toHaveBeenCalledExactlyOnceWith({background: true});
+        view.rerender(itemView(withStatus(ProcessTaskStatus.Failed), refresh));
+        expect(recheck.mock.lastCall?.[0].enabled).toBe(false);
+    });
+
     beforeEach(() => {
         vi.restoreAllMocks();
         dispatch.mockClear();

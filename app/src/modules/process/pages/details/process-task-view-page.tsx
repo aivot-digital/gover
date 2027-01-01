@@ -25,7 +25,7 @@ import {useParams} from 'react-router-dom';
 import {useRefreshPermissionSet} from '../../../permissions/hooks/use-permissions';
 import {Permission} from '../../../../data/permissions/permission';
 import {type GenericDetailsPageControlRef} from '../../../../components/generic-details-page/generic-details-page-props';
-import {useStaffEvent} from '../../../staff-events/hooks/use-staff-event';
+import {useStaffEvent, useStaffRecheck} from '../../../staff-events/hooks/use-staff-event';
 import {PROCESS_INSTANCE_STAFF_EVENT_TYPE} from '../../data/process-instance-staff-event-type';
 import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 
@@ -177,6 +177,12 @@ export function ProcessTaskViewPage() {
         enabled: instanceId != null,
         onEvent: () => controlRef.current?.refresh({background: true}),
     });
+    // Losing the backend that runs the task can also lose the event about its end.
+    const [isExecuting, setIsExecuting] = React.useState(false);
+    useStaffRecheck({
+        enabled: isExecuting,
+        onRecheck: () => controlRef.current?.refresh({background: true}),
+    });
     const refreshPermissionSet = useRefreshPermissionSet();
     return (
         <PageWrapper
@@ -187,6 +193,7 @@ export function ProcessTaskViewPage() {
             <GenericDetailsPage<ProcessTaskDetailsPageItem, string, undefined>
                 key={taskId}
                 controlRef={controlRef}
+                onItemChange={(item) => setIsExecuting(item?.task.status === ProcessTaskStatus.Executing)}
                 header={(item) => {
                     return {
                         icon: <Task />,
