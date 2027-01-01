@@ -163,8 +163,8 @@ public final class GuardedHttpClient extends HttpClient {
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
             var cancelled = super.cancel(mayInterruptIfRunning);
-            var request = running;
-            if (request != null) request.cancel(mayInterruptIfRunning);
+            // The connection of a completed request can already belong to another one.
+            if (cancelled && running != null) running.cancel(mayInterruptIfRunning);
             return cancelled;
         }
     }
