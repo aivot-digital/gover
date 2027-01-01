@@ -179,6 +179,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -1028,6 +1029,7 @@ class ProcessExecutionPostgresTest {
 
         assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(id));
         assertEquals(0, commits.remaining.get());
+        assertEquals(1, eventsTitled(id, "Anlage erstellt"));
         assertEquals(1, storedAttachments.findAllByAttachmentSetId(attachmentSets.findAllByProcessInstanceIdAndDataKey(id, "antwort").getFirst().getId()).size());
     }
 
@@ -1039,13 +1041,17 @@ class ProcessExecutionPostgresTest {
         slow.beforeOutcome = () -> {
             beforeOutcome.add(tasksOfReadableAttachments(slow.lastInstanceId).size());
             beforeOutcome.add(attachmentRows.findAllByProcessInstanceIdAndRemovedAtIsNull(slow.lastInstanceId).size());
+            beforeOutcome.add(tasksOfAttachmentsReadableByKey().size());
+            beforeOutcome.add(eventsTitled(slow.lastInstanceId, "Anlage erstellt"));
         };
         var id = startSlowCall();
 
         finishCalls();
 
-        assertEquals(List.of(0, 0), beforeOutcome);
+        assertEquals(List.of(0, 0, 0, 0), beforeOutcome);
         assertEquals(1, tasksOfReadableAttachments(id).size());
+        assertEquals(1, tasksOfAttachmentsReadableByKey().size());
+        assertEquals(1, eventsTitled(id, "Anlage erstellt"));
         assertEquals(1, storedFiles.size());
         // Nothing deletes the file of an accepted result later.
         sql.update("update process_instance_attachments set deletion_due_at = deletion_due_at - interval '2 days'");
@@ -1073,7 +1079,10 @@ class ProcessExecutionPostgresTest {
                 storeAttachment(context);
                 if (first && !duringUpload) pause.run();
             } finally {
-                if (first) readableAfterwards.addAll(tasksOfReadableAttachments(slow.lastInstanceId));
+                if (first) {
+                    readableAfterwards.addAll(tasksOfReadableAttachments(slow.lastInstanceId));
+                    readableAfterwards.addAll(tasksOfAttachmentsReadableByKey());
+                }
             }
         };
         slow.answer.countDown();
@@ -1081,6 +1090,11 @@ class ProcessExecutionPostgresTest {
         deliver(id);
         assertTrue(paused.await(5, TimeUnit.SECONDS));
 
+        // Neither the key nor the history gives the file away before the result is accepted.
+        var staged = attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getKey).toList();
+        assertEquals(duringUpload ? 0 : 1, staged.size());
+        assertEquals(List.of(), tasksOfAttachmentsReadableByKey());
+        assertEquals(0, eventsTitled(id, "Anlage erstellt"));
         interrupt(id);
         assertEquals(List.of(), tasksOfReadableAttachments(id));
         restarts.restartFailedInstance(id, userId, () -> {});
@@ -1089,11 +1103,15 @@ class ProcessExecutionPostgresTest {
 
         var completed = List.of(sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id));
         assertEquals(completed, tasksOfReadableAttachments(id));
+        assertEquals(completed, tasksOfAttachmentsReadableByKey());
         resumed.countDown();
         finishCalls();
 
-        assertEquals(completed, readableAfterwards);
+        assertEquals(List.of(completed.getFirst(), completed.getFirst()), readableAfterwards);
         assertEquals(completed, tasksOfReadableAttachments(id));
+        assertEquals(completed, tasksOfAttachmentsReadableByKey());
+        for (var key : staged) assertEquals(Optional.empty(), storedAttachments.retrieve(key));
+        assertEquals(completed, sql.queryForList("select process_instance_task_id from process_instance_events where process_instance_id = ? and title = 'Anlage erstellt'", Long.class, id));
         assertEquals(completed, attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
         assertEquals(1, attachmentSets.count());
         assertEquals(1, storedFiles.size());
@@ -1157,8 +1175,10 @@ class ProcessExecutionPostgresTest {
         finishCalls();
 
         assertEquals(List.of(), tasksOfReadableAttachments(id));
+        assertEquals(0, eventsTitled(id, "Anlage erstellt"));
         storedAttachments.retryOverdueAttachmentDeletions();
         assertEquals(1, attachmentRows.count());
+        assertEquals(List.of(), tasksOfAttachmentsReadableByKey());
         sql.update("update process_instance_attachments set deletion_due_at = deletion_due_at - interval '2 days'");
         storedAttachments.retryOverdueAttachmentDeletions();
         assertEquals(0, attachmentRows.count());
@@ -1257,6 +1277,19 @@ class ProcessExecutionPostgresTest {
         return new ProcessInstanceAttachmentSetService(attachmentSets).findAllByProcessInstanceIdAndDataKey(instanceId, "antwort").stream()
                 .flatMap(set -> storedAttachments.findAllByAttachmentSetId(set.getId()).stream())
                 .map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList();
+    }
+
+    /** The files that staff and customers get by their key. */
+    private List<Long> tasksOfAttachmentsReadableByKey() {
+        var readable = new ArrayList<Long>();
+        try {
+            for (var attachment : attachmentRows.findAll()) {
+                storedAttachments.retrieve(attachment.getKey()).ifPresent(found -> readable.add(found.getProcessInstanceTaskId()));
+            }
+        } catch (ResponseException exception) {
+            throw new IllegalStateException(exception);
+        }
+        return readable;
     }
 
     private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {

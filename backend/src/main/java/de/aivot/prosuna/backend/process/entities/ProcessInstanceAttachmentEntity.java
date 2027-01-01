@@ -83,7 +83,8 @@ public class ProcessInstanceAttachmentEntity {
     /**
      * When the task of this flagged attachment ended. The row is kept until its file is deleted from storage, so a
      * failed deletion can be retried; a due attachment is never restored. A time in the future marks an attachment
-     * whose attempt has not ended yet, so it is deleted even if nothing ever decides about it.
+     * whose attempt has not ended yet, so it is deleted even if nothing ever decides about it. In both cases the
+     * attachment cannot be read by its key either.
      */
     @Nullable
     private Instant deletionDueAt;
