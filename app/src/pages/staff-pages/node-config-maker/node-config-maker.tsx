@@ -35,6 +35,7 @@ export function NodeConfigMaker() {
     }, [layout]);
 
     const [values, setValues] = useState<AuthoredElementValues>({});
+    const [clearCopiedFunctionSignal, setClearCopiedFunctionSignal] = useState(0);
 
     const handleDownloadConfig = () => {
         downloadObjectFile('config.json', layout);
@@ -45,6 +46,7 @@ export function NodeConfigMaker() {
             .then(response => {
                 if (response != null) {
                     setLayout(normalizeElementDefinition(response));
+                    setClearCopiedFunctionSignal((prev) => prev + 1);
                 }
             });
     };
@@ -121,6 +123,7 @@ export function NodeConfigMaker() {
                         editable={true}
                         displayContext={ElementDisplayContext.StaffFacing}
                         allowElementIdEditing={true}
+                        clearCopiedFunctionSignal={clearCopiedFunctionSignal}
                     />
                 </Stack>
             </Container>

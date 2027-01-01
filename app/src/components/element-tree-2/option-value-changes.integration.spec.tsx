@@ -1,13 +1,21 @@
 import {type PropsWithChildren, useState} from 'react';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import {MemoryRouter} from 'react-router-dom';
+import {MemoryRouter, Route, Routes} from 'react-router-dom';
 import {beforeEach, expect, it, vi} from 'vitest';
 import {ElementDisplayContext} from '../../data/element-type/element-child-options';
 import {ElementType} from '../../data/element-type/element-type';
 import {type AnyFormElement} from '../../models/elements/form/any-form-element';
+import {createDerivedRuntimeElementData} from '../../models/element-data';
 import {type GroupLayout} from '../../models/elements/form/layout/group-layout';
+import {type Preset} from '../../models/entities/preset';
+import {type PresetVersion} from '../../models/entities/preset-version';
 import {ElementsApiService} from '../../modules/elements/elements-api-service';
+import {FormStatus} from '../../modules/forms/enums/form-status';
+import {PresetVersionApiService} from '../../modules/presets/preset-version-api-service';
+import {PresetsApiService} from '../../modules/presets/presets-api-service';
+import {SearchItemService} from '../../modules/search/search-item-service';
+import {PresetEditPage} from '../../pages/staff-pages/preset-pages/preset-edit-page';
 import {ConfirmProvider} from '../../providers/confirm-provider';
 import {DragAndDropProvider} from '../../providers/drag-and-drop-provider';
 import {generateElementWithDefaultValues} from '../../utils/generate-element-with-default-values';
@@ -22,6 +30,12 @@ vi.mock('allotment', () => {
     const Container = ({children}: PropsWithChildren) => <div>{children}</div>;
     return {Allotment: Object.assign(Container, {Pane: Container})};
 });
+vi.mock('../../modules/permissions/hooks/use-permissions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../../modules/permissions/hooks/use-permissions')>(),
+    useHasSystemPermission: () => true,
+    useRequireSystemPermission: () => undefined,
+}));
+vi.mock('../../dialogs/preset-dialogs/versions-preset-dialog/versions-preset-dialog', () => ({VersionsPresetDialog: () => null}));
 vi.mock('../../modules/process/pages/details/components/process-node-editor/process-node-editor-context', () => ({
     useOptionalProcessNodeEditorContext: () => null,
 }));
@@ -291,3 +305,26 @@ it('no longer offers a copied function after undoing, redoing or discarding chan
     fireEvent.click(screen.getByRole('button', {name: 'Bearbeiten', hidden: true}));
     expect(await isCopyAvailable()).toBe(false);
 }, 30_000);
+
+it('no longer offers a copied function if the preset editor could not save the changed option value', async () => {
+    const rootElement = {...generateElementWithDefaultValues(ElementType.GroupLayout), id: 'group', children: [breed, details, hint]} as GroupLayout;
+    vi.spyOn(PresetsApiService.prototype, 'retrieve').mockResolvedValue({key: 'pets', title: 'Haustiere', draftedVersion: 1} as Preset);
+    vi.spyOn(PresetsApiService.prototype, 'determinePresetState').mockResolvedValue({elementData: createDerivedRuntimeElementData(), logItems: []});
+    vi.spyOn(SearchItemService.prototype, 'recordRecentSearchItem').mockResolvedValue(undefined);
+    vi.spyOn(PresetVersionApiService.prototype, 'retrieve').mockResolvedValue({presetKey: 'pets', version: 1, status: FormStatus.Drafted, rootElement} as PresetVersion);
+    const update = vi.spyOn(PresetVersionApiService.prototype, 'update').mockRejectedValue({status: 500, message: 'Fehler'});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<ConfirmProvider><DragAndDropProvider><MemoryRouter initialEntries={['/presets/pets/1']}>
+        <Routes><Route path="/presets/:key/:version" element={<PresetEditPage/>}/></Routes>
+    </MemoryRouter></DragAndDropProvider></ConfirmProvider>);
+    await screen.findByText('Struktur');
+
+    await copyVisibility();
+    await closeEditor();
+    expect(await isCopyAvailable()).toBe(true);
+    await applyOptions('Hund|hund\nSonstiges|sonstige');
+    fireEvent.click(within(await findDialog()).getByRole('button', {name: 'Ausdrücke anpassen'}));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    await waitForClosedEditor();
+    expect(await isCopyAvailable()).toBe(false);
+}, 20_000);
