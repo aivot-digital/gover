@@ -187,7 +187,7 @@ describe('CustomerInstanceView', () => {
 
     describe('while a new payment is requested although an earlier one has been confirmed', () => {
         const tasks = [
-            createTask('latest-attempt', ProcessTaskStatus.AwaitingPayment),
+            {...createTask('latest-attempt', ProcessTaskStatus.AwaitingPayment), paymentReconciliationRequired: true},
             {...createTask('paid-attempt', ProcessTaskStatus.Restarted), paymentConfirmationAvailable: true},
         ];
 
@@ -198,12 +198,46 @@ describe('CustomerInstanceView', () => {
             render(<CustomerInstanceView/>);
             const alert = await screen.findByRole('alert');
             expect(alert).toHaveTextContent('Bitte bezahlen Sie nicht erneut');
-            expect(alert).toHaveTextContent('Bitte wenden Sie sich an die zuständige Stelle, damit sie Ihre Zahlung zuordnen kann.');
+            expect(alert).toHaveTextContent('Bitte wenden Sie sich an die zuständige Stelle, damit sie die frühere Zahlung zuordnen kann.');
             fireEvent.click(screen.getByRole('button', {name: 'Zahlungsbestätigung als PDF herunterladen'}));
             await waitFor(() => expect(getPdf).toHaveBeenCalledWith('instance-key', 'paid-attempt'));
             expect(screen.queryByText('Aufgabenansicht')).not.toBeInTheDocument();
             expect(screen.queryByText('Lädt')).not.toBeInTheDocument();
             expect(mocks.navigate).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            // Another browser only sees the task of its link.
+            ['in another browser', []],
+            // The browser that submitted the form also sees the form task, whose receipt belongs to another payment.
+            ['of a later element', [{...createTask('form-task', ProcessTaskStatus.Completed), paymentConfirmationAvailable: true}]],
+        ])('withholds the new payment but offers no receipt %s', async (_, otherTasks) => {
+            mocks.params.taskAccessKey = 'latest-attempt';
+            vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(createStatus([...otherTasks, tasks[0]!]));
+            render(<CustomerInstanceView/>);
+            expect(await screen.findByRole('alert')).toHaveTextContent('Bitte bezahlen Sie nicht erneut');
+            expect(screen.queryByText('Aufgabenansicht')).not.toBeInTheDocument();
+            expect(screen.queryByText('Lädt')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /Zahlungsbestätigung/})).not.toBeInTheDocument();
+            expect(mocks.navigate).not.toHaveBeenCalled();
+        });
+
+        it('removes the payment from a page that is already open', async () => {
+            mocks.params.taskAccessKey = 'latest-attempt';
+            vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+                .mockResolvedValueOnce(createStatus([createTask('latest-attempt', ProcessTaskStatus.AwaitingPayment)]))
+                .mockResolvedValue(createStatus([tasks[0]!]));
+            vi.useFakeTimers();
+            try {
+                render(<CustomerInstanceView/>);
+                await act(() => vi.advanceTimersByTimeAsync(0));
+                expect(screen.getByText('Aufgabenansicht')).toBeVisible();
+                await act(() => vi.advanceTimersByTimeAsync(2000));
+                expect(screen.getByRole('alert')).toHaveTextContent('Bitte bezahlen Sie nicht erneut');
+                expect(screen.queryByText('Aufgabenansicht')).not.toBeInTheDocument();
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it('keeps the view of the paid attempt, which has its own download', async () => {

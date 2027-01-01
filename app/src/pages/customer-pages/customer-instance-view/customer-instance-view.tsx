@@ -9,7 +9,6 @@ import {
     CustomerTaskViewApiService,
     getActiveCustomerTasks,
     getCustomerTasks,
-    getPaidAttemptToReconcile,
     ProcessInstanceStatusResponse,
 } from './customer-task-view-api-service';
 import {useAppDispatch} from '../../../hooks/use-app-dispatch';
@@ -228,7 +227,7 @@ export function CustomerInstanceView() {
             return;
         }
 
-        const nextTask = getPaidAttemptToReconcile(customerTasks) == null ? getActiveCustomerTasks(customerTasks)[0] : undefined;
+        const nextTask = getActiveCustomerTasks(customerTasks).find((task) => !task.paymentReconciliationRequired);
         if (nextTask != null) {
             navigate(buildCustomerTaskPath(instanceAccessKey, nextTask.accessKey), {replace: true});
         } else if (taskAccessKey != null) {
@@ -246,16 +245,18 @@ export function CustomerInstanceView() {
         return null;
     }
 
-    const paidAttemptToReconcile = getPaidAttemptToReconcile(customerTasks);
-    const receiptTask = paidAttemptToReconcile ?? (taskAccessKey == null
+    const reconciliationRequired = customerTasks.some((task) => task.paymentReconciliationRequired);
+    // Only the browser that submitted the instance lists the attempts of the first task, latest first. The holder of any
+    // other link may not know the paid attempt, so its receipt stays with its own link.
+    const receiptTask = taskAccessKey == null || (customerTasks[0] === selectedTask && selectedTask?.paymentReconciliationRequired)
         ? customerTasks.find(task => task.paymentConfirmationAvailable)
-        : selectedTask);
+        : selectedTask;
     const blocked = isProcessInstanceBlocked(instanceStatus.status);
     const locked = instanceStatus.status === ProcessInstanceStatus.Locked;
     const showTaskView = showingHandoffReceipt || selectedTask?.status === ProcessTaskStatus.Completed
         || (!blocked && (selectedTask != null || keepTaskView)
             // Do not offer the payment of the latest attempt, but keep the view of the paid one.
-            && (paidAttemptToReconcile == null || selectedTask?.status !== ProcessTaskStatus.AwaitingPayment));
+            && !selectedTask?.paymentReconciliationRequired);
     // The ordinary payment view includes its own download. An expired task only renders the deadline notice.
     const separateReceipt = !showTaskView || selectedTask?.status === ProcessTaskStatus.DeadlineExceeded;
 
@@ -299,7 +300,7 @@ export function CustomerInstanceView() {
                                         </Typography>
                                     </AlertComponent>
                                 )}
-                                {!blocked && paidAttemptToReconcile != null && (
+                                {!blocked && reconciliationRequired && (
                                     <Box sx={{mb: 2}}><PaymentReconciliationNotice/></Box>
                                 )}
                                 {separateReceipt && receiptTask?.paymentConfirmationAvailable && (
@@ -317,7 +318,7 @@ export function CustomerInstanceView() {
 
                                 {
                                     !blocked && instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !showTaskView &&
-                                    paidAttemptToReconcile == null &&
+                                    !reconciliationRequired &&
                                     <LoadingPlaceholder/>
                                 }
 

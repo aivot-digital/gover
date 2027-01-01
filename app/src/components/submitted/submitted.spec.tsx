@@ -354,8 +354,77 @@ describe('Submitted', () => {
             await waitFor(() => expect(downloadBlobFileMock).toHaveBeenCalledTimes(2));
         });
 
+    describe('after a restart of a paid attempt', () => {
+        const attempts = (status: ProcessTaskStatus, submissionCopyAvailable = false): ProcessInstanceStatusResponse => {
+            const response = createStatusResponse(ProcessInstanceStatus.Running, status);
+            response.tasks![0]!.submissionCopyAvailable = submissionCopyAvailable;
+            response.tasks!.push({
+                accessKey: 'paid-task-access-key',
+                status: ProcessTaskStatus.Restarted,
+                statusOverride: '',
+                paymentConfirmationAvailable: true,
+            });
+            return response;
+        };
+        const renderSubmitted = () => render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+        it('offers the receipt at once and the new copy when the current attempt is done', async () => {
+            vi.useFakeTimers();
+            const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus')
+                .mockResolvedValueOnce(attempts(ProcessTaskStatus.Executing))
+                .mockResolvedValue(attempts(ProcessTaskStatus.Completed, true));
+            renderSubmitted();
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
+            expect(screen.getByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+            expect(screen.getByText('PDF wird vorbereitet.')).toBeVisible();
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+            expect(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+            expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
+            expect(screen.getByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+            expect(getStatus).toHaveBeenCalledTimes(2);
+        });
+
+        it.each(['fails', 'takes too long', 'finds a failed attempt'])('keeps the receipt and offers to retry if the check %s', async (outcome) => {
+            vi.useFakeTimers();
+            const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(attempts(ProcessTaskStatus.Executing));
+            renderSubmitted();
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            if (outcome === 'fails') getStatus.mockRejectedValue(new Error('offline'));
+            if (outcome === 'finds a failed attempt') getStatus.mockResolvedValue(attempts(ProcessTaskStatus.Failed));
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(screen.getByText('Die Zahlung wurde bestätigt.')).toBeVisible();
+            expect(screen.getByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+            expect(screen.queryByText(/zur Zahlung wechseln/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+
+            getStatus.mockResolvedValue(attempts(ProcessTaskStatus.Completed, true));
+            await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Status erneut prüfen'})));
+
+            expect(screen.getByRole('button', {name: 'Angaben als PDF herunterladen'})).toBeEnabled();
+            expect(screen.getByRole('button', {name: /Zahlungsbestätigung/})).toBeVisible();
+            expect(screen.queryByRole('button', {name: 'Status erneut prüfen'})).not.toBeInTheDocument();
+        });
+    });
+
+    it('offers no payment if the server knows a paid attempt that this browser does not see', async () => {
+        const status = createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment);
+        status.tasks![0]!.paymentReconciliationRequired = true;
+        vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValue(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Bitte bezahlen Sie nicht erneut');
+        expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: /Zahlungsbestätigung/})).not.toBeInTheDocument();
+    });
+
     it('offers the receipt but not the new payment if an earlier attempt was paid meanwhile', async () => {
         const status = createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment);
+        status.tasks![0]!.paymentReconciliationRequired = true;
         status.tasks!.push({
             accessKey: 'paid-task-access-key',
             status: ProcessTaskStatus.Restarted,
@@ -363,13 +432,13 @@ describe('Submitted', () => {
             paymentConfirmationAvailable: true,
         });
         vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValueOnce(status)
-            .mockResolvedValueOnce({...status, tasks: [{...status.tasks![0]!, status: ProcessTaskStatus.Completed}, status.tasks![1]!]});
+            .mockResolvedValueOnce({...status, tasks: [{...status.tasks![0]!, status: ProcessTaskStatus.Completed, paymentReconciliationRequired: false}, status.tasks![1]!]});
         const downloadReceipt = vi.spyOn(CustomerTaskViewApiService.prototype, 'downloadPaymentConfirmation').mockResolvedValue(new Blob());
         render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
             formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
 
         expect(await screen.findByRole('alert')).toHaveTextContent('Bitte bezahlen Sie nicht erneut');
-        expect(screen.getByRole('alert')).toHaveTextContent('Bitte wenden Sie sich an die zuständige Stelle, damit sie Ihre Zahlung zuordnen kann.');
+        expect(screen.getByRole('alert')).toHaveTextContent('Bitte wenden Sie sich an die zuständige Stelle, damit sie die frühere Zahlung zuordnen kann.');
         expect(screen.queryByText('Die Zahlung wurde bestätigt.')).not.toBeInTheDocument();
         expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: /Zahlungsbestätigung/}));
