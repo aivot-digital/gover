@@ -123,7 +123,7 @@ async function renderPage(
     };
     const getView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'getStaffTaskView').mockResolvedValue(view);
     const getDetails = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieveDetails')
-        .mockImplementation(async () => details);
+        .mockImplementation(async () => ({...details}));
     let saveCount = 0;
     const putView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'putStaffTaskView')
         .mockImplementation(async (_, __, data) => {
@@ -432,7 +432,7 @@ describe('Task timestamps after autosave', () => {
         await act(async () => call.reject(error));
         expect(showError).toHaveBeenCalledWith(error, 'Die Aufgabe konnte nicht verarbeitet werden.');
         expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
-        expect(getView).toHaveBeenCalledOnce();
+        expect(getView).toHaveBeenCalledTimes(2);
     });
 
     it.each([true, false])('keeps the inputs when an event fails, but only until another person executes the task (own execution seen: %s)', async (executionSeen) => {
@@ -461,7 +461,7 @@ describe('Task timestamps after autosave', () => {
         await act(async () => reloaded.resolve({...details}));
         expect(screen.getByRole('textbox', {name: 'Betreff'})).toHaveValue('Payment request');
         expect(screen.getByRole('button', {name: 'Versenden'})).toBeEnabled();
-        expect(getView).toHaveBeenCalledOnce();
+        expect(getView).toHaveBeenCalledTimes(2);
 
         getDetails.mockResolvedValueOnce(executing);
         await act(async () => mocks.staffEvent());
@@ -505,11 +505,52 @@ describe('Task timestamps after autosave', () => {
         expect(screen.getByRole('button', {name: 'Versenden'})).toBeEnabled();
         expect(input).toHaveValue('Payment request');
         expect(input).not.toHaveAttribute('readonly');
-        expect(getView).toHaveBeenCalledOnce();
+        expect(getView).toHaveBeenCalledTimes(2);
         fireEvent.change(input, {target: {value: 'Corrected request'}});
         await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
         expect(putView).toHaveBeenCalledTimes(2);
         expect(putView).toHaveBeenLastCalledWith(10, 20, {subject: literalAuthoredValue('Corrected request')}, []);
+    });
+
+    it('keeps the inputs read-only while the status after a lost response is unknown, and then shows the current actions', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const view = {
+            layout: generateElementWithDefaultValues(ElementType.GroupLayout),
+            data: {},
+            events: [{label: 'Versenden', event: 'send'}],
+            removableAttachmentKeys: [],
+        };
+        const {getDetails, getView, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.AwaitingStaff, view);
+        // The page has not been told that the execution has started.
+        const reloaded = Promise.withResolvers<ProcessTaskDetailsPageItem>();
+        getDetails.mockRejectedValueOnce({status: 503, message: 'Unavailable', displayableToUser: false}).mockReturnValueOnce(reloaded.promise);
+        putView.mockRejectedValueOnce({status: 504, message: 'Gateway Timeout', displayableToUser: false});
+        const input = screen.getByRole('textbox', {name: 'Betreff'});
+        fireEvent.change(input, {target: {value: 'Payment request'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Versenden'}));
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(screen.getByText('Der aktuelle Status der Aufgabe wird abgerufen. Bis dahin können Sie Ihre Eingaben nur ansehen.')).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+        expect(input).toHaveAttribute('readonly');
+        fireEvent.change(input, {target: {value: 'Late change'}});
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+            await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(input).toHaveValue('Payment request');
+        expect(putView).toHaveBeenCalledOnce();
+
+        getView.mockResolvedValueOnce({...view, events: [{label: 'Nach Prüfung erneut versenden', event: 'send-after-review:1'}]});
+        await act(async () => reloaded.resolve({...getSavedDetails()}));
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Nach Prüfung erneut versenden'})).toBeEnabled();
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+        expect(input).toHaveValue('Payment request');
+        expect(input).not.toHaveAttribute('readonly');
     });
 
     it('lets people leave the page while the task is being executed after a lost response', async () => {

@@ -96,12 +96,11 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const executing = (submittingEvent || eventFailed) && item?.task.status === ProcessTaskStatus.Executing &&
         !isProcessInstanceBlocked(item.instance?.status);
     const editable = isProcessTaskEditableByStaff(item?.task.status, item?.instance?.status) || executing;
+    // After an error, the task can still be executing although this page has not been told so. Only a status that has been
+    // read since then shows that the task has returned.
+    const readOnly = executing || eventFailed;
     // The event that announces the end of the execution can be lost, e.g. together with the response.
-    useStaffRecheck({enabled: executing && !submittingEvent, onRecheck: () => refresh({background: true})});
-    // Once the task is back, only another person can execute it again. The form must not stay open then.
-    useEffect(() => {
-        if (item?.task.status !== ProcessTaskStatus.Executing) setEventFailed(false);
-    }, [item]);
+    useStaffRecheck({enabled: readOnly && !submittingEvent, onRecheck: () => refresh({background: true})});
     const skipChangeBlockerRef = useRef(false);
     const deadlineExceededRef = useRef(false);
     const [deadlineExceeded, setDeadlineExceeded] = useState(false);
@@ -132,6 +131,31 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     // Blob URIs are unique, so the stored item of every file that a save of this page sent replaces its transient item.
     const storedFileItemsRef = useRef(new Map<string, FileUploadElementItem>());
     const [removableAttachmentKeys, setRemovableAttachmentKeys] = useState<ReadonlySet<string>>(new Set());
+
+    // Once the task is back, only another person can execute it again. The form must not stay open then.
+    useEffect(() => {
+        if (!eventFailed || item == null || item.task.status === ProcessTaskStatus.Executing) return;
+        if (!isProcessTaskEditableByStaff(item.task.status, item.instance?.status)) {
+            setEventFailed(false);
+            return;
+        }
+
+        // The failed event can have changed what staff see and can do, e.g. because it has already created a payment.
+        let outdated = false;
+        void new ProcessInstanceTaskApiService().getStaffTaskView(item.task.processInstanceId, item.task.id)
+            .then((view) => {
+                if (outdated) return;
+                setTaskView(current => current && deepEquals(current.layout, view.layout) ? {...view, layout: current.layout} : view);
+                setRemovableAttachmentKeys(new Set(view.removableAttachmentKeys));
+            })
+            .catch((error) => {
+                if (!outdated) dispatch(showApiErrorSnackbar(error, 'Die Aufgabenansicht konnte nicht geladen werden.'));
+            })
+            .finally(() => {
+                if (!outdated) setEventFailed(false);
+            });
+        return () => { outdated = true; };
+    }, [item]);
 
     const hasUnsavedChanges = useMemo(() => {
         return !deepEquals(taskInputData, lastPersistedTaskInputData);
@@ -292,7 +316,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
     const saveTaskInputData = useCallback(
         async (requestedPayload: AuthoredElementValues): Promise<boolean> => {
-            if (item == null || executing || deadlineExceededRef.current) {
+            if (item == null || readOnly || deadlineExceededRef.current) {
                 return false;
             }
             const currentTaskSession = taskSessionRef.current;
@@ -387,7 +411,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
             return await savePromise;
         },
-        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, executing, handleBlockedTask, item, manualAssignment, refresh],
+        [adoptSavedTaskView, adoptStoredFileItems, collectFileUploads, dispatch, handleBlockedTask, item, manualAssignment, readOnly, refresh],
     );
 
     const flushCurrentTaskInputData = useCallback(async (): Promise<boolean> => {
@@ -414,7 +438,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     }, [saveTaskInputData]);
 
     useEffect(() => {
-        if (!hasUnsavedChanges || taskInputDataSaveState !== ProcessTaskInputSaveState.Waiting || submittingEvent || executing) return;
+        if (!hasUnsavedChanges || taskInputDataSaveState !== ProcessTaskInputSaveState.Waiting || submittingEvent || readOnly) return;
         if (!navigator.onLine) {
             pendingOfflineRetryRef.current = true;
             setTaskInputDataSaveState(ProcessTaskInputSaveState.RetryQueued);
@@ -429,7 +453,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             window.clearTimeout(timer);
             if (pushUpdateTimeoutRef.current === timer) pushUpdateTimeoutRef.current = null;
         };
-    }, [executing, hasUnsavedChanges, saveTaskInputData, submittingEvent, taskInputData, taskInputDataSaveState]);
+    }, [hasUnsavedChanges, readOnly, saveTaskInputData, submittingEvent, taskInputData, taskInputDataSaveState]);
 
     // Clear
     useEffect(() => {
@@ -654,7 +678,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     );
 
     const handleTaskViewEvent = async (evt: TaskViewEvent, requestedEventPayload: AuthoredElementValues) => {
-        if (item == null || taskView == null || executing || deadlineExceededRef.current) {
+        if (item == null || taskView == null || readOnly || deadlineExceededRef.current) {
             return;
         }
 
@@ -775,7 +799,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
             return;
         }
 
-        if (submittingEvent || executing || deadlineExceededRef.current) {
+        if (submittingEvent || readOnly || deadlineExceededRef.current) {
             return;
         }
 
@@ -954,8 +978,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                                 authoredElementValues={taskInputData}
                                 onAuthoredElementValuesChange={handleAuthoredValuesChange}
                                 computedErrors={computedErrors}
-                                onEvent={executing ? undefined : handleInlineEvent}
-                                readOnly={executing}
+                                onEvent={readOnly ? undefined : handleInlineEvent}
+                                readOnly={readOnly}
                                 taskViewMode="staff"
                                 showErrorSummary
                                 onDerive={(aev, derivationOptions) => {
@@ -988,9 +1012,11 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                         </RemovableFileUploadAttachmentsProvider>
                     </Box>
 
-                    {executing ? !submittingEvent && (
+                    {readOnly ? !submittingEvent && (
                         <Alert severity="info" sx={{mt: 4}}>
-                            Die Aufgabe wird gerade ausgeführt. Bis zum Ende der Ausführung können Sie Ihre Eingaben nur ansehen.
+                            {executing
+                                ? 'Die Aufgabe wird gerade ausgeführt. Bis zum Ende der Ausführung können Sie Ihre Eingaben nur ansehen.'
+                                : 'Der aktuelle Status der Aufgabe wird abgerufen. Bis dahin können Sie Ihre Eingaben nur ansehen.'}
                         </Alert>
                     ) : <Stack
                         direction="row"
