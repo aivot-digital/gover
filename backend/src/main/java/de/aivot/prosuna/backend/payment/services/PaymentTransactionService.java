@@ -22,6 +22,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,11 +34,13 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClientException;
 
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 @Service
@@ -171,11 +174,16 @@ public class PaymentTransactionService implements
 
         XBezahldienstePaymentTransaction xBezahldienstePaymentTransaction;
         try {
-            xBezahldienstePaymentTransaction = ExternalRequestGuard.send(() -> paymentProviderDefinition.initiatePayment(
-                    paymentProviderEntity,
-                    derivedConfiguration,
-                    paymentRequest
-            ));
+            try {
+                xBezahldienstePaymentTransaction = ExternalRequestGuard.send(() -> paymentProviderDefinition.initiatePayment(
+                        paymentProviderEntity,
+                        derivedConfiguration,
+                        paymentRequest
+                ));
+            } catch (RestClientException | FilteredHostException e) {
+                // The HTTP client reports a missing answer like this. The provider may have created the payment anyway.
+                throw new PaymentException(e, "Die Verbindung zum Zahlungsdienstleister ist fehlgeschlagen oder er hat nicht rechtzeitig geantwortet.");
+            }
         } catch (PaymentException e) {
             // Log exception and rethrow
             var metadata = new HashMap<String, Object>();
@@ -197,7 +205,7 @@ public class PaymentTransactionService implements
                 paymentProviderDefinition.fixTransactionTimestamp(paymentInformation.getTransactionTimestamp())
         );
 
-        return updateStored(prepared.getKey(), stored -> {
+        var transaction = updateStored(prepared.getKey(), stored -> {
             // Anything stored meanwhile is newer than the answer to the first request.
             if (stored.getPaymentInformation() == null) {
                 stored.setPaymentInformation(paymentInformation);
@@ -206,6 +214,16 @@ public class PaymentTransactionService implements
                 "Die Zahlung %s wurde gelöscht, während sie beim Zahlungsdienstleister angelegt wurde.",
                 prepared.getKey()
         ));
+        // The provider sends no other notification for a payment that it reports as ended at once. The answer is already
+        // committed, so an action that ends the task from now on sees the payment. If the task has ended before, the
+        // listener tells staff about it.
+        if (paymentInformation.getStatus() != XBezahldienstStatus.INITIAL) {
+            inListenerTransaction(transaction.getKey(), () -> {
+                notifyListeners(transaction);
+                return true;
+            });
+        }
+        return transaction;
     }
 
     @Nonnull
@@ -378,28 +396,35 @@ public class PaymentTransactionService implements
 
     private boolean persistCallback(@Nonnull String key, @Nonnull XBezahldienstStatus previous,
                                     @Nonnull XBezahldienstePaymentInformation information) throws PaymentException {
+        return inListenerTransaction(key, () -> {
+            var stored = paymentTransactionRepository.findForUpdateByKey(key).orElse(null);
+            // A concurrent callback may already have applied this result or superseded it.
+            if (stored == null || stored.getStatus() == information.getStatus()
+                    || (stored.getStatus() != previous && information.getStatus() != XBezahldienstStatus.PAYED)) {
+                return false;
+            }
+            notifyListeners(paymentTransactionRepository.save(stored.setPaymentInformation(information)));
+            return true;
+        });
+    }
+
+    private void notifyListeners(@Nonnull PaymentTransactionEntity transaction) {
+        for (var listener : paymentTransactionChangeListeners) {
+            try {
+                listener.onChange(transaction);
+            } catch (ResponseException exception) {
+                throw new IllegalStateException(exception);
+            }
+        }
+    }
+
+    private boolean inListenerTransaction(@Nonnull String key, @Nonnull BooleanSupplier change) throws PaymentException {
         // The instance lock in the listener can invalidate a REPEATABLE READ snapshot. Only the owner
         // of the transaction can retry it. Keep the provider call outside the retry, including for push-only providers.
         int maxAttempts = TransactionSynchronizationManager.isActualTransactionActive() ? 1 : MAX_CALLBACK_ATTEMPTS;
         for (int attempt = 1; ; attempt++) {
             try {
-                return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
-                    var stored = paymentTransactionRepository.findForUpdateByKey(key).orElse(null);
-                    // A concurrent callback may already have applied this result or superseded it.
-                    if (stored == null || stored.getStatus() == information.getStatus()
-                            || (stored.getStatus() != previous && information.getStatus() != XBezahldienstStatus.PAYED)) {
-                        return false;
-                    }
-                    var updated = paymentTransactionRepository.save(stored.setPaymentInformation(information));
-                    for (var listener : paymentTransactionChangeListeners) {
-                        try {
-                            listener.onChange(updated);
-                        } catch (ResponseException exception) {
-                            throw new IllegalStateException(exception);
-                        }
-                    }
-                    return true;
-                }));
+                return Boolean.TRUE.equals(transactionTemplate.execute(status -> change.getAsBoolean()));
             } catch (RuntimeException exception) {
                 if (attempt < maxAttempts
                         && NestedExceptionUtils.getMostSpecificCause(exception) instanceof SQLException sql
@@ -432,7 +457,8 @@ public class PaymentTransactionService implements
 
             try {
                 processCallback(transactionEntity, null);
-            } catch (PaymentException e) {
+            } catch (PaymentException | RuntimeException e) {
+                // An unexpected error, e.g. a provider that does not answer, must not keep the other payments from being queried.
                 auditService.create()
                         .setTriggerType("Exception")
                         .setMessage("Beim Abfragen der Zahlungstransaktion mit dem Schlüssel " + transactionEntity.getKey() + " ist ein Fehler aufgetreten.")
