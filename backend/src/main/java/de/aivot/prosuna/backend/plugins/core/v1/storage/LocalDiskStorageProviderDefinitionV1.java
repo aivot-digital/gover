@@ -38,6 +38,9 @@ import java.util.UUID;
 
 @Component
 public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefinition<LocalDiskStorageProviderDefinitionV1.Config> {
+    /** Names of unfinished uploads. Folders do not list them, as a synchronization would add them to the index. */
+    private static final String PARTIAL_UPLOAD_PREFIX = ".upload-";
+
     private final LocalDiskStorageProviderDefinitionPropertiesV1 properties;
     private final StorageProviderRepository storageProviderRepository;
 
@@ -356,7 +359,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
                 if (Files.isDirectory(childPathReal)) {
                     var subfolder = retrieveFolderRecursive(rootPathReal, childPathReal, pathFromRootToChild);
                     folderObject.addSubfolder(subfolder);
-                } else if (Files.isRegularFile(childPathReal)) {
+                } else if (Files.isRegularFile(childPathReal) && !filename.startsWith(PARTIAL_UPLOAD_PREFIX)) {
                     var attributes = readFileAttributes(childPathReal);
                     var document = withFileAttributes(new StorageDocument(pathFromRootToChild, filename, attributes.size(), StorageItemMetadata.empty()), attributes);
                     folderObject.addDocument(document);
@@ -418,7 +421,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
                             false
                     ), childPathReal);
                     folderObject.addSubfolder(subfolder);
-                } else if (Files.isRegularFile(childPathReal)) {
+                } else if (Files.isRegularFile(childPathReal) && !filename.startsWith(PARTIAL_UPLOAD_PREFIX)) {
                     var attributes = readFileAttributes(childPathReal);
 
                     var document = withFileAttributes(new StorageDocument(
@@ -615,7 +618,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
 
         // Write the data to another file first. If writing fails or is given up, no partial file remains and the
         // previous one is kept. Another upload to the same path can neither be mixed up with this one nor be deleted.
-        var partialDocumentPathReal = parentDirectoryReal.resolve(".upload-" + UUID.randomUUID());
+        var partialDocumentPathReal = parentDirectoryReal.resolve(PARTIAL_UPLOAD_PREFIX + UUID.randomUUID());
         try {
             try {
                 Files.copy(data, partialDocumentPathReal);

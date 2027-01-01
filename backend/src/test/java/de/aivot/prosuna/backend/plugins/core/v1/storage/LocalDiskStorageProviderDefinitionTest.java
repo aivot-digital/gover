@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.TestData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -213,6 +214,36 @@ class LocalDiskStorageProviderDefinitionTest {
         assertEquals("complete", Files.readString(folder.resolve("report.txt")));
         try (var files = Files.list(folder)) {
             assertEquals(List.of("report.txt"), files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).toList());
+        }
+    }
+
+    /** A synchronization can list the folder during an upload and would add the unfinished file to the index. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unfinishedUploadIsNotListed(boolean recursive) throws Exception {
+        var folder = config.getRealRootPath().resolve("documents");
+        var content = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                try (var files = Files.list(folder)) {
+                    assertEquals(1, files.count());
+                }
+                assertEquals(List.of(), listedDocuments(recursive));
+                return -1;
+            }
+        };
+
+        provider.storeDocument(config, "/documents/report.txt", content, new StorageItemMetadata());
+
+        assertEquals(List.of("report.txt"), listedDocuments(recursive));
+    }
+
+    private List<String> listedDocuments(boolean recursive) throws IOException {
+        try {
+            return provider.retrieveFolder(config, documentsFolder, recursive).orElseThrow()
+                    .getDocuments().stream().map(StorageDocument::getName).toList();
+        } catch (StorageException exception) {
+            throw new IOException(exception);
         }
     }
 
