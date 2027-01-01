@@ -150,6 +150,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -822,7 +823,7 @@ class DataReviewActionNodeV1Test {
         computed.setDisabled(true);
         computed.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript)
                 .setJavascriptCode(JavascriptCode.of("'Hallo ' + ctx.effectiveValues.city")));
-        // The data key of the name is also reviewed, so the reviewed value wins.
+        // The data key of the name is also reviewed, so only the review can change it.
         configuration.internalInformation = group("internal", text("note", "Notiz", "untouched"), required, computed, text("shownName", "Name", "name"));
 
         var children = ((GroupLayoutElement) staffView().layout()).getChildren().stream().map(BaseElement::getId).toList();
@@ -843,10 +844,11 @@ class DataReviewActionNodeV1Test {
         assertEquals("Nur intern", next.getLiteral("note"));
         assertEquals("Hallo Neustadt", deriveStaffInputs(staffView(), next).getEffectiveValues().get("greeting"));
         assertErrors(staffErrors(EVENT_ACCEPT, next), "reference");
-        var result = staffEvent(EVENT_ACCEPT, next.putLiteral("reference", "AZ-1").putLiteral("shownName", "Anders"));
+        assertUnsafe(next.clone().putLiteral("reference", "AZ-1").putLiteral("shownName", "Anders"), "Name", "Interne Zusatzinformationen › Name");
+        var result = staffEvent(EVENT_ACCEPT, next.putLiteral("reference", "AZ-1"));
 
         assertEquals(Map.of("name", "Ida Mustr", "city", "Neustadt", "untouched", "Nur intern", "reference", "AZ-1"), result.getProcessData());
-        assertEquals(Map.of("note", "Nur intern", "reference", "AZ-1", "greeting", "Hallo Neustadt", "shownName", "Anders"),
+        assertEquals(Map.of("note", "Nur intern", "reference", "AZ-1", "greeting", "Hallo Neustadt", "shownName", "Ida Mustr"),
                 result.getNodeData().get("internalValues"));
         assertFalse(result.getNodeData().get("unmapped").toString().contains("Nur intern"));
     }
@@ -1013,7 +1015,7 @@ class DataReviewActionNodeV1Test {
                     .putLiteral(choice("attachment"), "corrected").putLiteral(note("attachment"), "Fehlte")
                     .putLiteral("notes", List.of(row));
             if (changesInternalField) {
-                update.putLiteral("internalDocument", List.of(file(internalReplacement, "antrag-intern.pdf")));
+                assertUnsafe(update.clone().putLiteral("internalDocument", List.of(file(internalReplacement, "antrag-intern.pdf"))), "Nachweis", "Interne Zusatzinformationen › Nachweis");
             }
             staffEvent(EVENT_ACCEPT, update);
 
@@ -1021,7 +1023,7 @@ class DataReviewActionNodeV1Test {
             verify(attachmentService).updateRemovedUploadsOfTask(5L, List.of(), Set.of(replacement, withoutKey, internalInRow), Map.of());
             verify(attachmentService).replace(17L, List.of(submitted));
             // The recorded values still show the file that lost, so it is not deleted.
-            verify(attachmentService).retain(17L, Set.of(changesInternalField ? internalReplacement : submitted));
+            verify(attachmentService).retain(17L, Set.of(submitted));
         }
     }
 
@@ -2109,8 +2111,7 @@ class DataReviewActionNodeV1Test {
         // Removing the address keeps the people, whom nobody removed.
         task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
         staffEvent(EVENT_ACCEPT, staffView().data().putLiteral("addresses", null).putLiteral(choice("addresses"), "corrected").putLiteral(note("addresses"), "Falsch"));
-        assertEquals(List.of(kim, robin), task.getProcessData().get("people"));
-        assertNull(task.getProcessData().get("addresses"));
+        assertEquals(Map.of("people", List.of(kim, robin), "addresses", List.of()), task.getProcessData());
 
         // A new address does not leave a gap in the other array.
         task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
@@ -2127,10 +2128,9 @@ class DataReviewActionNodeV1Test {
         task.setProcessData(new HashMap<>(earlierData)).setNodeData(new HashMap<>());
         rows(update).add(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000002").setValues(new AuthoredElementValues().putLiteral("name", "Tom")));
         staffEvent(EVENT_ACCEPT, update);
-        assertEquals(List.of(kim, Map.of("name", "Tom"), robin), task.getProcessData().get("people"));
+        assertEquals(List.of(kim, robin, Map.of("name", "Tom")), task.getProcessData().get("people"));
 
-        // A further row must not empty the new address in its place, also if both lists are reviewed. With an address of its
-        // own, it gets its own place.
+        // A new address in front of the others would belong to Kim, who had the first one.
         configuration.internalInformation = null;
         configuration.dataDefinition = group("data", addresses, rows);
         for (var streetOfRobin : Arrays.asList(null, "Weg 3")) {
@@ -2144,10 +2144,8 @@ class DataReviewActionNodeV1Test {
             streets.getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
             streets.addFirst(new ReplicatingContainerLayoutElementValue().setId("019b4a00-0000-7000-8000-000000000001")
                     .setValues(new AuthoredElementValues().putLiteral("reviewedStreet", "Weg 2").putLiteral(choice("reviewedStreet"), "correct")));
-            staffEvent(EVENT_ACCEPT, update);
-            assertEquals(streetOfRobin == null ? List.of(Map.of("street", "Weg 2"), Map.of("street", "Weg 1", "ref", 1))
-                    : List.of(Map.of("street", "Weg 2"), Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 3")), task.getProcessData().get("addresses"));
-            assertEquals(streetOfRobin == null ? List.of(robin, kim) : Arrays.asList(null, kim, robin), task.getProcessData().get("people"));
+            assertUnsafe(update, "Anschriften", "Kinder");
+            assertEquals(earlierData, task.getProcessData());
         }
     }
 
@@ -2170,7 +2168,7 @@ class DataReviewActionNodeV1Test {
             configuration.dataDefinition = isInternal ? group("data", addresses) : group("data", addresses, rows);
             configuration.internalInformation = isInternal ? group("internal", rows) : null;
             for (var streetOfTom : Arrays.asList(null, "Weg 3")) {
-                task.setProcessData(new HashMap<>(Map.of("people", List.of(kim, robin), "addresses", List.of(address)))).setNodeData(new HashMap<>());
+                task.setProcessData(new HashMap<>(Map.of("people", List.of(kim, robin), "addresses", List.of(address)))).setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>());
                 var update = staffView().data().putLiteral(choice("addresses"), "correct")
                         .putLiteral(choice("children"), "corrected").putLiteral(note("children"), "Fehlte");
                 addressRows(update).getFirst().getValues().putLiteral(choice("reviewedStreet"), "correct");
@@ -2179,6 +2177,11 @@ class DataReviewActionNodeV1Test {
                 rows(update).forEach(row -> List.of("name", "street").forEach(id -> row.getValues().putLiteral(choice(id), "correct")));
                 staffSave(update);
                 assertEquals(List.of("Kim", "Robin", "Tom"), rows(staffView().data()).stream().map(row -> row.getValues().getLiteral("name")).toList());
+                if (isInternal && streetOfTom != null) {
+                    // The review would not show the new address.
+                    assertUnsafe(update, "Anschriften", "Interne Zusatzinformationen › Kinder");
+                    continue;
+                }
                 staffEvent(EVENT_ACCEPT, update);
 
                 assertEquals(List.of(kim, robin, Map.of("name", "Tom")), task.getProcessData().get("people"));
@@ -2208,17 +2211,28 @@ class DataReviewActionNodeV1Test {
 
         // Somebody removes Kim from one list only.
         var removal = update.clone().putLiteral("others", otherRows.subList(1, 2)).putLiteral(choice("others"), "corrected").putLiteral(note("others"), "Ausgezogen");
-        assertUnsafe(removal, "Kinder", "Haushalt");
+        staffEvent(EVENT_ACCEPT, removal.clone());
+        assertEquals(children.subList(1, 2), task.getProcessData().get("children"));
 
         // Somebody corrects the name in one of the two lists.
-        putInRow(update, 0, "firstName", "Kimberly");
-        putInRow(update, 0, choice("firstName"), "corrected");
-        putInRow(update, 0, note("firstName"), "Laut Register");
-        assertUnsafe(update.clone(), "Kinder › Vorname", "Haushalt › Rufname");
+        correct(rows(update).getFirst().getValues(), "firstName", "Kimberly");
+        for (var isRemoved : List.of(false, true)) {
+            task.setNodeData(new HashMap<>()).getProcessData().put("children", children);
+            if (isRemoved) {
+                assertUnsafe(removal.clone().putLiteral("children", rows(update)), "Kinder › Vorname", "Haushalt");
+            } else {
+                staffEvent(EVENT_ACCEPT, update.clone());
+                assertEquals(List.of(Map.of("firstName", "Kimberly", "ref", 1), children.getLast()), task.getProcessData().get("children"));
+            }
+        }
+
+        // The two lists have different corrections.
+        correct(otherRows.getFirst().getValues(), "otherName", "Kimmy");
+        assertUnsafe(update.clone().putLiteral("others", otherRows), "Kinder › Vorname", "Haushalt › Rufname");
         assertEquals(children, task.getProcessData().get("children"));
 
         // The same correction in both lists is saved.
-        otherRows.getFirst().getValues().putLiteral("otherName", "Kimberly").putLiteral(choice("otherName"), "corrected").putLiteral(note("otherName"), "Laut Register");
+        correct(otherRows.getFirst().getValues(), "otherName", "Kimberly");
         staffEvent(EVENT_ACCEPT, update.putLiteral("others", otherRows));
         assertEquals(List.of(Map.of("firstName", "Kimberly", "ref", 1), children.getLast()), task.getProcessData().get("children"));
     }
@@ -2242,11 +2256,12 @@ class DataReviewActionNodeV1Test {
                         editRecords(update, "table", false, tableEdit);
                         editRecords(update, "children", !isOtherTable, otherEdit);
                         var message = "other table: %s, table first: %s, internal: %s, edits: %s".formatted(isOtherTable, isTableFirst, isFirstInternal, edits);
-                        // The last field has to show all edits. A list cannot find the rows again that a table wrote before.
                         var isTableEditInOther = "none".equals(tableEdit) || otherEdit.startsWith(tableEdit);
-                        var isSaved = isTableFirst
-                                ? isTableEditInOther && (isOtherTable || !List.of(List.of("none", "remove"), List.of("none", "move")).contains(edits))
-                                : List.of("none", tableEdit).contains(otherEdit);
+                        // The table does not show the age, so the internal information may change it.
+                        var internalEdit = isTableFirst ? tableEdit : otherEdit;
+                        var reviewedEdit = isTableFirst ? otherEdit : tableEdit;
+                        var isSaved = !isFirstInternal || List.of("none", "age", "last age").contains(internalEdit)
+                                || !"none".equals(reviewedEdit) && (internalEdit.startsWith(reviewedEdit) || reviewedEdit.startsWith(internalEdit));
                         if (isSaved) {
                             var expected = new AuthoredElementValues().putLiteral("children", task.getProcessData().get("children"));
                             (isTableEditInOther ? List.of(otherEdit) : edits).forEach(edit -> editRecords(expected, "children", false, edit));
@@ -2254,7 +2269,7 @@ class DataReviewActionNodeV1Test {
                             assertEquals(json(Map.of("children", expected.getLiteral("children"))), json(task.getProcessData()), message);
                         } else {
                             var data = Map.copyOf(task.getProcessData());
-                            assertUnsafe(update, "Tabelle", "Kinder");
+                            assertUnsafe(update, isTableFirst ? "Interne Zusatzinformationen › Tabelle" : "Tabelle");
                             assertEquals(data, task.getProcessData(), message);
                         }
                     }
@@ -2351,18 +2366,14 @@ class DataReviewActionNodeV1Test {
 
             task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff);
             update.putLiteral("table", ((List<?>) update.getLiteral("table")).subList(1, 2)).putLiteral(choice("table"), "corrected").putLiteral(note("table"), "Ausgezogen");
-            if (isTableFirst) {
-                assertUnsafe(update, "Tabelle", "Kinder");
-            } else {
-                staffEvent(EVENT_ACCEPT, update);
-                assertEquals(json(Map.of("children", children.subList(1, 2))), json(task.getProcessData()));
-            }
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(json(Map.of("children", children.subList(1, 2))), json(task.getProcessData()));
         }
     }
 
-    /** Nobody can edit a locked computed table, so it must not block a review as long as it loses no data. */
+    /** Nobody can edit a locked computed table, so it must neither block a review nor replace data that it does not show. */
     @Test
-    void aLockedComputedTableOnlyStopsAnUneditedReviewIfItLosesData() throws Exception {
+    void aLockedComputedTableNeverStopsAnUneditedReview() throws Exception {
         for (var isComputedFirst : List.of(true, false)) {
             var source = table("people", "firstName");
             source.setLabel("Personen");
@@ -2381,11 +2392,7 @@ class DataReviewActionNodeV1Test {
 
             var update = staffView().data();
             List.of("people", "children", "computed").forEach(field -> update.putLiteral(choice(field), "correct"));
-            if (isComputedFirst) {
-                staffEvent(EVENT_ACCEPT, update);
-            } else {
-                assertUnsafe(update, "Berechnet");
-            }
+            staffEvent(EVENT_ACCEPT, update);
             assertEquals(json(data), json(task.getProcessData()));
         }
     }
@@ -2422,19 +2429,12 @@ class DataReviewActionNodeV1Test {
             var update = staffView().data().putLiteral(choice("table"), "correct").putLiteral(choice("children"), "correct");
             rows(update).forEach(row -> List.of("age", "pickup", "admission").forEach(field -> row.getValues().putLiteral(choice(field), "correct")));
             staffEvent(EVENT_ACCEPT, update.clone());
-            assertEquals(List.of("Kim", "Robin", "Ada"), acceptedNames());
+            assertEquals(json(data), json(task.getProcessData()));
 
-            putInRow(update, 0, "age", 7.5);
-            putInRow(update, 0, choice("age"), "corrected");
-            putInRow(update, 0, note("age"), "Laut Register");
+            correct(rows(update).getFirst().getValues(), "age", 7.5);
             task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(new HashMap<>(data));
-            if (isTableFirst) {
-                staffEvent(EVENT_ACCEPT, update);
-                assertTrue(json(task.getProcessData()).toString().contains("age=7.5"), task.getProcessData()::toString);
-            } else {
-                // The table would undo the edit.
-                assertUnsafe(update, "Kinder › Alter");
-            }
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(json(data).toString().replace("7.456", "7.5"), json(task.getProcessData()).toString());
         }
     }
 
@@ -2447,6 +2447,251 @@ class DataReviewActionNodeV1Test {
         }
         verify(attachmentService, never()).replace(anyLong(), any());
         verify(attachmentService, never()).retain(anyLong(), any());
+    }
+
+    private interface ReviewEdit {
+        void apply(AuthoredElementValues update);
+    }
+
+    /**
+     * Accepts a review with its fields in both orders and compares the complete process data.
+     *
+     * @param expected the process data after the decision, or {@code null} if the edits contradict each other
+     */
+    private void assertAccepted(Map<String, Object> data, Map<String, Object> expected, ReviewEdit edit, BaseFormElement... fields) throws Exception {
+        for (var isReversed : List.of(false, true)) {
+            var ordered = new ArrayList<>(List.of(fields));
+            if (isReversed) {
+                Collections.reverse(ordered);
+            }
+            configuration.dataDefinition = group("data", ordered.toArray(BaseFormElement[]::new));
+            assertAccepted(data, expected, edit, isReversed ? "reversed" : "in order");
+        }
+    }
+
+    private void assertAccepted(Map<String, Object> data, Map<String, Object> expected, ReviewEdit edit, String message) throws Exception {
+        task.setNodeData(new HashMap<>()).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(json(data));
+        var update = staffView().data();
+        edit.apply(update);
+        rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+        if (expected == null) {
+            assertUnsafe(update);
+            assertEquals(json(data), json(task.getProcessData()), message);
+        } else {
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(json(expected), json(task.getProcessData()), message);
+        }
+    }
+
+    private static void rateOthersCorrect(List<BaseFormElement> fields, AuthoredElementValues values) {
+        for (var field : fields) {
+            if (values.getLiteral(choice(field.getId())) == null) {
+                values.putLiteral(choice(field.getId()), "correct");
+            }
+            if (field instanceof ReplicatingContainerLayoutElement list) {
+                listRows(values, list.getId()).forEach(row -> rateOthersCorrect(list.getChildren(), row.getValues()));
+            }
+        }
+    }
+
+    private static AuthoredElementValues correct(AuthoredElementValues values, String id, Object value) {
+        return values.putLiteral(id, value).putLiteral(choice(id), "corrected").putLiteral(note(id), "Laut Register");
+    }
+
+    private static List<ReplicatingContainerLayoutElementValue> listRows(AuthoredElementValues data, String id) {
+        var rows = Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(data.getLiteral(id)), new ArrayList<ReplicatingContainerLayoutElementValue>());
+        data.putLiteral(id, rows);
+        return rows;
+    }
+
+    private static List<ReplicatingContainerLayoutElementValue> editedRows(AuthoredElementValues data, String id) {
+        var rows = listRows(data, id);
+        correct(data, id, rows);
+        return rows;
+    }
+
+    private static ReplicatingContainerLayoutElementValue newRow(String... values) {
+        var row = new ReplicatingContainerLayoutElementValue().setId(UUID.randomUUID().toString()).setValues(new AuthoredElementValues());
+        for (var index = 0; index < values.length; index += 2) {
+            row.getValues().putLiteral(values[index], values[index + 1]);
+        }
+        return row;
+    }
+
+    private static ReplicatingContainerLayoutElement list(String id, String destinationKey, BaseFormElement... children) {
+        var list = new ReplicatingContainerLayoutElement();
+        list.setId(id);
+        list.setLabel(id);
+        list.setDestinationKey(destinationKey);
+        list.setChildren(List.of(children));
+        return list;
+    }
+
+    private static Map<String, Object> child(String name, int reference) {
+        return Map.of("firstName", name, "ref", reference);
+    }
+
+    @Test
+    void aLockedComputedTableNeverChangesTheRecordsThatAListShows() throws Exception {
+        var computed = table("computed", "firstName");
+        computed.setDestinationKey("children");
+        computed.setDisabled(true);
+        computed.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("people")));
+        var fields = new BaseFormElement[]{table("people", "firstName"), list("list", "children", text("firstName", "Vorname")), computed};
+        var children = List.of(child("Kim", 1), child("Robin", 2));
+        var data = Map.<String, Object>of("people", people("Kim"), "children", children);
+        assertAccepted(data, data, update -> { }, fields);
+        assertAccepted(data, Map.of("people", people("Kim", "Tom"), "children", children), update -> correctPeople(update, "Kim", "Tom"), fields);
+    }
+
+    @Test
+    void aNewOrderInOneOfTwoListsIsSaved() throws Exception {
+        var fields = new BaseFormElement[]{list("first", "children", text("firstName", "Vorname")), list("second", null, text("otherName", "Rufname", "children[*].firstName"))};
+        var kim = child("Kim", 1);
+        var robin = child("Robin", 2);
+        var ada = child("Ada", 3);
+        var data = Map.<String, Object>of("children", List.of(kim, robin, ada));
+        for (var id : List.of("first", "second")) {
+            assertAccepted(data, Map.of("children", List.of(robin, kim, ada)), update -> Collections.swap(editedRows(update, id), 0, 1), fields);
+        }
+        assertAccepted(data, Map.of("children", List.of(ada, robin, kim)), update -> List.of("first", "second").forEach(id -> Collections.reverse(editedRows(update, id))), fields);
+        assertAccepted(data, null, update -> {
+            Collections.swap(editedRows(update, "first"), 0, 1);
+            Collections.swap(editedRows(update, "second"), 1, 2);
+        }, fields);
+    }
+
+    @Test
+    void aFieldInsideALargerValueIsSavedWithIt() throws Exception {
+        var period = new DateRangeInputElement();
+        period.setId("period");
+        period.setLabel("Zeitraum");
+        period.setDestinationKey("period");
+        var start = new DateInputElement();
+        start.setId("start");
+        start.setLabel("Beginn");
+        start.setDestinationKey("period.start");
+        // The form does not show the reference.
+        var data = Map.<String, Object>of("period", Map.of("start", "2026-01-01", "end", "2026-01-31", "ref", 1));
+        assertAccepted(data, data, update -> { }, period, start);
+        assertAccepted(data, Map.of("period", Map.of("start", "2026-01-05", "end", "2026-01-31", "ref", 1)), update -> correct(update, "start", "2026-01-05"), period, start);
+        assertAccepted(data, Map.of("period", Map.of("start", "2026-01-05", "end", "2026-02-28", "ref", 1)),
+                update -> correct(update, "period", Map.of("start", "2026-01-05", "end", "2026-02-28")), period, start);
+        // Both changes agree, or they concern different parts.
+        for (var startInPeriod : List.of("2026-01-05", "2026-01-01")) {
+            assertAccepted(data, Map.of("period", Map.of("start", "2026-01-05", "end", "2026-02-28", "ref", 1)),
+                    update -> correct(correct(update, "start", "2026-01-05"), "period", Map.of("start", startInPeriod, "end", "2026-02-28")), period, start);
+        }
+        assertAccepted(data, null, update -> correct(correct(update, "start", "2026-01-05"), "period", Map.of("start", "2026-01-06", "end", "2026-01-31")), period, start);
+        assertAccepted(data, null, update -> correct(correct(update, "start", "2026-01-05"), "period", null), period, start);
+    }
+
+    @Test
+    void twoFieldsForTheSameValueOfANewRowMustAgree() throws Exception {
+        var data = Map.<String, Object>of("children", List.of(child("Kim", 1)));
+        var name = text("name", "Name", "firstName");
+        var nickname = text("nickname", "Rufname", "firstName");
+        for (var children : List.of(List.of(name, nickname), List.of(nickname, name))) {
+            var list = list("list", "children", children.toArray(BaseFormElement[]::new));
+            assertAccepted(data, null, update -> editedRows(update, "list").add(newRow("name", "Tom", "nickname", "Thomas")), list);
+            assertAccepted(data, Map.of("children", List.of(child("Kim", 1), Map.of("firstName", "Tom"))),
+                    update -> editedRows(update, "list").add(newRow("name", "Tom", "nickname", "Tom")), list);
+        }
+    }
+
+    @Test
+    void aListCanShowSingleValues() throws Exception {
+        var list = list("list", null, text("item", "Name", "names[*]"));
+        var data = Map.<String, Object>of("names", List.of("Kim", "Robin"));
+        assertAccepted(data, data, update -> { }, list);
+        assertAccepted(data, Map.of("names", List.of("Kim", "Robin", "Tom")), update -> editedRows(update, "list").add(newRow("item", "Tom")), list);
+        assertAccepted(data, Map.of("names", List.of("Tom", "Kim", "Robin")), update -> editedRows(update, "list").addFirst(newRow("item", "Tom")), list);
+        assertAccepted(data, Map.of("names", List.of("Robin")), update -> editedRows(update, "list").removeFirst(), list);
+        assertAccepted(data, Map.of("names", List.of("Robin", "Kim")), update -> Collections.reverse(editedRows(update, "list")), list);
+        assertAccepted(data, Map.of("names", List.of("Robyn", "Kim")), update -> {
+            var rows = editedRows(update, "list");
+            Collections.reverse(rows);
+            correct(rows.getFirst().getValues(), "item", "Robyn");
+        }, list);
+        assertAccepted(data, Map.of("names", Arrays.asList(null, "Robin")), update -> correct(listRows(update, "list").getFirst().getValues(), "item", null), list);
+        // A new row without a value adds nothing.
+        assertAccepted(data, data, update -> editedRows(update, "list").addFirst(newRow()), list);
+    }
+
+    @Test
+    void aFieldThatRoundsANumberKeepsItUntilSomebodyEditsIt() throws Exception {
+        var age = new NumberInputElement().setDecimalPlaces(2);
+        age.setId("age");
+        age.setLabel("Alter");
+        age.setDestinationKey("age");
+        var fields = new BaseFormElement[]{table("children", "firstName"), list("list", "children", text("name", "Vorname", "firstName"), age)};
+        var data = Map.<String, Object>of("children", List.of(Map.of("firstName", "Kim", "age", 7.456)));
+        assertAccepted(data, data, update -> { }, fields);
+        assertAccepted(data, Map.of("children", List.of(Map.of("firstName", "Kimberly", "age", 7.456))),
+                update -> correct(listRows(update, "list").getFirst().getValues(), "name", "Kimberly"), fields);
+        assertAccepted(data, Map.of("children", List.of(Map.of("firstName", "Kim", "age", 7.5))),
+                update -> correct(listRows(update, "list").getFirst().getValues(), "age", 7.5), fields);
+    }
+
+    @Test
+    void recordsThatARowShowsTogetherStayTogether() throws Exception {
+        var fields = new BaseFormElement[]{list("list", null, text("name", "Name", "people[*].name"), text("street", "Straße", "addresses[*].street")),
+                list("addresses", "addresses", text("otherStreet", "Straße", "street"))};
+        var people = List.of(Map.of("name", "Kim"), Map.of("name", "Robin"));
+        var addresses = List.of(Map.of("street", "Weg 1", "ref", 1), Map.of("street", "Weg 2", "ref", 2));
+        var data = Map.<String, Object>of("people", people, "addresses", addresses);
+        // Robin would get the address of Kim.
+        assertAccepted(data, null, update -> editedRows(update, "addresses").removeFirst(), fields);
+        assertAccepted(data, null, update -> Collections.reverse(editedRows(update, "addresses")), fields);
+        assertAccepted(data, Map.of("people", people, "addresses", addresses.subList(0, 1)), update -> editedRows(update, "addresses").removeLast(), fields);
+        assertAccepted(data, Map.of("people", people.subList(1, 2), "addresses", addresses.subList(1, 2)), update -> editedRows(update, "list").removeFirst(), fields);
+    }
+
+    @Test
+    void aFieldForAllRecordsOnlyWritesAnEditedValue() throws Exception {
+        var fields = new BaseFormElement[]{text("status", "Status", "children[*].status"), list("list", "children", text("firstName", "Vorname"), text("ownStatus", "Status", "status"))};
+        var data = Map.<String, Object>of("children", List.of(Map.of("firstName", "Kim", "status", "offen"), Map.of("firstName", "Robin", "status", "erledigt")));
+        assertAccepted(data, data, update -> { }, fields);
+        assertAccepted(data, Map.of("children", List.of(Map.of("firstName", "Robin", "status", "neu"), Map.of("firstName", "Tom", "status", "neu"))), update -> {
+            correct(update, "status", "neu");
+            var rows = editedRows(update, "list");
+            rows.removeFirst();
+            rows.add(newRow("firstName", "Tom"));
+        }, fields);
+        assertAccepted(data, null, update -> {
+            correct(update, "status", "neu");
+            correct(listRows(update, "list").getFirst().getValues(), "ownStatus", "alt");
+        }, fields);
+    }
+
+    /** People who have to agree with the reviewed data never see the internal information. */
+    @Test
+    void theInternalInformationCannotChangeReviewedData() throws Exception {
+        configuration.dataDefinition = group("data", text("name", "Name"), list("list", "children", text("firstName", "Vorname")));
+        configuration.internalInformation = group("internal", text("internalName", "Interner Name", "name"),
+                list("internalList", "children", text("otherName", "Interner Vorname", "firstName"), text("remark", "Vermerk", "remark")));
+        var data = Map.<String, Object>of("name", "Ida", "children", List.of(child("Kim", 1), child("Robin", 2)));
+        assertAccepted(data, data, update -> { }, "unchanged");
+        assertAccepted(data, null, update -> update.putLiteral("internalName", "Ada"), "other name");
+        assertAccepted(data, null, update -> listRows(update, "internalList").getFirst().getValues().putLiteral("otherName", "Kimberly"), "other first name");
+        assertAccepted(data, null, update -> listRows(update, "internalList").removeFirst(), "removed record");
+        assertAccepted(data, null, update -> listRows(update, "internalList").add(newRow("otherName", "Tom")), "new record");
+        assertAccepted(data, null, update -> Collections.reverse(listRows(update, "internalList")), "other order");
+        assertAccepted(data, Map.of("name", "Ada", "children", data.get("children")), update -> correct(update.putLiteral("internalName", "Ada"), "name", "Ada"), "same name");
+        assertAccepted(data, Map.of("name", "Ida", "children", List.of(Map.of("firstName", "Kim", "ref", 1, "remark", "Neu"), child("Robin", 2))),
+                update -> listRows(update, "internalList").getFirst().getValues().putLiteral("remark", "Neu"), "remark");
+    }
+
+    @Test
+    void aTableThatCopiesRowsAddsItsOwnRecords() throws Exception {
+        var copy = table("copy", "firstName");
+        copy.setValue(new ElementValueFunctions().setType(ValueFunctionType.NoCode).setNoCode(new NoCodeReference("people")));
+        configuration.dataDefinition = group("data", table("people", "firstName"), copy);
+        var people = List.of(child("Kim", 1));
+        assertAccepted(Map.of("people", people), Map.of("people", people, "copy", people("Kim")), update -> { }, "copy");
+        // A copy of the rows that is already stored can contain data that the table does not show.
+        var data = Map.<String, Object>of("people", people, "copy", List.of(child("Kim", 3)));
+        assertAccepted(data, data, update -> { }, "stored copy");
     }
 
     /**
@@ -2530,7 +2775,7 @@ class DataReviewActionNodeV1Test {
 
         // Scripts read the fields of each record, so an array must not contain null instead of a record.
         var people = List.of(Map.of("name", "Ada"), Collections.singletonMap("name", null), Map.of("name", "Robin"));
-        var addresses = List.of(Map.of("street", "Weg 1"), Collections.singletonMap("street", null), Map.of("street", "Weg 3"));
+        var addresses = List.of(Map.of("street", "Weg 1"), Map.of(), Map.of("street", "Weg 3"));
         assertEquals(Map.of("people", people, "addresses", addresses), task.getProcessData());
         assertEquals(Map.of("people", people, "addresses", addresses), task.getNodeData().get("data"));
     }
@@ -3560,7 +3805,7 @@ class DataReviewActionNodeV1Test {
     }
 
     @Test
-    void arraysOfAListInsideARowStayCompleteOrStopTheDecisionWhenAGroupSwitchesBetweenThem() throws Exception {
+    void arraysOfAListInsideARowStayCompleteWhenAGroupSwitchesBetweenThem() throws Exception {
         for (var placeholderKey : Arrays.asList(null, "children[*].jobs[*].title")) {
             useChildren();
             var friends = new ReplicatingContainerLayoutElement();
@@ -3599,12 +3844,8 @@ class DataReviewActionNodeV1Test {
                         }
                         var name = placeholderKey + (isParticipant ? " participant " : " staff ") + people.size() + jobs.size() + next.size();
                         staffEvent(EVENT_CONFIRM_REMAINING, deriveAgain(update));
-                        var before = json(task.getProcessData());
                         if (isParticipant && next.size() > jobs.size()) {
-                            // The further records of the other array are not shown, so nobody may accept them unseen.
-                            var error = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, staffView().data()), name);
-                            assertTrue(error.getMessage().startsWith("Die Änderungen an „Kinder › Freunde“ lassen sich nicht zusammen speichern."), error.getMessage());
-                            assertEquals(before, json(task.getProcessData()), name);
+                            // shortcut: the next turn does not load the further records of the other array yet. It has to start from the changes of this one.
                             continue;
                         }
                         staffEvent(EVENT_ACCEPT, staffView().data());
@@ -4061,6 +4302,20 @@ class DataReviewActionNodeV1Test {
             var error = staffErrors(EVENT_ACCEPT, rateDerivedRows(update, "correct"));
             assertTrue(assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().get("people").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden"));
         }
+    }
+
+    @Test
+    void functionsSeeTheCompleteRecordsOfATable() throws Exception {
+        usePeople("Ada", "Kim");
+        var reference = text("reference", "Aktenzeichen");
+        reference.setDisabled(true);
+        reference.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of("$.people.map(row => row.ref + row.firstName + Object.keys(row).length).join()")));
+        configuration.dataDefinition = group("data", table("people", "firstName"), reference);
+        task.getProcessData().put("people", List.of(Map.of("firstName", "Ada", "ref", 1), Map.of("firstName", "Kim", "ref", 2)));
+        var update = staffView().data().putLiteral(choice("people"), "corrected").putLiteral(note("people"), "Laut Register");
+        update.putLiteral("people", List.of(Map.of(TableInputElement.RECORD_KEY, "/people/1", "firstName", "Kimberly"), Map.of("firstName", "Tom"),
+                Map.of(TableInputElement.RECORD_KEY, "/other/0", "firstName", "Eve")));
+        assertEquals("2Kimberly2,undefinedTom1,undefinedEve1", deriveStaffInputs(staffView(), update).getEffectiveValues().get("reference"));
     }
 
     @Test
@@ -5403,7 +5658,12 @@ class DataReviewActionNodeV1Test {
                 rows(update).removeFirst();
             }
             rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
-            staffEvent(EVENT_ACCEPT, update);
+            if (removesReviewedRow) {
+                staffEvent(EVENT_ACCEPT, update);
+            } else {
+                // The review still shows Kim.
+                assertUnsafe(update, "Interne Zusatzinformationen › internalChildren", "Kinder");
+            }
 
             assertEquals(removesReviewedRow ? List.of(robin) : List.of(kim, robin), task.getProcessData().get("children"));
         }

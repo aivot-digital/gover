@@ -44,11 +44,14 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
         return List.copyOf(located);
     }
 
-    /** @param position where the row is in the list, which is where the search for its record begins */
+    /**
+     * @param rowId    the ID of the row, or {@code null} if it shows no record of the process data
+     * @param position where the row is in the list, which is where the search for its record begins
+     */
     @Nonnull
     DataReviewScope row(@Nonnull ReplicatingContainerLayoutElement list, @Nullable String rowId, int position) {
         var parent = rows.isEmpty() ? "" : rows.getLast().path();
-        var row = new Row(parent == null ? null : parent + list.getId() + "/", rowId == null ? "#" + position : rowId, position);
+        var row = new Row(parent == null || rowId == null ? null : parent + list.getId() + "/", rowId == null ? "#" + position : rowId, position);
         var rowPath = path;
         if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
             rowPath = new ArrayList<>(locate(list.getDestinationKey()));
@@ -57,16 +60,22 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
         return new DataReviewScope(processData, List.copyOf(rowPath), Stream.concat(rows.stream(), Stream.of(row)).toList());
     }
 
-    /** What is at this path in the process data, or {@code null} without such a value. */
+    /** What is at this path, or {@code null} without such a value. */
     @Nullable
-    static Object valueAt(@Nonnull Map<String, Object> processData, @Nonnull List<Object> path) {
-        Object value = processData;
+    static Object valueAt(@Nullable Object data, @Nonnull List<Object> path) {
+        var value = data;
         for (var step : path) {
             value = value instanceof List<?> list ? step instanceof Integer index && index < list.size() ? list.get(index) : null
                     : value instanceof Map<?, ?> map ? map.get(step.toString())
                     : null;
         }
         return value;
+    }
+
+    /** The record of an array that the innermost row shows. */
+    @Nonnull
+    Object record(@Nonnull List<Object> array) {
+        return rows.getLast().record(size(processData, array));
     }
 
     private static int size(@Nonnull Map<String, Object> processData, @Nonnull List<Object> array) {
@@ -85,9 +94,16 @@ record DataReviewScope(@Nonnull Map<String, Object> processData, @Nonnull List<O
         return recordKey instanceof String key && key.startsWith(recordKey(array, "")) && key.indexOf('/', recordKey(array, "").length()) < 0;
     }
 
+    /** The record with this name as a step of a path. */
+    @Nonnull
+    static Object record(@Nonnull Object recordKey) {
+        var record = recordKey.toString().substring(recordKey.toString().lastIndexOf('/') + 1);
+        return record.matches("\\d{1,9}") ? (Object) Integer.valueOf(record) : record.replace("~1", "/").replace("~0", "~");
+    }
+
     /** Whether the record is in the process data and not a new one. */
     static boolean isStored(@Nonnull Object recordKey) {
-        return recordKey.toString().matches(".*/\\d+");
+        return record(recordKey) instanceof Integer;
     }
 
     /**

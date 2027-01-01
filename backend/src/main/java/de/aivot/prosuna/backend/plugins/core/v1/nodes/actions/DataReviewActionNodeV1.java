@@ -28,7 +28,6 @@ import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputEle
 import de.aivot.prosuna.backend.elements.models.elements.form.input.SelectInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.UiDefinitionInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ConfigLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
@@ -1593,60 +1592,30 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var accepted = PORT_ACCEPTED.equals(port);
         var state = recordStaffReview(update, review, Reviewer.of(context.getCallingUser()), internalValues, !accepted, null);
 
-        // The rows of the form are based on these values, so that rows keep the data that the form does not show.
         var earlierData = context.getThisTask().getProcessData();
-        var earlierInputs = processDataInputs(context, staffLayout(configuration.dataDefinition, configuration.internalInformation));
-        var earlierValues = processValues(earlierInputs, earlierData);
-        // A correction can add inputs that the process data did not lead to, for example another list, or give an input
-        // other data. The rows of these data are the ones to compare with.
-        var earlierDataKeys = DataReviewForm.dataKeys(earlierInputs.getChildren(), DataReviewForm.literals(earlierValues));
+        var unedited = deriveProcessData(context, configuration.dataDefinition);
         var inputs = runtimeInputs(definition, derived);
-        removeOtherData(inputs.getChildren(), earlierDataKeys, "", earlierValues);
-        var currentValues = processValues(inputs, earlierData);
-        putMissingValues(inputs.getChildren(), currentValues, earlierValues);
-        var isFirstRound = review.state().values() == null;
-        var reviewedValues = addRowsOfOtherArrays(inputs.getChildren(), currentValues, earlierValues, derived.getEffectiveValues(), isFirstRound);
-        removeOtherLists(inputs.getChildren(), earlierInputs.getChildren(), earlierValues);
-
-        var nodeData = nodeData(context, state);
-        nodeData.put(OUTPUT_DECISION, port);
-        nodeData.put(OUTPUT_DATA, elementDataTransformService.buildUpdatedProcessData(List.of(definition), derived, Map.of(), earlierValues));
-        nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
-        nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
-
+        // The reviewed data come first, so that their new records keep their IDs without the internal information.
+        var forms = new ArrayList<>(List.of(new DataReviewChanges.Form(inputs, derived, runtimeInputs(configuration.dataDefinition, unedited), unedited, false)));
         // Fields without a data key have their files only here. For all others the process data decide, because several
         // fields can have the same data key. They also cover hidden fields and data keys outside the review.
         var currentFiles = filesWithoutDataKey(inputs, derived.getEffectiveValues());
-        // The reviewed data come first, so that they win where the internal information uses the same data key.
-        var definitions = new ArrayList<>(List.of(definition));
-        var values = new EffectiveElementValues();
-        var states = new ComputedElementStates();
-        var writeCheck = new DataReviewWriteCheck(earlierData);
         if (internalDefinition != null) {
             var internalInputs = runtimeInputs(internalDefinition, internalDerived);
+            var uneditedStaffData = deriveProcessData(context, staffLayout(configuration.dataDefinition, configuration.internalInformation));
+            forms.add(new DataReviewChanges.Form(internalInputs, internalDerived, runtimeInputs(configuration.internalInformation, uneditedStaffData), uneditedStaffData, true));
             currentFiles.addAll(filesWithoutDataKey(internalInputs, internalValues));
-            definitions.add(internalDefinition);
-            states.putAll(internalDerived.getElementStates());
-            removeOtherData(internalInputs.getChildren(), earlierDataKeys, "", earlierValues);
-            var currentInternalValues = processValues(internalInputs, earlierData);
-            putMissingValues(internalInputs.getChildren(), currentInternalValues, earlierValues);
-            values.putAll(addRowsOfOtherArrays(internalInputs.getChildren(), currentInternalValues, earlierValues, internalValues, isFirstRound));
-            removeOtherLists(internalInputs.getChildren(), earlierInputs.getChildren(), earlierValues);
-            writeCheck.addForm(false, internalInputs.getChildren(), values, earlierValues, earlierInputs.getChildren());
         }
-        values.putAll(reviewedValues);
-        states.putAll(derived.getElementStates());
-        writeCheck.addForm(true, inputs.getChildren(), reviewedValues, earlierValues, earlierInputs.getChildren());
-        var finalData = new DerivedRuntimeElementData(values, states);
-        var affectedFields = writeCheck.findAffectedFields(elementDataTransformService.buildUpdatedProcessData(definitions,
-                finalData, writeCheck.markedData(), earlierValues, earlierInputs.getChildren()));
-        if (!affectedFields.isEmpty()) {
-            throw ResponseException.badRequest("Die Änderungen an " + quoted(affectedFields) + " lassen sich nicht zusammen speichern. "
-                    + "Damit keine Angaben verloren gehen oder sich unbemerkt ändern, wurde die Entscheidung nicht gespeichert. "
-                    + "Nehmen Sie Ihre letzten Änderungen an diesen Feldern zurück, zum Beispiel hinzugefügte oder entfernte Datensätze, und wiederholen Sie die Aktion. "
-                    + "Wenn die Meldung danach erneut erscheint, wenden Sie sich an die Person, die den Prozess modelliert hat.");
-        }
-        var processData = elementDataTransformService.buildUpdatedProcessData(definitions, finalData, earlierData, earlierValues, earlierInputs.getChildren());
+        var collected = DataReviewChanges.collect(earlierData, forms);
+        var work = collected.changes().apply(earlierData, true);
+        var processData = work.data();
+
+        var nodeData = nodeData(context, state);
+        nodeData.put(OUTPUT_DECISION, port);
+        nodeData.put(OUTPUT_DATA, work.select(collected));
+        nodeData.put(OUTPUT_PROCESSED_BY_USER_ID, context.getCallingUser().getId());
+        nodeData.put(OUTPUT_PROCESSED_AT, Instant.now());
+
         currentFiles.addAll(FileUploadMultipartInputService.findAttachmentKeys(DataReviewState.toJsonValue(processData)));
         var instanceId = context.getThisProcessInstance().getId();
         fileUploadMultipartInputService.replaceAttachments(instanceId, context.getThisTask().getId(),
@@ -1667,6 +1636,16 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 ProcessHistoryLabels.quotedUser(context.getCallingUser()),
                 accepted ? "akzeptiert" : "endgültig abgelehnt"
         );
+        if (!collected.skipped().isEmpty()) {
+            context.getLogger().logf(
+                    ProcessNodeExecutionLogLevel.Warn, false, true, true,
+                    context.getCallingUser().getId(), null, null,
+                    "Berechnete Datensätze nicht gespeichert",
+                    Map.of("fields", collected.skipped()),
+                    "%s wurde nicht gespeichert, weil die gespeicherten Datensätze weitere Angaben enthalten, die dabei verloren gegangen wären.",
+                    quoted(collected.skipped())
+            );
+        }
 
         return ProcessNodeExecutionResultTaskCompleted.of(port)
                 .setNodeData(nodeData)
@@ -2627,8 +2606,8 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
      * Adds the rows that only an array contains which the fields in the rows of a list did not address at the last hand-over.
      * Nobody has seen them yet, let alone removed them.
      *
-     * shortcut: a list inside a row does not get them after a hand-over. {@link DataReviewWriteCheck} then stops the
-     * decision, so load them here once somebody needs such a structure.
+     * shortcut: a list inside a row does not get them after a hand-over, so the decision removes them. The next turn has to
+     * start from the process data with the changes of this one.
      */
     private void addRowsOfNewArrays(@Nonnull List<BaseFormElement> inputs,
                                     @Nonnull Map<String, Object> processData,
@@ -2656,80 +2635,6 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var lastCount = lastValues.get(list.getId()) instanceof List<?> lastRows ? lastRows.size() : 0;
             Stream.ofNullable(ReplicatingContainerLayoutElement._formatValue(processValues.getLiteral(list.getId()))).flatMap(List::stream).skip(lastCount).forEach(rows::add);
             data.putLiteral(list.getId(), rows);
-        }
-    }
-
-    /**
-     * Completes the rows of lists whose fields address other arrays after a correction than before. These arrays can have
-     * different lengths, and the final write needs every row to find its record.
-     *
-     * @param currentValues the process data for the current inputs
-     * @param earlierValues the process data for the earlier inputs. They get the rows that only the current arrays have,
-     *                      without values if the review does not show them.
-     * @param isFirstRound  whether the review started with the rows of the earlier arrays. Later on, a row that is
-     *                      missing was removed.
-     * @return the values of the review with an empty row for each one that only the earlier arrays have
-     */
-    @Nonnull
-    private static Map<String, Object> addRowsOfOtherArrays(@Nonnull List<BaseFormElement> inputs,
-                                                            @Nonnull AuthoredElementValues currentValues,
-                                                            @Nonnull AuthoredElementValues earlierValues,
-                                                            @Nonnull Map<String, Object> values,
-                                                            boolean isFirstRound) {
-        var completed = new EffectiveElementValues();
-        completed.putAll(values);
-        for (var input : inputs) {
-            var id = input.getId();
-            if (!(input instanceof ReplicatingContainerLayoutElement list) || !values.containsKey(id)) {
-                continue;
-            }
-            var rows = new ArrayList<>(DataReviewForm.rows(values.get(id)));
-            var rowIds = DataReviewForm.rowIds(values.get(id));
-            var currentRows = Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of());
-            var earlierRows = new ArrayList<>(Objects.requireNonNullElse(ReplicatingContainerLayoutElement._formatValue(earlierValues.getLiteral(id)), List.<ReplicatingContainerLayoutElementValue>of()));
-            if (isFirstRound) {
-                earlierRows.stream().skip(currentRows.size()).filter(row -> !rowIds.contains(row.getId())).forEach(row ->
-                        rows.add(new EffectiveReplicatingContainerLayoutElementValue().setId(row.getId()).setValues(new EffectiveElementValues())));
-            }
-            currentRows.stream().skip(earlierRows.size()).forEach(row ->
-                    earlierRows.add(rowIds.contains(row.getId()) ? row : new ReplicatingContainerLayoutElementValue().setId(row.getId())));
-            for (var index = 0; index < rows.size(); index++) {
-                var row = rows.get(index);
-                var earlierRow = earlierRows.stream().filter(earlier -> earlier.getValues() != null && earlier.getId().equals(row.getId())).findFirst().orElse(null);
-                if (row.getValues() != null && earlierRow != null) {
-                    var rowValues = new EffectiveElementValues();
-                    rowValues.putAll(addRowsOfOtherArrays(list.getRowChildren(row.getId()), rowInputs(currentValues, id, row.getId()), earlierRow.getValues(), row.getValues(), isFirstRound));
-                    rows.set(index, new EffectiveReplicatingContainerLayoutElementValue().setId(row.getId()).setValues(rowValues));
-                }
-            }
-            if (!rows.isEmpty()) {
-                completed.put(id, rows);
-            }
-            if (!earlierRows.isEmpty()) {
-                earlierValues.putLiteral(id, earlierRows);
-            }
-        }
-        return completed;
-    }
-
-    /**
-     * Removes the lists from the earlier inputs that had other data, see {@link #removeOtherData}. The values contain the
-     * rows of the current inputs for them, and the final write must not apply the order of these rows to the other data.
-     */
-    private static void removeOtherLists(@Nonnull List<BaseFormElement> inputs, @Nonnull List<BaseFormElement> earlierInputs,
-                                         @Nonnull AuthoredElementValues values) {
-        for (var input : inputs) {
-            if (!(input instanceof ReplicatingContainerLayoutElement list)) {
-                continue;
-            }
-            earlierInputs.removeIf(earlier -> earlier.getId().equals(list.getId()) && !DataReviewForm.dataKey(earlier).equals(DataReviewForm.dataKey(list)));
-            if (ReplicatingContainerLayoutElement._formatValue(values.getLiteral(list.getId())) instanceof List<ReplicatingContainerLayoutElementValue> rows) {
-                earlierInputs.stream()
-                        .filter(earlier -> earlier.getId().equals(list.getId()) && earlier instanceof ReplicatingContainerLayoutElement)
-                        .map(ReplicatingContainerLayoutElement.class::cast)
-                        .forEach(earlier -> rows.stream().filter(row -> row.getValues() != null).forEach(row ->
-                                removeOtherLists(list.getRowChildren(row.getId()), earlier.getRowChildren(row.getId()), row.getValues())));
-            }
         }
     }
 
@@ -2828,17 +2733,15 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return table instanceof List<?> rows ? rows.stream().map(row -> DataReviewPart.entries(row).get(TableInputElement.RECORD_KEY)).filter(Objects::nonNull).toList() : List.of();
     }
 
-    /**
-     * The inputs that the layout has for the unchanged process data. After corrections, the review can contain other ones,
-     * and it knows nothing about the dynamic structures of rows that somebody removed.
-     */
+    /** What the layout shows for the process data before anybody edits it. */
     @Nonnull
-    private GroupLayoutElement processDataInputs(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
-                                                 @Nonnull GroupLayoutElement layout) {
+    private DerivedRuntimeElementData deriveProcessData(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context,
+                                                        @Nonnull GroupLayoutElement layout) {
         var options = new ElementDerivationOptions().setLockedElementIds(Set.of(ElementDerivationOptions.ALL_ELEMENTS));
-        return ElementStreamUtils.collectRuntimeInputs(layout, resolveDynamicStructures(layout, new AuthoredElementValues(), options,
-                context.getCurrentProcessExecutionData(), states -> options.setTrustedAuthoredValues(
-                        processValues(ElementStreamUtils.collectRuntimeInputs(layout, states), context.getThisTask().getProcessData()))));
+        var inputs = new AuthoredElementValues();
+        resolveDynamicStructures(layout, inputs, options, context.getCurrentProcessExecutionData(), states -> options.setTrustedAuthoredValues(
+                processValues(ElementStreamUtils.collectRuntimeInputs(layout, states), context.getThisTask().getProcessData())));
+        return elementDerivationService.derive(new ElementDerivationRequest(layout, inputs, options, context.getCurrentProcessExecutionData()));
     }
 
     /** @param inputs the prepared inputs of the form, which tell what the fields stand for now */

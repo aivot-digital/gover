@@ -1,22 +1,18 @@
 package de.aivot.prosuna.backend.submission.services;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
-import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
-import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
-import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
-import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import jakarta.annotation.Nonnull;
@@ -24,9 +20,6 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.function.BiConsumer;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -59,8 +52,6 @@ import java.util.stream.Stream;
 @Service
 public class ElementDataTransformService {
     private static final Object PAYLOAD_VALUE_NOT_FOUND = new Object();
-    /** Takes the place of a row that only another list for the same array has. */
-    private static final Map<String, Object> MISSING_ROW = Map.of("values", Map.of());
 
     /**
      * Creates a payload map for the given form tree.
@@ -133,7 +124,7 @@ public class ElementDataTransformService {
                                             @Nonnull ComputedElementStates computedElementStates,
                                             @Nonnull Map<String, Object> existingPayload) {
         var payload = new LinkedHashMap<>(existingPayload);
-        mergeDestinationKeyPayload(rootElement, effectiveValues, payload, List.of(), computedElementStates);
+        mergeDestinationKeyPayload(rootElement, effectiveValues, payload, new Origin(existingPayload, List.of()), List.of(), computedElementStates);
         return payload;
     }
 
@@ -161,476 +152,24 @@ public class ElementDataTransformService {
     }
 
     /**
-     * Applies runtime-derived form values like
-     * {@link #buildUpdatedProcessData(BaseElement, DerivedRuntimeElementData, Map)}, but keeps data that the form does
-     * not contain with its row when rows were added, removed or moved. Rows are matched by ID instead of position, and
-     * new rows start without data of another row.
-     *
-     * @param rootElements  the form trees, whose element IDs differ. Where several write to the same destination, the
-     *                      first one decides the value and, for an array, which rows it has.
-     * @param currentValues the values that the rows of the form are based on, with the IDs that the form used
-     */
-    @Nonnull
-    public Map<String, Object> buildUpdatedProcessData(@Nonnull List<? extends BaseElement> rootElements,
-                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
-                                                       @Nonnull Map<String, Object> currentProcessData,
-                                                       @Nonnull AuthoredElementValues currentValues) {
-        return buildUpdatedProcessData(rootElements, derivedRuntimeData, currentProcessData, currentValues, List.of());
-    }
-
-    /**
-     * Applies the values like the method above to forms whose rows have dynamic structures. The structure of a row that
-     * the form removed is unknown to the form, but its fields can address arrays that no other row does.
-     *
-     * @param currentInputs the inputs of the rows in the current values, see {@link ElementStreamUtils#collectRuntimeInputs}
-     */
-    @Nonnull
-    public Map<String, Object> buildUpdatedProcessData(@Nonnull List<? extends BaseElement> rootElements,
-                                                       @Nonnull DerivedRuntimeElementData derivedRuntimeData,
-                                                       @Nonnull Map<String, Object> currentProcessData,
-                                                       @Nonnull AuthoredElementValues currentValues,
-                                                       @Nonnull List<BaseFormElement> currentInputs) {
-        var processDataCopy = JsonMapperFactory.Utils.convertToMapPreservingNulls(currentProcessData);
-        // A copy, because lists that share an array get the same rows.
-        var effectiveValues = JsonMapperFactory.Utils.convertToMapPreservingNulls(derivedRuntimeData.getEffectiveValues());
-        var elementStates = derivedRuntimeData.getElementStates();
-        var rowOrders = new HashMap<List<String>, RowOrder>();
-        for (var rootElement : rootElements) {
-            alignRows(rootElement, effectiveValues, elementStates, processDataCopy, List.of(), currentValues, currentInputs, List.of(), rowOrders);
-        }
-        for (var rootElement : rootElements.reversed()) {
-            processDataCopy = buildPayload(rootElement, effectiveValues, elementStates, processDataCopy);
-        }
-        return processDataCopy;
-    }
-
-    /**
-     * The order of the rows in an array. All lists that address the array share it, and each of them can add rows to it.
-     *
-     * @param indices      the original positions of the rows, with {@link #NEW_ROW} for new rows and {@link #UNRELATED_ROW}
-     *                     for rows that only write to other arrays
-     * @param originalSize the number of original rows that the list deciding the order has shown
-     * @param newRecords   what the new rows write into the array, by their position in the order
-     * @param lists        the lists that write the whole array, which would drop the rows that another list adds
-     */
-    private record RowOrder(@Nonnull List<Integer> indices,
-                            int originalSize,
-                            @Nonnull Map<Integer, Object> newRecords,
-                            @Nonnull List<OrderedList> lists) {
-        private static final int NEW_ROW = -1;
-        private static final int UNRELATED_ROW = -2;
-
-        private void addRow(int index, @Nullable Object newRecord) {
-            newRecords.put(indices.size(), newRecord);
-            indices.add(index);
-            for (var list : lists) {
-                list.rows().add(MISSING_ROW);
-                // A list without rows has no value.
-                list.effectiveValues().put(list.id(), list.rows());
-            }
-        }
-    }
-
-    private record OrderedList(@Nonnull Map<String, Object> effectiveValues, @Nonnull String id, @Nonnull List<Object> rows) {
-    }
-
-    /**
-     * Brings the rows in the payload into the order of the form, because values are written to rows by position.
-     *
-     * @param effectiveValues the values of the form, in which later lists get the rows of the first one for the same array
-     * @param payloadPath     the path of the payload in the process data, which is not empty for the payload of a row
-     * @param currentInputs   the inputs of the scope in the current values, or none if they are the same
-     * @param rowOrders       the rows of all arrays that are in order already, by their path in the process data
-     */
-    private void alignRows(@Nonnull BaseElement element,
-                           @Nonnull Map<String, Object> effectiveValues,
-                           @Nonnull ComputedElementStates computedElementStates,
-                           @Nonnull Map<String, Object> payload,
-                           @Nonnull List<String> payloadPath,
-                           @Nonnull AuthoredElementValues currentValues,
-                           @Nonnull List<BaseFormElement> currentInputs,
-                           @Nonnull List<Integer> replicationIndices,
-                           @Nonnull Map<List<String>, RowOrder> rowOrders) {
-        var elementState = computedElementStates.get(element.getId());
-        var runtimeElement = resolveRuntimeElement(element, elementState);
-        if (!(runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer)) {
-            if (runtimeElement instanceof LayoutElement<?> layoutElement) {
-                for (var child : layoutElement.getChildren()) {
-                    alignRows(child, effectiveValues, computedElementStates, payload, payloadPath, currentValues, currentInputs, replicationIndices, rowOrders);
-                }
-            }
-            return;
-        }
-
-        if (!effectiveValues.containsKey(replicatingContainer.getId())) {
-            return;
-        }
-
-        // A list without rows has no value.
-        var rows = effectiveValues.get(replicatingContainer.getId()) instanceof List<?> list ? list : List.of();
-        var currentRows = Objects.requireNonNullElse(
-                ReplicatingContainerLayoutElement._formatValue(currentValues.getLiteral(replicatingContainer.getId())),
-                List.<ReplicatingContainerLayoutElementValue>of()
-        );
-        List<Integer> currentIndices = new ArrayList<>();
-        for (var row : rows) {
-            currentIndices.add(findUnusedRowIndex(currentRows, resolveReplicatingContainerItemId(row), currentIndices));
-        }
-
-        var currentContainer = currentInputs.stream()
-                .filter(input -> replicatingContainer.getId().equals(input.getId()))
-                .filter(ReplicatingContainerLayoutElement.class::isInstance)
-                .map(ReplicatingContainerLayoutElement.class::cast)
-                .findFirst()
-                .orElse(null);
-        var rowListSegments = findRowListSegments(replicatingContainer, elementState, currentContainer, !currentRows.isEmpty(), replicationIndices);
-        // Several containers can address the same array. The first one decides its rows, and the others follow it,
-        // because values written by position would otherwise end up in the row of someone else.
-        var sharedSegments = rowListSegments.stream().filter(segments -> rowOrders.containsKey(append(payloadPath, segments))).toList();
-        var orderedRows = new ArrayList<Object>(rows);
-        if (!sharedSegments.isEmpty()) {
-            orderedRows.clear();
-            currentIndices = followOrder(replicatingContainer, elementState, rows, currentIndices, orderedRows,
-                    rowListSegments, sharedSegments, payload, payloadPath, replicationIndices, rowOrders);
-        }
-        rows = orderedRows;
-        if (!rows.isEmpty() || effectiveValues.get(replicatingContainer.getId()) != null) {
-            effectiveValues.put(replicatingContainer.getId(), rows);
-        }
-        var hasOwnRows = StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey());
-        for (var segments : rowListSegments) {
-            var path = append(payloadPath, segments);
-            if (!rowOrders.containsKey(path)) {
-                var newRecords = new HashMap<Integer, Object>();
-                for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-                    if (currentIndices.get(rowIndex) == RowOrder.NEW_ROW) {
-                        newRecords.put(rowIndex, buildRecord(replicatingContainer, elementState, rows.get(rowIndex), segments, replicationIndices));
-                    }
-                }
-                rowOrders.put(path, new RowOrder(new ArrayList<>(currentIndices), currentRows.size(), newRecords, new ArrayList<>()));
-                if (readPayloadValue(payload, segments, 0) instanceof List<?> items) {
-                    var alignedItems = new LinkedList<Object>();
-                    for (var currentIndex : currentIndices) {
-                        alignedItems.add(currentIndex >= 0 && currentIndex < items.size() ? items.get(currentIndex) : null);
-                    }
-                    // Rows without a value must not leave empty entries. Writing a value extends the array again.
-                    while (!alignedItems.isEmpty() && alignedItems.getLast() == null) {
-                        alignedItems.removeLast();
-                    }
-                    writePayloadValue(payload, segments, 0, alignedItems);
-                }
-            }
-            if (hasOwnRows) {
-                rowOrders.get(path).lists().add(new OrderedList(effectiveValues, replicatingContainer.getId(), orderedRows));
-            }
-        }
-
-        var alignedItems = resolveExistingReplicatingContainerItems(payload, replicatingContainer, replicationIndices);
-        if (!hasOwnRows) {
-            removeMissingValues(replicatingContainer, elementState, rows, currentRows, currentIndices, payload, replicationIndices);
-        }
-        for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-            var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
-            if (rowValues == null) {
-                continue;
-            }
-
-            var currentIndex = currentIndices.get(rowIndex);
-            // A shared array can have more rows than the values of this container.
-            var currentRow = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex) : null;
-            var currentRowValues = currentRow == null ? null : currentRow.getValues();
-            for (var child : replicatingContainer.getChildren()) {
-                alignRows(
-                        child,
-                        rowValues,
-                        resolveReplicatingContainerItemStates(elementState, rows.get(rowIndex), rowIndex),
-                        hasOwnRows ? resolveExistingReplicatingContainerItemPayload(alignedItems, rowIndex) : payload,
-                        hasOwnRows
-                                ? append(append(payloadPath, rowListSegments.iterator().next()), List.of(String.valueOf(rowIndex)))
-                                : payloadPath,
-                        currentRowValues == null ? new AuthoredElementValues() : currentRowValues,
-                        currentRow == null || currentContainer == null ? List.of() : currentContainer.getRowChildren(currentRow.getId()),
-                        appendReplicationIndex(replicationIndices, rowIndex),
-                        rowOrders
-                );
-            }
-        }
-    }
-
-    /**
-     * Brings the rows of a list into the order that another list has decided for the arrays which both address. Rows are
-     * only left out if somebody removed them from the deciding list and they have no data in another array.
-     *
-     * @param arrangedRows   receives the rows, with {@link #MISSING_ROW} for those that this list does not have
-     * @param sharedSegments the arrays with an order, which gets the rows that only this list has
-     * @return the original positions of the arranged rows
-     */
-    @Nonnull
-    private List<Integer> followOrder(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                      @Nullable ComputedElementState containerState,
-                                      @Nonnull List<?> rows,
-                                      @Nonnull List<Integer> currentIndices,
-                                      @Nonnull List<Object> arrangedRows,
-                                      @Nonnull Set<List<String>> rowListSegments,
-                                      @Nonnull List<List<String>> sharedSegments,
-                                      @Nonnull Map<String, Object> payload,
-                                      @Nonnull List<String> payloadPath,
-                                      @Nonnull List<Integer> replicationIndices,
-                                      @Nonnull Map<List<String>, RowOrder> rowOrders) {
-        var orders = sharedSegments.stream().collect(Collectors.toMap(Function.identity(), segments -> rowOrders.get(append(payloadPath, segments))));
-        var order = orders.get(sharedSegments.getFirst());
-        var sharedIds = new ArrayList<List<String>>();
-        for (var rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-            sharedIds.add(findSharedInputs(replicatingContainer, containerState, rows.get(rowIndex), rowIndex, payloadPath, replicationIndices, rowOrders).toList());
-        }
-        var arrangedIndices = new ArrayList<Integer>();
-        var openRows = IntStream.range(0, rows.size()).boxed().collect(Collectors.toCollection(ArrayList::new));
-        for (var index = 0; index < order.indices().size(); index++) {
-            var position = index;
-            var orderedIndex = order.indices().get(position);
-            var row = openRows.stream()
-                    // New rows of both lists belong together, unless they contradict each other.
-                    .filter(open -> currentIndices.get(open).equals(orderedIndex) && (orderedIndex != RowOrder.NEW_ROW
-                            || orders.entrySet().stream().noneMatch(entry -> contradicts(entry.getValue().newRecords().get(position),
-                            buildRecord(replicatingContainer, containerState, rows.get(open), entry.getKey(), replicationIndices)))))
-                    .findFirst()
-                    // The deciding list can address a shorter array. The further rows of this list take the place of its new
-                    // rows, which would otherwise leave empty entries in the longer arrays, unless they have a value there.
-                    .or(() -> openRows.stream()
-                            .filter(open -> orderedIndex == RowOrder.NEW_ROW && currentIndices.get(open) >= order.originalSize()
-                                    && !hasValue(rows.get(open), sharedIds.get(open)))
-                            .findFirst())
-                    .orElse(null);
-            openRows.remove(row);
-            arrangedRows.add(row == null ? MISSING_ROW : rows.get(row));
-            arrangedIndices.add(row == null ? orderedIndex : currentIndices.get(row));
-            if (row != null && orderedIndex == RowOrder.NEW_ROW && currentIndices.get(row) >= 0) {
-                // The new row keeps its values, which the further row in its place does not have.
-                removeInputs(rows.get(row), sharedIds.get(row));
-            }
-        }
-
-        for (var row : openRows) {
-            var index = currentIndices.get(row);
-            // Somebody removed the row from the deciding list, but its data in other arrays are still there.
-            var isUnrelated = index >= 0 && index < order.originalSize();
-            if (isUnrelated) {
-                if (rowListSegments.stream().noneMatch(segments -> !orders.containsKey(segments)
-                        && readPayloadValue(payload, segments, 0) instanceof List<?> items && index < items.size() && items.get(index) != null)) {
-                    continue;
-                }
-                removeInputs(rows.get(row), sharedIds.get(row));
-            }
-            arrangedRows.add(rows.get(row));
-            arrangedIndices.add(index);
-            orders.forEach((segments, shared) -> shared.addRow(isUnrelated ? RowOrder.UNRELATED_ROW : index,
-                    index == RowOrder.NEW_ROW ? buildRecord(replicatingContainer, containerState, rows.get(row), segments, replicationIndices) : null));
-        }
-        return arrangedIndices;
-    }
-
-    private boolean hasValue(@Nullable Object row, @Nonnull List<String> ids) {
-        return resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values && ids.stream().anyMatch(id -> values.get(id) != null);
-    }
-
-    private void removeInputs(@Nullable Object row, @Nonnull List<String> ids) {
-        if (resolveReplicatingContainerItemValues(row) instanceof Map<String, Object> values) {
-            ids.forEach(values::remove);
-        }
-    }
-
-    /** What a row writes into one of its arrays, which tells whether new rows of two lists can be the same one. */
-    @Nullable
-    private Object buildRecord(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                               @Nullable ComputedElementState containerState,
-                               @Nullable Object row,
-                               @Nonnull List<String> segments,
-                               @Nonnull List<Integer> replicationIndices) {
-        var payload = new LinkedHashMap<String, Object>();
-        mergeReplicatingContainerPayload(replicatingContainer, Map.of(replicatingContainer.getId(), Collections.singletonList(row)), payload, replicationIndices, containerState);
-        var record = readPayloadValue(payload, append(segments, List.of("0")), 0);
-        return record == PAYLOAD_VALUE_NOT_FOUND ? null : record;
-    }
-
-    private static boolean contradicts(@Nullable Object first, @Nullable Object second) {
-        if (first instanceof Map<?, ?> firstMap && second instanceof Map<?, ?> secondMap) {
-            return firstMap.entrySet().stream().anyMatch(entry -> contradicts(entry.getValue(), secondMap.get(entry.getKey())));
-        }
-        return first != null && second != null && !first.equals(second);
-    }
-
-    /**
-     * The rows of a form without own array can belong to several arrays, of which some are shorter. Without a value, a row
-     * must not extend an array that did not contain it, unless a later row extends the array anyway. A new row without any
-     * value stays as an empty one.
-     */
-    private void removeMissingValues(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                     @Nullable ComputedElementState containerState,
-                                     @Nonnull List<?> rows,
-                                     @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
-                                     @Nonnull List<Integer> currentIndices,
-                                     @Nonnull Map<String, Object> payload,
-                                     @Nonnull List<Integer> replicationIndices) {
-        var extendedSegments = new HashSet<List<String>>();
-        for (var rowIndex = rows.size() - 1; rowIndex >= 0; rowIndex--) {
-            var rowValues = resolveReplicatingContainerItemValues(rows.get(rowIndex));
-            if (rowValues == null) {
-                continue;
-            }
-            var idsBySegments = findRowInputs(replicatingContainer, containerState, rows.get(rowIndex), rowIndex, replicationIndices);
-            var currentIndex = currentIndices.get(rowIndex);
-            var isNewEmptyRow = currentIndex < 0 && idsBySegments.values().stream().flatMap(List::stream).allMatch(id -> rowValues.get(id) == null);
-            var currentRowValues = currentIndex >= 0 && currentIndex < currentRows.size() ? currentRows.get(currentIndex).getValues() : null;
-            for (var entry : idsBySegments.entrySet()) {
-                var ids = entry.getValue();
-                var isMissing = (!(readPayloadValue(payload, entry.getKey(), 0) instanceof List<?> items) || items.size() <= rowIndex)
-                        && (currentRowValues == null || ids.stream().noneMatch(currentRowValues::containsKey));
-                if (isMissing && !isNewEmptyRow && !extendedSegments.contains(entry.getKey()) && ids.stream().allMatch(id -> rowValues.get(id) == null)) {
-                    ids.forEach(rowValues::remove);
-                } else if (ids.stream().anyMatch(rowValues::containsKey)) {
-                    extendedSegments.add(entry.getKey());
-                }
-            }
-        }
-    }
-
-    /** The IDs of the inputs in a row by the path of the array that they address. */
-    @Nonnull
-    private Map<List<String>, List<String>> findRowInputs(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                                          @Nullable ComputedElementState containerState,
-                                                          @Nullable Object row,
-                                                          int rowIndex,
-                                                          @Nonnull List<Integer> replicationIndices) {
-        var idsBySegments = new LinkedHashMap<List<String>, List<String>>();
-        var rowStates = resolveReplicatingContainerItemStates(containerState, row, rowIndex);
-        for (var child : replicatingContainer.getChildren()) {
-            collectWildcardListSegments(child, rowStates, replicationIndices,
-                    (segments, id) -> idsBySegments.computeIfAbsent(segments, key -> new ArrayList<>()).add(id));
-        }
-        return idsBySegments;
-    }
-
-    /** The IDs of the inputs in a row that address an array whose rows another list has decided. */
-    @Nonnull
-    private Stream<String> findSharedInputs(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                            @Nullable ComputedElementState containerState,
-                                            @Nullable Object row,
-                                            int rowIndex,
-                                            @Nonnull List<String> payloadPath,
-                                            @Nonnull List<Integer> replicationIndices,
-                                            @Nonnull Map<List<String>, RowOrder> rowOrders) {
-        return findRowInputs(replicatingContainer, containerState, row, rowIndex, replicationIndices).entrySet().stream()
-                .filter(entry -> rowOrders.containsKey(append(payloadPath, entry.getKey())))
-                .flatMap(entry -> entry.getValue().stream());
-    }
-
-    /**
-     * Finds the arrays in the payload that hold the rows of a container: the one it addresses itself, or else those that
-     * the wildcard destination keys of its children address, including the dynamic structures of its rows. The definition
-     * only counts without rows, because a dynamic structure can replace the destination keys in it.
-     *
-     * @param currentContainer the container with the inputs of its current rows, or {@code null} if they are unknown
-     * @param hasCurrentRows   whether there are rows in the current values
-     */
-    @Nonnull
-    private Set<List<String>> findRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                                  @Nullable ComputedElementState containerState,
-                                                  @Nullable ReplicatingContainerLayoutElement currentContainer,
-                                                  boolean hasCurrentRows,
-                                                  @Nonnull List<Integer> replicationIndices) {
-        if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
-            return Set.of(substituteWildcardSegments(
-                    parseDestinationKeySegments(replicatingContainer.getDestinationKey()),
-                    replicationIndices
-            ));
-        }
-
-        var rowListSegments = new LinkedHashSet<List<String>>();
-        BiConsumer<List<String>, String> collector = (segments, id) -> rowListSegments.add(segments);
-        var knowsCurrentRows = hasCurrentRows && currentContainer != null;
-        if (!knowsCurrentRows || hasRows(containerState)) {
-            collectRowListSegments(replicatingContainer, containerState, replicationIndices, collector);
-        }
-        if (knowsCurrentRows) {
-            collectRowListSegments(currentContainer, null, replicationIndices, collector);
-        } else if (hasCurrentRows) {
-            // Removed rows can have had the fields of the definition.
-            collectRowListSegments(replicatingContainer, null, replicationIndices, collector);
-        }
-        return rowListSegments;
-    }
-
-    /**
      * Whether the data tell how many rows a container has, because the container or a field in its rows addresses an
      * array. Fields that only a dynamic structure in the rows adds do not count, because they are unknown without a row.
      *
      * @param depth the number of containers around this one
      */
     public boolean addressesRows(@Nonnull ReplicatingContainerLayoutElement replicatingContainer, int depth) {
-        return !findRowListSegments(replicatingContainer, null, null, false, Collections.nCopies(depth, 0)).isEmpty();
+        return StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())
+                || replicatingContainer.writableChildren().stream().anyMatch(child -> addressesRowsAround(child, depth));
     }
 
-    private void collectRowListSegments(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
-                                        @Nullable ComputedElementState containerState,
-                                        @Nonnull List<Integer> replicationIndices,
-                                        @Nonnull BiConsumer<List<String>, String> collector) {
-        var rowStates = hasRows(containerState)
-                ? containerState.getSubStates().stream().map(ComputedElementSubState::getStates).toList()
-                : List.of(new ComputedElementStates());
-        for (var states : rowStates) {
-            for (var child : replicatingContainer.writableChildren()) {
-                collectWildcardListSegments(child, states, replicationIndices, collector);
-            }
-        }
-    }
-
-    private static boolean hasRows(@Nullable ComputedElementState containerState) {
-        return containerState != null && containerState.getSubStates() != null && !containerState.getSubStates().isEmpty();
-    }
-
-    /** @param collector receives the path of each array with the ID of the input that addresses it */
-    private void collectWildcardListSegments(@Nonnull BaseElement element,
-                                             @Nonnull ComputedElementStates computedElementStates,
-                                             @Nonnull List<Integer> replicationIndices,
-                                             @Nonnull BiConsumer<List<String>, String> collector) {
-        var elementState = computedElementStates.get(element.getId());
-        var runtimeElement = resolveRuntimeElement(element, elementState);
-        if (runtimeElement instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
-            var segments = substituteWildcardSegments(parseDestinationKeySegments(inputElement.getDestinationKey()), replicationIndices);
-            var wildcardIndex = segments.indexOf("*");
-            if (wildcardIndex > 0) {
-                collector.accept(List.copyOf(segments.subList(0, wildcardIndex)), inputElement.getId());
-            }
+    private boolean addressesRowsAround(@Nonnull BaseElement element, int depth) {
+        if (element instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
             // The keys inside a container with its own key are relative to its rows.
-            return;
+            return parseDestinationKeySegments(inputElement.getDestinationKey()).stream().filter("*"::equals).count() > depth;
         }
-
-        if (runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            collectRowListSegments(replicatingContainer, elementState, replicationIndices, collector);
-        } else if (runtimeElement instanceof LayoutElement<?> layoutElement) {
-            for (var child : layoutElement.getChildren()) {
-                collectWildcardListSegments(child, computedElementStates, replicationIndices, collector);
-            }
-        }
-    }
-
-    @Nonnull
-    private static List<String> append(@Nonnull List<String> path, @Nonnull List<String> segments) {
-        var appended = new ArrayList<>(path);
-        appended.addAll(segments);
-        return appended;
-    }
-
-    /** Uses each row once, so that a submitted row that repeats an ID does not get data of the original row. */
-    private static int findUnusedRowIndex(@Nonnull List<ReplicatingContainerLayoutElementValue> rows,
-                                          @Nullable String rowId,
-                                          @Nonnull List<Integer> usedIndices) {
-        for (var index = 0; index < rows.size(); index++) {
-            if (rowId != null && rowId.equals(rows.get(index).getId()) && !usedIndices.contains(index)) {
-                return index;
-            }
-        }
-        return -1;
+        return element instanceof LayoutElement<?> layoutElement && (element instanceof ReplicatingContainerLayoutElement replicatingContainer
+                ? replicatingContainer.writableChildren()
+                : layoutElement.getChildren()).stream().anyMatch(child -> addressesRowsAround(child, depth));
     }
 
     /**
@@ -654,6 +193,19 @@ public class ElementDataTransformService {
     }
 
     /**
+     * Where a payload comes from.
+     *
+     * @param data the unchanged data that the whole payload is based on
+     * @param path the path of the payload in the data, which is not empty for the payload of a row
+     */
+    private record Origin(@Nonnull Map<String, Object> data, @Nonnull List<String> path) {
+        @Nonnull
+        private Origin at(@Nonnull List<String> segments) {
+            return new Origin(data, Stream.concat(path.stream(), segments.stream()).toList());
+        }
+    }
+
+    /**
      * Traverses the element tree and delegates payload generation based on element type.
      * <p>
      * Replication indices are carried alongside the traversal so nested writes can resolve
@@ -664,6 +216,7 @@ public class ElementDataTransformService {
     private void mergeDestinationKeyPayload(@Nullable BaseElement element,
                                             @Nonnull Map<String, Object> effectiveValues,
                                             @Nonnull Map<String, Object> payload,
+                                            @Nonnull Origin origin,
                                             @Nonnull List<Integer> replicationIndices,
                                             @Nonnull ComputedElementStates computedElementStates) {
         if (element == null) {
@@ -674,17 +227,17 @@ public class ElementDataTransformService {
         var runtimeElement = resolveRuntimeElement(element, elementState);
 
         if (runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, payload, replicationIndices, elementState);
+            mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, payload, origin, replicationIndices, elementState);
             return;
         }
 
         if (runtimeElement instanceof BaseInputElement<?> inputElement) {
-            mergeInputPayload(inputElement, effectiveValues, payload, replicationIndices);
+            mergeInputPayload(inputElement, effectiveValues, payload, origin, replicationIndices);
         }
 
         if (runtimeElement instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                mergeDestinationKeyPayload(child, effectiveValues, payload, replicationIndices, computedElementStates);
+                mergeDestinationKeyPayload(child, effectiveValues, payload, origin, replicationIndices, computedElementStates);
             }
         }
     }
@@ -742,6 +295,7 @@ public class ElementDataTransformService {
     private void mergeReplicatingContainerPayload(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                                   @Nonnull Map<String, Object> effectiveValues,
                                                   @Nonnull Map<String, Object> payload,
+                                                  @Nonnull Origin origin,
                                                   @Nonnull List<Integer> replicationIndices,
                                                   @Nullable ComputedElementState replicatingContainerState) {
         if (!effectiveValues.containsKey(replicatingContainer.getId())) {
@@ -778,27 +332,24 @@ public class ElementDataTransformService {
 
             if (StringUtils.isNullOrEmpty(replicatingContainer.getDestinationKey())) {
                 for (var child : replicatingContainer.getChildren()) {
-                    mergeDestinationKeyPayload(child, itemEffectiveValues, payload, itemReplicationIndices, itemElementStates);
+                    mergeDestinationKeyPayload(child, itemEffectiveValues, payload, origin, itemReplicationIndices, itemElementStates);
                 }
 
                 continue;
             }
 
             var itemPayload = resolveExistingReplicatingContainerItemPayload(existingItems, itemIndex);
+            var itemOrigin = origin
+                    .at(substituteWildcardSegments(parseDestinationKeySegments(replicatingContainer.getDestinationKey()), replicationIndices))
+                    .at(List.of(String.valueOf(itemIndex)));
             for (var child : replicatingContainer.getChildren()) {
-                mergeDestinationKeyPayload(child, itemEffectiveValues, itemPayload, itemReplicationIndices, itemElementStates);
+                mergeDestinationKeyPayload(child, itemEffectiveValues, itemPayload, itemOrigin, itemReplicationIndices, itemElementStates);
             }
 
             mappedItems.add(itemPayload);
         }
-        // Another list decides whether the array gets longer.
-        while (mappedItems.size() > existingItems.size() && rawItems.get(mappedItems.size() - 1) == MISSING_ROW) {
-            mappedItems.removeLast();
-        }
 
-        // A list without rows of its own has no value.
-        var value = mappedItems.isEmpty() && !rawItems.isEmpty() ? null : mappedItems;
-        writePayloadValue(payload, replicatingContainer.getDestinationKey(), value, replicationIndices);
+        writePayloadValue(payload, replicatingContainer.getDestinationKey(), mappedItems, replicationIndices);
     }
 
     @Nonnull
@@ -991,6 +542,7 @@ public class ElementDataTransformService {
     private void mergeInputPayload(@Nonnull BaseInputElement<?> inputElement,
                                    @Nonnull Map<String, Object> effectiveValues,
                                    @Nonnull Map<String, Object> payload,
+                                   @Nonnull Origin origin,
                                    @Nonnull List<Integer> replicationIndices) {
         if (StringUtils.isNullOrEmpty(inputElement.getDestinationKey()) || !effectiveValues.containsKey(inputElement.getId())) {
             return;
@@ -998,7 +550,8 @@ public class ElementDataTransformService {
 
         var value = effectiveValues.get(inputElement.getId());
         if (inputElement instanceof TableInputElement && value instanceof List<?> rows) {
-            value = rows.stream().map(ElementDataTransformService::withoutRecordKey).toList();
+            var array = origin.at(substituteWildcardSegments(parseDestinationKeySegments(inputElement.getDestinationKey()), replicationIndices));
+            value = rows.stream().map(row -> mergeRecord(row, array)).toList();
         }
         writePayloadValue(
                 payload,
@@ -1008,14 +561,27 @@ public class ElementDataTransformService {
         );
     }
 
+    /**
+     * Puts a table row over the record that it names, because the row can lack the values that the table does not show.
+     *
+     * @param array where the rows belong. Only its records count, because a computed table can contain the rows of another
+     *              one. The rows around the table can have moved, so their positions do not count.
+     */
     @Nullable
-    private static Object withoutRecordKey(@Nullable Object row) {
-        if (!(row instanceof Map<?, ?> values) || !values.containsKey(TableInputElement.RECORD_KEY)) {
+    private Object mergeRecord(@Nullable Object row, @Nonnull Origin array) {
+        if (!(row instanceof Map<?, ?> values) || !(values.get(TableInputElement.RECORD_KEY) instanceof String key)) {
             return row;
         }
-        var copy = new LinkedHashMap<Object, Object>(values);
-        copy.remove(TableInputElement.RECORD_KEY);
-        return copy;
+        var recordPath = Arrays.stream(key.split("/")).skip(1).map(step -> step.replace("~1", "/").replace("~0", "~")).toList();
+        var merged = new LinkedHashMap<String, Object>();
+        if (recordPath.size() == array.path().size() + 1
+                && IntStream.range(0, array.path().size()).allMatch(index -> isArrayIndex(array.path().get(index)) || array.path().get(index).equals(recordPath.get(index)))
+                && readPayloadValue(array.data(), recordPath, 0) instanceof Map<?, ?> record) {
+            merged.putAll(toStringObjectMap(record));
+        }
+        merged.putAll(toStringObjectMap(values));
+        merged.remove(TableInputElement.RECORD_KEY);
+        return merged;
     }
 
     /**

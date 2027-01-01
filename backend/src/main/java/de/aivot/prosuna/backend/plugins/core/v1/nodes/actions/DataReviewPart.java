@@ -9,15 +9,12 @@ import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -29,8 +26,6 @@ import java.util.stream.Stream;
  * @param item  the added or removed option or file, or the contents of a removed row
  */
 record DataReviewPart(@Nonnull Kind kind, @Nullable String entry, @Nullable String row, @Nullable Object item) {
-    /** shortcut: beyond this number of comparisons, edited rows count as removed and added, which needs an agreement more often. */
-    private static final int MAX_ROW_COMPARISONS = 250_000;
     /** See {@link FileUploadInputElementItem}. */
     private static final Set<String> FILE_ENTRIES = Set.of("name", "originalFileName", "uri", "size");
     private static final Set<String> RANGE_ENTRIES = Set.of("start", "end");
@@ -148,62 +143,6 @@ record DataReviewPart(@Nonnull Kind kind, @Nullable String entry, @Nullable Stri
         return rows;
     }
 
-    /**
-     * Finds the earlier place of each item: first those with the same contents, then edited rows of a table. An edited row
-     * has to be between the same unchanged ones and to have a common cell or the same place.
-     *
-     * @return the earlier place of each item, or -1 for a new one
-     */
-    @Nonnull
-    static int[] origins(@Nonnull List<Object> before, @Nonnull List<Object> after) {
-        var places = new HashMap<Object, TreeSet<Integer>>();
-        for (var index = 0; index < before.size(); index++) {
-            places.computeIfAbsent(before.get(index), item -> new TreeSet<>()).add(index);
-        }
-        var origins = new int[after.size()];
-        Arrays.fill(origins, -1);
-        // An edit can turn a row into the copy of another one, which stays where it is unless somebody removed rows.
-        for (var index = 0; index < before.size() && before.size() <= after.size(); index++) {
-            if (before.get(index).equals(after.get(index))) {
-                places.get(before.get(index)).remove(index);
-                origins[index] = index;
-            }
-        }
-        var last = -1;
-        for (var index = 0; index < after.size(); index++) {
-            var same = places.get(after.get(index));
-            if (origins[index] < 0 && same != null && !same.isEmpty()) {
-                // Equal items keep their order if possible.
-                origins[index] = Objects.requireNonNullElse(same.higher(last), same.first());
-                same.remove(origins[index]);
-            }
-            last = Math.max(last, origins[index]);
-        }
-
-        record Edit(int from, int to, int equalEntries) {
-        }
-        var removed = places.values().stream().flatMap(TreeSet::stream).filter(index -> isRow(before.get(index))).toList();
-        var added = IntStream.range(0, after.size()).filter(index -> origins[index] < 0 && isRow(after.get(index))).boxed().toList();
-        if ((long) removed.size() * added.size() <= MAX_ROW_COMPARISONS) {
-            var edits = added.stream()
-                    .flatMap(to -> removed.stream().map(from -> new Edit(from, to, equalEntries(before.get(from), after.get(to)))))
-                    .filter(edit -> edit.equalEntries() > 0 || edit.from() == edit.to())
-                    .sorted(Comparator.comparingInt(Edit::equalEntries).reversed().thenComparingInt(edit -> Math.abs(edit.from() - edit.to())))
-                    .toList();
-            for (var edit : edits) {
-                if (origins[edit.to()] < 0 && indexOf(origins, edit.from()) < 0 && IntStream.range(0, origins.length)
-                        .noneMatch(index -> origins[index] >= 0 && (index < edit.to()) != (origins[index] < edit.from()))) {
-                    origins[edit.to()] = edit.from();
-                }
-            }
-        }
-        return origins;
-    }
-
-    private static int indexOf(@Nonnull int[] origins, int origin) {
-        return IntStream.range(0, origins.length).filter(index -> origins[index] == origin).findFirst().orElse(-1);
-    }
-
     /** Takes away one item for each equal one. */
     @Nonnull
     private static List<Object> without(@Nonnull List<Object> items, @Nonnull List<Object> others) {
@@ -242,10 +181,6 @@ record DataReviewPart(@Nonnull Kind kind, @Nullable String entry, @Nullable Stri
         return Stream.concat(entries(before).keySet().stream(), entries(after).keySet().stream()).distinct()
                 .filter(key -> !Objects.equals(entries(before).get(key), entries(after).get(key)))
                 .map(String::valueOf);
-    }
-
-    private static int equalEntries(@Nullable Object before, @Nullable Object after) {
-        return (int) entries(before).entrySet().stream().filter(entry -> entry.getValue().equals(entries(after).get(entry.getKey()))).count();
     }
 
     /** Files are complete items, because nobody can edit them. */
