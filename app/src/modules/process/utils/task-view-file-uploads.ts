@@ -30,20 +30,25 @@ export async function collectTaskViewFileUploads(
     return collectTransientFileUploadItems(layout, values, derivedData);
 }
 
+/** A file that an update stored, with the upload field that sent it. Copies of a file share its URI, also in other fields. */
+export interface StoredTaskViewFileUploadItem {
+    path: string;
+    sentItem: FileUploadElementItem;
+    storedItem: FileUploadElementItem;
+}
+
 /**
  * Pairs the transient file items of sent values with the stored items that the backend returned for them.
  *
  * The backend replaces the transient items of an upload field in place, so the items pair by field path and position.
  * Upload fields whose transient items the backend discarded have a different item count and pair no items.
- *
- * @returns the stored items by the `blob:` URI of their transient items
  */
 export function collectStoredTaskViewFileUploadItems(
     sentValues: AuthoredElementValues,
     storedValues: AuthoredElementValues,
-): Map<string, FileUploadElementItem> {
+): StoredTaskViewFileUploadItem[] {
     const storedItemsByPath = collectFileUploadItemsByPath(storedValues);
-    const storedItemsByUri = new Map<string, FileUploadElementItem>();
+    const pairs: StoredTaskViewFileUploadItem[] = [];
 
     for (const [path, sentItems] of collectFileUploadItemsByPath(sentValues)) {
         const storedItems = storedItemsByPath.get(path);
@@ -54,29 +59,38 @@ export function collectStoredTaskViewFileUploadItems(
         sentItems.forEach((sentItem, index) => {
             const storedItem = storedItems[index];
             if (isTransientFileUploadItem(sentItem) && isFileUploadElementItem(storedItem) && !isTransientFileUploadItem(storedItem)) {
-                storedItemsByUri.set(sentItem.uri, storedItem);
+                pairs.push({path, sentItem, storedItem});
             }
         });
     }
 
-    return storedItemsByUri;
+    return pairs;
 }
 
 /**
  * Replaces transient file items with their stored items, so later updates reference the stored attachments instead of
- * uploading the files again.
+ * uploading the files again. A copy that no update has sent for its own field yet stays transient.
  */
 export function replaceStoredTaskViewFileUploadItems(
     values: AuthoredElementValues,
-    storedItemsByUri: Map<string, FileUploadElementItem>,
+    storedFiles: StoredTaskViewFileUploadItem[],
 ): AuthoredElementValues {
-    if (storedItemsByUri.size === 0) {
+    if (storedFiles.length === 0) {
         return values;
     }
 
-    return mapFileUploadItems(values, (items) => (
-        items.map((item) => (isFileUploadElementItem(item) ? storedItemsByUri.get(item.uri) ?? item : item))
-    ));
+    return mapFileUploadItems(values, (items, path) => {
+        // Each stored item is used once. Its position can differ, because files can be removed during the update.
+        const usedUris = new Set(items.map((item) => (isFileUploadElementItem(item) ? item.uri : null)));
+        const available = storedFiles.filter((file) => file.path === path && !usedUris.has(file.storedItem.uri));
+
+        return items.map((item) => {
+            const index = available.findIndex(({sentItem}) => (
+                isFileUploadElementItem(item) && item.uri === sentItem.uri && item.name === sentItem.name
+            ));
+            return index < 0 ? item : available.splice(index, 1)[0].storedItem;
+        });
+    });
 }
 
 /**
@@ -98,7 +112,7 @@ export function haveTaskViewFileUploadItemsChanged(
 function collectFileUploadItemsByPath(values: AuthoredElementValues): Map<string, unknown[]> {
     const itemsByPath = new Map<string, unknown[]>();
 
-    // Used as a walk only, because it passes the path with the row indices.
+    // Used as a walk only, because it passes the path with the rows.
     mapFileUploadItems(values, (items, path) => {
         itemsByPath.set(path, items);
         return items;
