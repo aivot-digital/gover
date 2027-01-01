@@ -71,6 +71,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -777,12 +778,34 @@ class WriteExternalStorageActionNodeV1Test {
                 attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, secondFolder)), recorded)));
 
         assertMayRemainAtTarget("Der Speicheranbieter „Ziel“ (ID 77) wurde während der Ablage geändert. "
-                + "Die Anlage „b.pdf“ und alle folgenden Anlagen wurden deshalb nicht gespeichert.", exception);
+                + "Die Ablage wurde deshalb bei der Anlage „b.pdf“ abgebrochen, alle folgenden Anlagen wurden nicht gespeichert.", exception);
         assertTrue(Files.isRegularFile(Path.of(root + "/alt" + firstFolder + "a.pdf")));
         assertFalse(Files.exists(root.resolve("neu")));
         try (var files = Files.walk(root)) {
             assertEquals(1, files.filter(Files::isRegularFile).count());
         }
+    }
+
+    /** The file already lies at the previous place, so an entry for it would be wrong. */
+    @Test
+    void init_StopsIfTheProviderChangesDuringAnUpload(@TempDir Path root) throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("a.pdf", 1, 11, "/source/a.pdf"), attachment("b.pdf", 2, 11, "/source/b.pdf"));
+        var index = useLocalDisk(root.resolve("alt"));
+        when(index.insertIfAbsent(any())).thenAnswer(call -> {
+            when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(
+                    localDiskProvider(root.resolve("neu")).setLockVersion(2L)));
+            when(storageProviderRepository.findLockVersionForShare(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(2L));
+            return 1;
+        });
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(recordingContext(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/")), new ArrayList<>())));
+
+        assertMayRemainAtTarget("Der Speicheranbieter „Ziel“ (ID 77) wurde während der Ablage geändert. "
+                + "Die Ablage wurde deshalb bei der Anlage „a.pdf“ abgebrochen, alle folgenden Anlagen wurden nicht gespeichert.", exception);
+        assertTrue(Files.isRegularFile(root.resolve("alt/a.pdf")));
+        assertFalse(Files.exists(root.resolve("alt/b.pdf")));
+        assertFalse(Files.exists(root.resolve("neu")));
     }
 
     /** Runs the element with the real storage service and the real provider. Only the database stands in. */
@@ -792,6 +815,7 @@ class WriteExternalStorageActionNodeV1Test {
         when(storageProviderDefinitionService.retrieveProviderDefinition(STORAGE_PROVIDER_DEFINITION_KEY, STORAGE_PROVIDER_DEFINITION_VERSION))
                 .thenReturn(Optional.of(localDisk));
         when(storageProviderRepository.findById(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(localDiskProvider(root).setLockVersion(1L)));
+        when(storageProviderRepository.findLockVersionForShare(TARGET_STORAGE_PROVIDER_ID)).thenReturn(Optional.of(1L));
         var configurations = mock(StorageProviderConfigurationService.class);
         when(configurations.mapToConfig(any(), eq(localDisk))).thenAnswer(call -> {
             var config = new LocalDiskStorageProviderDefinitionV1.Config();
@@ -800,8 +824,10 @@ class WriteExternalStorageActionNodeV1Test {
         });
         var index = mock(StorageIndexItemRepository.class);
         when(index.insertIfAbsent(any())).thenReturn(1);
+        var transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         var realStorageService = spy(new StorageService(storageProviderRepository, storageProviderDefinitionService, configurations, index,
-                mock(AssetRepository.class), mock(KnownExtensionsService.class), mock(AVService.class), mock(PlatformTransactionManager.class),
+                mock(AssetRepository.class), mock(KnownExtensionsService.class), mock(AVService.class), transactionManager,
                 DataSize.ofMegabytes(1)));
         doAnswer(call -> new ByteArrayInputStream(new byte[1])).when(realStorageService).getDocumentContent(eq(11), anyString());
         storageService = realStorageService;

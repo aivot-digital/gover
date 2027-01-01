@@ -683,7 +683,7 @@ public class WriteExternalStorageActionNodeV1 implements ProcessNodeDefinition<W
     private static ProcessNodeExecutionException storageProviderChanged(@Nonnull TargetRow row, @Nonnull TargetFile file, @Nonnull Exception cause) {
         return new ProcessNodeExecutionExceptionUnknown(
                 cause,
-                "Der Speicheranbieter %s (ID %d) wurde während der Ablage geändert. Die Anlage %s und alle folgenden Anlagen wurden deshalb nicht gespeichert. %s",
+                "Der Speicheranbieter %s (ID %d) wurde während der Ablage geändert. Die Ablage wurde deshalb bei der Anlage %s abgebrochen, alle folgenden Anlagen wurden nicht gespeichert. %s",
                 StringUtils.quote(row.storageProvider().getName()),
                 row.storageProviderId(),
                 StringUtils.quote(file.attachment().getFileName()),

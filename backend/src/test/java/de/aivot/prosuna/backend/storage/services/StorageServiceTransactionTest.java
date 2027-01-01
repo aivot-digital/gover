@@ -9,6 +9,7 @@ import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.enums.StorageProviderType;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
+import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.models.StorageProviderMetadataAttribute;
@@ -18,6 +19,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -53,9 +55,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Stores files in real transactions, so a test sees which rows remain and when a database connection is held. */
@@ -87,6 +91,7 @@ class StorageServiceTransactionTest {
     // The file that the provider holds. Every upload replaces it.
     private final AtomicReference<StorageDocument> stored = new AtomicReference<>();
     private volatile LongConsumer afterUpload = size -> {};
+    private final AtomicReference<StorageProviderEntity> provider = new AtomicReference<>();
     private TransactionTemplate transaction;
     private StorageService service;
 
@@ -114,21 +119,14 @@ class StorageServiceTransactionTest {
                     """);
         });
 
-        var provider = new StorageProviderEntity()
-                .setId(1)
-                .setName("Test Provider")
-                .setStorageProviderDefinitionKey("test")
-                .setStorageProviderDefinitionVersion(1)
-                .setType(StorageProviderType.Assets)
-                .setReadOnlyStorage(false)
-                .setMaxFileSizeInBytes(0L)
-                .setMetadataAttributes(List.of(new StorageProviderMetadataAttribute().setKey("author").setLabel("Author")));
+        provider.set(provider(1L));
         var providers = mock(StorageProviderRepository.class);
-        when(providers.findById(1)).thenReturn(Optional.of(provider));
+        when(providers.findById(1)).thenAnswer(call -> Optional.of(provider.get()));
+        when(providers.findLockVersionForShare(1)).thenAnswer(call -> Optional.of(provider.get().getLockVersion()));
         var definitions = mock(StorageProviderDefinitionService.class);
         when(definitions.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
         var configurations = mock(StorageProviderConfigurationService.class);
-        when(configurations.mapToConfig(provider, definition)).thenReturn(new Object());
+        when(configurations.mapToConfig(any(), eq(definition))).thenAnswer(call -> "version " + call.<StorageProviderEntity>getArgument(0).getLockVersion());
         doAnswer(call -> {
             record("scan");
             return null;
@@ -287,7 +285,7 @@ class StorageServiceTransactionTest {
         doAnswer(call -> {
             record("read");
             var document = stored.get();
-            if (document.getSizeInBytes() == 21) assertStores(30);
+            if (document.getSizeInBytes() == 21) CompletableFuture.runAsync(() -> assertStores(30)).join();
             return Optional.of(document);
         }).when(definition).retrieveDocument(any(), anyString());
 
@@ -307,6 +305,64 @@ class StorageServiceTransactionTest {
 
         assertEquals(List.of("/report.pdf"), indexItems.findAll().stream().map(StorageIndexItemEntity::getPathFromRoot).toList());
         assertEquals(List.of("scan", "upload", "read", "scan", "upload", "read"), requests);
+    }
+
+    /** The synchronization for the new configuration can be finished before the entry of this upload is saved. */
+    @ParameterizedTest
+    @CsvSource({"true, true, true", "true, true, false", "true, false, true", "true, false, false", "false, true, true", "false, true, false"})
+    void theIndexDescribesTheCurrentPlaceIfTheProviderChangesDuringAnUpload(boolean otherPlace, boolean fileExists, boolean indexedBefore) throws Exception {
+        if (indexedBefore) store();
+        requests.clear();
+        when(definition.shouldResync("version 1", "version 2")).thenReturn(otherPlace);
+        afterUpload = size -> {
+            provider.set(provider(2L));
+            if (otherPlace) stored.set(fileExists ? new StorageDocument("/report.pdf", "report.pdf", 30L, metadata("Erika")) : null);
+        };
+
+        if (otherPlace) {
+            assertThrows(StorageService.StorageProviderChangedException.class, () -> service.storeDocument(1, "/report.pdf", new byte[7], StorageItemMetadata.empty()));
+        } else {
+            service.storeDocument(1, "/report.pdf", new byte[7], StorageItemMetadata.empty());
+        }
+
+        assertEquals(List.of("scan", "upload", "read"), requests);
+        assertEquals(List.of(), requestsInTransaction);
+        verify(definition).retrieveDocument("version 2", "/report.pdf");
+        var items = indexItems.findAll();
+        assertEquals(fileExists || indexedBefore ? 1 : 0, items.size());
+        if (items.isEmpty()) return;
+        assertEquals(!fileExists, items.getFirst().getMissing());
+        if (fileExists) assertEquals(otherPlace ? 30L : 7L, items.getFirst().getSizeInBytes());
+        assertEquals(1L, storedRows().get("assets"));
+    }
+
+    @Test
+    void noFolderIsIndexedIfTheProviderPointsToAnotherPlaceMeanwhile() throws Exception {
+        when(definition.shouldResync("version 1", "version 2")).thenReturn(true);
+        when(definition.createFolder(any(), anyString())).thenAnswer(call -> {
+            provider.set(provider(2L));
+            return new StorageFolder("/a/b/", "b", List.of(), List.of(), false);
+        });
+
+        assertThrows(StorageService.StorageProviderChangedException.class, () -> service.createFolder(1, "/a/b/"));
+        assertEquals(0L, storedRows().get("index"));
+
+        service.createFolder(1, "/a/b/");
+        service.createFolder(1, "/a/b/");
+        assertEquals(List.of("/", "/a/", "/a/b/"), indexItems.findAll().stream().map(StorageIndexItemEntity::getPathFromRoot).sorted().toList());
+    }
+
+    private static StorageProviderEntity provider(Long lockVersion) {
+        return new StorageProviderEntity()
+                .setId(1)
+                .setName("Test Provider")
+                .setStorageProviderDefinitionKey("test")
+                .setStorageProviderDefinitionVersion(1)
+                .setType(StorageProviderType.Assets)
+                .setReadOnlyStorage(false)
+                .setMaxFileSizeInBytes(0L)
+                .setMetadataAttributes(List.of(new StorageProviderMetadataAttribute().setKey("author").setLabel("Author")))
+                .setLockVersion(lockVersion);
     }
 
     private static StorageItemMetadata metadata(String author) {

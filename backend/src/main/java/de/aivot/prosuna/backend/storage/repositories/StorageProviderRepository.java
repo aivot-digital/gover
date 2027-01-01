@@ -43,6 +43,13 @@ public interface StorageProviderRepository extends JpaRepository<StorageProvider
     Optional<StorageProviderEntity> findByIdForUpdate(@Param("id") Integer id);
 
     /**
+     * Reads the version of the configuration and keeps others from changing the provider until the end of the
+     * transaction. The entity could still come from the persistence context.
+     */
+    @Query(value = "SELECT lock_version FROM storage_providers WHERE id = :id FOR SHARE", nativeQuery = true)
+    Optional<Long> findLockVersionForShare(@Nonnull @Param("id") Integer id);
+
+    /**
      * Requests a synchronization of a provider. Clears the persistence context, so the provider is read again with
      * the new status. Returns whether the provider exists.
      */
