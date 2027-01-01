@@ -25,6 +25,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionListener;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.LifecycleAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.support.DefaultLifecycleProcessor;
 import org.hibernate.exception.JDBCConnectionException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
@@ -41,6 +50,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -696,6 +707,49 @@ class ProcessWorkRequestWorkerTest {
             return null;
         }).when(requests).delete(request);
         return request;
+    }
+
+    /** Spring would otherwise close the database connections while a running element still has to store its outcome. */
+    @Test
+    void shutdownWaitsForTheListenersLongerThanForOtherParts() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(LifecycleAutoConfiguration.class))
+                .withUserConfiguration(SlowListener.class)
+                .withPropertyValues("spring.lifecycle.timeout-per-shutdown-phase=50ms")
+                .run(context -> {
+                    var listener = context.getBean(SlowListener.class);
+                    context.close();
+                    assertTrue(listener.stopped.get());
+                });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class SlowListener implements SmartLifecycle {
+        private final AtomicBoolean stopped = new AtomicBoolean();
+
+        @Bean
+        static RabbitListenerEndpointRegistry listeners() {
+            return new RabbitListenerEndpointRegistry();
+        }
+
+        @Bean
+        static SmartInitializingSingleton shutdownPhase(DefaultLifecycleProcessor lifecycle, RabbitListenerEndpointRegistry listeners) {
+            return ProcessWorkRequestWorker.processExecutionShutdownPhase(lifecycle, listeners, Duration.ZERO);
+        }
+
+        @Override
+        public void stop(Runnable callback) {
+            Thread.ofVirtual().start(() -> {
+                LockSupport.parkNanos(Duration.ofMillis(500).toNanos());
+                stopped.set(true);
+                callback.run();
+            });
+        }
+
+        @Override public void start() {}
+        @Override public void stop() {}
+        @Override public boolean isRunning() { return !stopped.get(); }
+        @Override public int getPhase() { return listeners().getPhase(); }
     }
 
     private ProcessTaskHandoffInvitation invitation() {

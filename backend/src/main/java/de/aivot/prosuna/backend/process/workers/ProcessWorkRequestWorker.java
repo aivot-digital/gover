@@ -24,10 +24,13 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.config.ContainerCustomizer;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.amqp.autoconfigure.SimpleRabbitListenerContainerFactoryConfigurer;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.support.DefaultLifecycleProcessor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -145,6 +148,19 @@ public class ProcessWorkRequestWorker {
             container.setShutdownTimeout(shutdownTimeout.toMillis());
         });
         return factory;
+    }
+
+    /**
+     * By default, Spring waits 30 seconds for the listeners and then closes the database connections. Running elements still
+     * need these to store their outcome, so the listeners get more time than the elements.
+     */
+    @Bean
+    @Nonnull
+    public static SmartInitializingSingleton processExecutionShutdownPhase(
+            @Nonnull DefaultLifecycleProcessor lifecycle,
+            @Nonnull RabbitListenerEndpointRegistry listeners,
+            @Value("${prosuna.process-execution.shutdown-timeout:PT25S}") Duration shutdownTimeout) {
+        return () -> lifecycle.setTimeoutForShutdownPhase(listeners.getPhase(), shutdownTimeout.plusSeconds(5).toMillis());
     }
 
     /**
