@@ -29,13 +29,24 @@ import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.mail.autoconfigure.MailSenderAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,7 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -414,40 +425,77 @@ class MailServiceTest {
         assertFalse(html.contains("th:if"));
     }
 
-    /** Nothing was sent, so this is not a failed mail either. */
-    @Test
-    void sendMailHandsNothingToTheMailServerOnceTheReasonForItHasEnded() throws Exception {
+    /** Connecting and naming the recipient can take a while, and the reason for the e-mail can end meanwhile. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sendMailAnnouncesTheContentOnlyIfTheReasonForItRemains(boolean ended) throws Exception {
         var prosunaConfig = mock(ProsunaConfig.class);
         when(prosunaConfig.getFromMail()).thenReturn("noreply@example.org");
-        var mailSender = mock(JavaMailSender.class);
-        when(mailSender.createMimeMessage()).thenReturn(new MimeMessage(Session.getInstance(new Properties())));
         var systemConfigService = mock(SystemConfigService.class);
         when(systemConfigService.retrieve(ProviderNameSystemConfigDefinition.KEY)).thenReturn(
                 new SystemConfigEntity().setKey(ProviderNameSystemConfigDefinition.KEY).setValue("Musterstadt").setPublicConfig(true));
-        var ended = new AtomicBoolean();
         var mailLogoService = mock(MailLogoService.class);
-        when(mailLogoService.createSenderLogo(null)).thenAnswer(call -> {
-            ended.set(true);
-            return Optional.empty();
-        });
+        when(mailLogoService.createSenderLogo(null)).thenReturn(Optional.empty());
         var meters = new SimpleMeterRegistry();
-        var service = new MailService(prosunaConfig, mailSender, systemConfigService, mock(DepartmentService.class),
-                mock(VDepartmentShadowedService.class), mock(DepartmentMembershipService.class), mailLogoService,
-                mock(UserService.class), mock(UserConfigService.class), meters);
-        ReflectionTestUtils.setField(service, "mailHost", "smtp.example.org");
         var context = new HashMap<String, Object>(Map.of("title", "Testversand"));
+        var received = new CopyOnWriteArrayList<String>();
+        var receivedAtCheck = new CopyOnWriteArrayList<String>();
 
-        try (var ignored = ExternalRequestGuard.startWith(request -> {
-            if (ended.get()) return false;
-            request.run();
-            return true;
-        })) {
-            assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.sendMail(new ThemeEntity(), "recipient@example.org",
-                    Optional.empty(), Optional.empty(), "Test", MailTemplate.SmtpTest, context, Optional.empty()));
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> receiveMail(server, received));
+            new ApplicationContextRunner()
+                    .withConfiguration(AutoConfigurations.of(MailSenderAutoConfiguration.class))
+                    .withBean(GuardedMailSender.Installer.class)
+                    .withPropertyValues("spring.mail.host=127.0.0.1", "spring.mail.port=" + server.getLocalPort(),
+                            // The server supports chunks, which would not need the command that is checked.
+                            "spring.mail.properties.mail.smtp.timeout=10000", "spring.mail.properties.mail.smtp.chunksize=100")
+                    .run(application -> {
+                        var service = new MailService(prosunaConfig, application.getBean(JavaMailSender.class), systemConfigService,
+                                mock(DepartmentService.class), mock(VDepartmentShadowedService.class), mock(DepartmentMembershipService.class),
+                                mailLogoService, mock(UserService.class), mock(UserConfigService.class), meters);
+                        ReflectionTestUtils.setField(service, "mailHost", "127.0.0.1");
+                        Executable send = () -> service.sendMail(new ThemeEntity(), "recipient@example.org",
+                                Optional.empty(), Optional.empty(), "Test", MailTemplate.SmtpTest, context, Optional.empty());
+
+                        try (var ignored = ExternalRequestGuard.startWith(request -> {
+                            receivedAtCheck.addAll(received);
+                            if (ended) return false;
+                            request.run();
+                            return true;
+                        })) {
+                            if (ended) assertThrows(ExternalRequestGuard.RefusedException.class, send);
+                            else send.execute();
+                        }
+                    });
         }
 
-        verify(mailSender, never()).send(any(MimeMessage.class));
-        assertEquals(List.of(), meters.getMeters());
+        assertEquals(List.of("EHLO", "MAIL", "RCPT"), receivedAtCheck);
+        assertEquals(ended ? List.of("EHLO", "MAIL", "RCPT", "QUIT") : List.of("EHLO", "MAIL", "RCPT", "DATA", ".", "QUIT"), received);
+        // Nothing was sent, so this is not a failed mail either.
+        assertEquals(ended ? 0 : 1, meters.getMeters().size());
+    }
+
+    private static void receiveMail(ServerSocket server, List<String> received) {
+        try (var socket = server.accept();
+             var requests = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
+            var reply = "220 Test";
+            while (true) {
+                socket.getOutputStream().write((reply + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                var request = requests.readLine();
+                while (reply.startsWith("354") && request != null && !request.equals(".")) request = requests.readLine();
+                if (request == null) return;
+                var command = request.split(" ")[0];
+                received.add(command);
+                reply = switch (command) {
+                    case "EHLO" -> "250-Test\r\n250 CHUNKING";
+                    case "DATA" -> "354 Test";
+                    case "QUIT" -> "221 Test";
+                    default -> "250 Test";
+                };
+            }
+        } catch (IOException ignored) {
+            // The client has closed the connection.
+        }
     }
 
     @Test

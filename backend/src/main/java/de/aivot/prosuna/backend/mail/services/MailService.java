@@ -450,11 +450,11 @@ public class MailService {
         }
 
         if (!mailHost.isEmpty()) {
-            // Loading the logo and rendering the templates can take a while, and the reason for the mail can end meanwhile.
-            ExternalRequestGuard.dispatch(() -> null);
             try {
                 mailSender.send(message);
             } catch (RuntimeException exception) {
+                // The mail client reports a refused e-mail like a failed one.
+                ExternalRequestGuard.requireNoneRefused();
                 meterRegistry.counter("prosuna.mails", "outcome", "failed").increment();
                 throw exception;
             }
