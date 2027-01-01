@@ -500,10 +500,9 @@ public class ElementDataTransformService {
                     currentIndices.stream().skip(arrayOrder.indices().size()).forEach(index -> arrayOrder.addRow(index, null));
                 }
             }
-            keepNewRows(list, rows, sharedIndices, currentIndices, sharedArrays, findRowListSegments(sharedOrder.list()));
         } else if (list.computedBy() == null) {
             currentIndices = findRowIndices(rows, currentRows);
-            if (redirected && alignment.conflicts() != null && list.state() != null && hidesRows(list, currentRows, writtenRows, rowListSegments)) {
+            if (redirected && alignment.conflicts() != null && list.state() != null && hidesRows(list, currentRows, rowListSegments)) {
                 alignment.conflicts().add(list.conflict(null));
             }
         } else {
@@ -646,7 +645,7 @@ public class ElementDataTransformService {
     private boolean hasUnseenRows(@Nonnull ScopedList list, @Nonnull List<String> array, @Nonnull RowAlignment alignment) {
         return readItems(list.scope().payload(), array).stream()
                 .skip(findShownRows(list, alignment).size())
-                .anyMatch(item -> ComparableElementValue.of(item) != null);
+                .anyMatch(item -> findData(item) != null);
     }
 
     /** Whether a row of the form belongs to another item of the array than the one at its position, and the array has data that would get mixed up. */
@@ -689,8 +688,7 @@ public class ElementDataTransformService {
                     && IntStream.range(0, items.size()).anyMatch(other -> contents.equals(originalContents.get(other))
                             && (other >= shownRows.size() || !contents.equals(only(comparison.contents().get(other), fields))));
         });
-        return hasOtherOrder && IntStream.range(0, items.size()).anyMatch(index -> items.get(index) instanceof Map<?, ?> item
-                && hasOtherData(list, item, originals.row().apply(findRowStates(list.state(), 0), index), array));
+        return hasOtherOrder && items.stream().anyMatch(item -> hasUnseenData(list, item, findRowStates(list.state(), 0), array));
     }
 
     /**
@@ -711,7 +709,8 @@ public class ElementDataTransformService {
         var decidingList = sharedOrder == null ? list : sharedOrder.list();
         var definedArrays = list.scope().originalPayload() == null ? null : findReadRowListSegments(list, alignment.rootElements());
         var hasOtherArrays = findRowListSegments(list).size() > 1;
-        var comparison = list.computedBy() != null && hasOtherArrays ? compareRows(list, rows, findRowStates(list, rows), originals, alignment) : null;
+        var rowStates = findRowStates(list, rows);
+        var comparison = list.computedBy() != null && hasOtherArrays ? compareRows(list, rows, rowStates, originals, alignment) : null;
         return openItems.entrySet().stream().anyMatch(entry -> {
             var array = entry.getKey();
             var items = entry.getValue();
@@ -721,12 +720,13 @@ public class ElementDataTransformService {
             if (isUnread && (isDynamic || sharedOrder != null || computationReadsRows(list))) {
                 var removedItems = findFilledItems(items).stream().filter(index -> !indices.contains(index)).toList();
                 if (hasOtherArrays && !removedItems.isEmpty() && rows.size() < findFilledItems(items).size()
-                        || removedItems.stream().anyMatch(index -> hasUnseenData(list, items.get(index), array))) {
+                        || removedItems.stream().anyMatch(index -> hasUnseenData(list, items.get(index), findRowStates(list.state(), 0), array))) {
                     return true;
                 }
             }
-            return comparison != null && belongToOtherItems(comparison, sharedOrder, indices, array, items, isDynamic, isUnread, alignment)
-                    && items.stream().anyMatch(item -> hasUnseenData(list, item, array));
+            var unseenItems = comparison == null ? List.<Integer>of() : IntStream.range(0, items.size()).filter(index -> hasUnseenData(list, items.get(index),
+                    indices.contains(index) ? rowStates.get(indices.indexOf(index)) : findRowStates(list.state(), 0), array)).boxed().toList();
+            return !unseenItems.isEmpty() && belongToOtherItems(comparison, sharedOrder, indices, array, items, unseenItems, isDynamic, isUnread, alignment);
         });
     }
 
@@ -734,15 +734,17 @@ public class ElementDataTransformService {
      * Whether IDs or values show that computed rows belong to other items of the array than those that they get by their
      * position.
      *
+     * @param unseenItems the positions of the items with data that the list does not show
      * @param isDynamic whether only a dynamic structure writes the rows to the array. The definition does not connect its
      *                  items with the rows then, so values also count for rows that stay in their place, and something must
-     *                  show that the items of an unread array belong to the rows with which they are moved.
+     *                  show for each item of an unread array that it belongs to the row with which it is moved.
      */
     private boolean belongToOtherItems(@Nonnull RowComparison comparison,
                                        @Nullable RowOrder sharedOrder,
                                        @Nonnull List<Integer> indices,
                                        @Nonnull List<String> array,
                                        @Nonnull List<?> items,
+                                       @Nonnull List<Integer> unseenItems,
                                        boolean isDynamic,
                                        boolean isUnread,
                                        @Nonnull RowAlignment alignment) {
@@ -753,6 +755,8 @@ public class ElementDataTransformService {
                 .map(other -> alignment.itemIds().getOrDefault(append(list.scope().payloadPath(), other), List.of())).toList();
         var allOtherIds = Stream.concat(rowIds.stream(), otherIds.stream().flatMap(List::stream)).filter(Objects::nonNull).collect(Collectors.toSet());
         var filledItems = findFilledItems(items);
+        // The items whose ID already shows to which row they belong.
+        var identifiedItems = filledItems.stream().filter(index -> itemIds.get(index) != null && allOtherIds.contains(itemIds.get(index))).toList();
         var keepsItems = indices.containsAll(filledItems);
         var isComputedOrder = sharedOrder == null || sharedOrder.list().computedBy() != null;
         var positionsCount = !isDynamic && !rearrangesRows(list) && (keepsItems || !isComputedOrder);
@@ -760,6 +764,7 @@ public class ElementDataTransformService {
         var readsByPosition = Pattern.compile("(?U)(?<!\\w)" + Pattern.quote(array.getLast()) + "['\"\\]]*\\s*(\\?\\.)?\\[(?!\\s*\\d)").matcher(computationCode(list.computedBy())).find();
         var movesItems = false;
         var isConfirmed = false;
+        var movesUnknownItem = false;
         for (var row = 0; row < indices.size(); row++) {
             var index = indices.get(row);
             var values = resolveReplicatingContainerItemValues(comparison.rows().get(row));
@@ -767,9 +772,6 @@ public class ElementDataTransformService {
                 continue;
             }
             var fields = findRowInputs(list, comparison.rows(), row, Set.of(array)).filter(values::containsKey).collect(Collectors.toSet());
-            if (fields.isEmpty() && keepsItems) {
-                continue;
-            }
 
             var contents = only(comparison.contents().get(row), fields);
             var originalContents = comparison.originalContents().get(row);
@@ -780,24 +782,50 @@ public class ElementDataTransformService {
             var knownIds = Stream.concat(Stream.ofNullable(rowIds.get(row)),
                     otherIds.stream().filter(ids -> index >= 0 && index < ids.size() && ids.get(index) != null).map(ids -> ids.get(index))).toList();
             var takesFurtherItem = isFilled && sharedOrder != null && row < sharedOrder.indices().size() && sharedOrder.indices().get(row) == RowOrder.NEW_ROW;
+            var isMatch = false;
             if (itemId != null && knownIds.contains(itemId)) {
-                isConfirmed |= hasMoved;
+                isMatch = Collections.frequency(itemIds, itemId) == 1;
+                isConfirmed |= hasMoved && isMatch;
             } else if (takesFurtherItem || !(readsByPosition && keepsItems && index == row)
                     && (knownIds.stream().anyMatch(itemIds::contains) || itemId != null && allOtherIds.contains(itemId))) {
                 if (!keepsItems || !hasSameContents) {
                     return true;
                 }
             } else if (hasSameContents) {
-                isConfirmed |= hasMoved && !contents.isEmpty();
+                isMatch = hasMoved && isOnlyMatch(comparison, indices, row, array, items, identifiedItems);
+                isConfirmed |= isMatch && !contents.isEmpty();
             } else if (index >= 0 && !contents.isEmpty() && (hasMoved || !positionsCount) && filledItems.stream()
-                    .filter(other -> itemIds.get(other) == null || !allOtherIds.contains(itemIds.get(other)))
+                    .filter(other -> !identifiedItems.contains(other))
                     .anyMatch(other -> contents.equals(only(originalContents.get(other), fields))
                             && (!indices.contains(other) || !contents.equals(only(comparison.contents().get(indices.indexOf(other)), fields))))) {
                 return true;
             }
             movesItems |= hasMoved && isFilled;
+            movesUnknownItem |= hasMoved && isFilled && !isMatch && unseenItems.contains(index);
         }
-        return isDynamic && isUnread && movesItems && !isConfirmed;
+        return isDynamic && isUnread && movesItems && (!isConfirmed || movesUnknownItem);
+    }
+
+    /**
+     * Whether a row and its item show the same values in the array, and no other row or item shows them as well. Equal items
+     * can take each other's place.
+     *
+     * @param identifiedItems the positions of the items whose ID already shows to which row they belong
+     */
+    private boolean isOnlyMatch(@Nonnull RowComparison comparison,
+                                @Nonnull List<Integer> indices,
+                                int row,
+                                @Nonnull List<String> array,
+                                @Nonnull List<?> items,
+                                @Nonnull List<Integer> identifiedItems) {
+        var fields = findRowInputs(comparison.list(), comparison.rows(), row, Set.of(array)).collect(Collectors.toSet());
+        var contents = only(comparison.contents().get(row), fields);
+        var sameItems = IntStream.range(0, items.size()).filter(item -> !identifiedItems.contains(item))
+                .filter(item -> contents.equals(only(comparison.originalContents().get(row).get(item), fields))).boxed().toList();
+        var itemsOfSameRows = IntStream.range(0, indices.size()).filter(other -> !identifiedItems.contains(indices.get(other)))
+                .filter(other -> contents.equals(only(comparison.contents().get(other), fields))).mapToObj(indices::get);
+        return sameItems.contains(indices.get(row)) && itemsOfSameRows.allMatch(sameItems::contains)
+                && sameItems.stream().map(items::get).distinct().count() == 1;
     }
 
     /**
@@ -833,18 +861,49 @@ public class ElementDataTransformService {
 
     @Nonnull
     private static List<Integer> findFilledItems(@Nonnull List<?> items) {
-        return IntStream.range(0, items.size()).filter(index -> ComparableElementValue.of(items.get(index)) != null).boxed().toList();
+        return IntStream.range(0, items.size()).filter(index -> findData(items.get(index)) != null).boxed().toList();
     }
 
-    /** Whether the item has data that the list would not show in a row for it. */
-    private boolean hasUnseenData(@Nonnull ScopedList list, @Nullable Object item, @Nonnull List<String> array) {
+    /**
+     * The data that is stored in a value. Unlike in a {@link ComparableElementValue}, {@code false} and empty texts count,
+     * because people can have entered them. Only {@code null} and objects that contain nothing else are no data.
+     */
+    @Nullable
+    private static Object findData(@Nullable Object value) {
+        if (value instanceof List<?> list) {
+            return list.stream().map(ElementDataTransformService::findData).collect(Collectors.toCollection(ArrayList::new));
+        }
+        if (!(value instanceof Map<?, ?> map)) {
+            return value;
+        }
+        var data = new HashMap<Object, Object>();
+        map.forEach((key, entry) -> data.put(key, findData(entry)));
+        data.values().removeIf(Objects::isNull);
+        return data.isEmpty() ? null : data;
+    }
+
+    /** Whether the item has data that the list would not show in a row with these states. */
+    private boolean hasUnseenData(@Nonnull ScopedList list, @Nullable Object item, @Nonnull ComputedElementStates rowStates, @Nonnull List<String> array) {
         if (!(item instanceof Map<?, ?> values)) {
             return false;
         }
         var payload = new LinkedHashMap<String, Object>();
         writePayloadValue(payload, array, 0, List.of(values));
-        var row = readOriginalRows(list.element(), list.state(), payload, list.scope().replicationIndices()).row().apply(findRowStates(list.state(), 0), 0);
+        var row = readOriginalRows(list.element(), list.state(), payload, list.scope().replicationIndices()).row().apply(rowStates, 0);
+        removeInvisibleValues(Objects.requireNonNull(resolveReplicatingContainerItemValues(row)), rowStates);
         return hasOtherData(list, values, row, array);
+    }
+
+    private void removeInvisibleValues(@Nonnull Map<String, Object> values, @Nonnull ComputedElementStates states) {
+        states.forEach((id, state) -> {
+            if (!state.getVisible()) {
+                values.remove(id);
+            } else if (values.get(id) instanceof List<?> rows && hasRows(state)) {
+                for (var index = 0; index < rows.size(); index++) {
+                    removeInvisibleValues(Objects.requireNonNull(resolveReplicatingContainerItemValues(rows.get(index))), findRowStates(state, index));
+                }
+            }
+        });
     }
 
     /**
@@ -1053,13 +1112,11 @@ public class ElementDataTransformService {
     /** Whether the array has a row that people have not seen, with data that the list does not contain either. */
     private boolean hidesRows(@Nonnull ScopedList list,
                               @Nonnull List<ReplicatingContainerLayoutElementValue> currentRows,
-                              @Nonnull OriginalRows originals,
                               @Nonnull Set<List<String>> rowListSegments) {
         return rowListSegments.stream().anyMatch(segments -> {
             var items = readItems(list.scope().payload(), segments);
             return IntStream.range(0, Math.min(items.size(), currentRows.size())).anyMatch(index -> currentRows.get(index).getId() == null
-                    && items.get(index) instanceof Map<?, ?> item
-                    && hasOtherData(list, item, originals.row().apply(findRowStates(list.state(), 0), index), segments));
+                    && hasUnseenData(list, items.get(index), findRowStates(list.state(), 0), segments));
         });
     }
 
@@ -1676,7 +1733,7 @@ public class ElementDataTransformService {
                 .matcher(computationCode(list.computedBy())).find()).toList();
         var sizes = readArrays.stream().mapToInt(segments -> readItems(list.scope().payload(), segments).size()).max();
         return sizes.isPresent() && rowListSegments.stream().filter(segments -> !readArrays.contains(segments))
-                .anyMatch(segments -> readItems(list.scope().payload(), segments).stream().skip(sizes.getAsInt()).anyMatch(item -> ComparableElementValue.of(item) != null));
+                .anyMatch(segments -> readItems(list.scope().payload(), segments).stream().skip(sizes.getAsInt()).anyMatch(item -> findData(item) != null));
     }
 
     /** Whether the function that computes the rows of a list returns one row for each row of the array to which they are written. */
@@ -1760,7 +1817,7 @@ public class ElementDataTransformService {
         var newItem = new LinkedHashMap<String, Object>();
         mergeReplicatingContainerPayload(list.element(), effectiveValues, changedItem, list.scope().replicationIndices(), list.state());
         mergeReplicatingContainerPayload(list.element(), effectiveValues, newItem, list.scope().replicationIndices(), list.state());
-        return !Objects.equals(ComparableElementValue.of(changedItem), ComparableElementValue.of(newItem));
+        return !Objects.equals(findData(changedItem), findData(newItem));
     }
 
     /**

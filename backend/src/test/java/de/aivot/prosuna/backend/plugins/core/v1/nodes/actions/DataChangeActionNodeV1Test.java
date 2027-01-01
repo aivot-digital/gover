@@ -77,6 +77,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static de.aivot.prosuna.backend.TestData.authored;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1598,6 +1599,90 @@ class DataChangeActionNodeV1Test {
                 completeProfiles(reversedWithIds, false, List.of(ADA, BOB), otherProfiles).get("profiles"));
         assertEquals(List.of(Map.of("role", "Vorsitz", "level", 1), Map.of("role", "Kasse", "level", 2)),
                 completeProfiles("$.members.map(member => " + ROW_WITH_ROLE + ")", true, List.of(ADA, BOB), otherProfiles).get("profiles"));
+    }
+
+    @Test
+    void hiddenDataCountsWhateverIsStoredThere() throws Exception {
+        var reversed = "[...$.members].reverse().map(member => ({id: member.id, values: " + ROW_WITH_ROLE + "}))";
+        var withoutAda = "$.members.slice(1).map(member => " + ROW_WITH_ROLE + ")";
+        var chair = Map.<String, Object>of("role", "Vorsitz");
+        var clerk = Map.<String, Object>of("role", "Kasse");
+        for (var value : List.of(false, 0, "", " ", List.of())) {
+            for (var isRedirected : List.of(true, false)) {
+                // The profiles are in the order of the computed rows already.
+                assertAmbiguousProfiles(reversed, isRedirected, List.of(ADA, BOB), List.of(with(clerk, "reviewed", value), chair));
+                assertAmbiguousProfiles(reversed, isRedirected, List.of(ADA, BOB), List.of(clerk, with(chair, "status", Map.of("reviewed", value))));
+                assertEquals(List.of(clerk, with(chair, "reviewed", value)),
+                        completeProfiles(reversed, isRedirected, List.of(ADA, BOB), List.of(with(chair, "reviewed", value), clerk)).get("profiles"));
+                // Ada's profile would be removed, or a further one.
+                assertAmbiguousProfiles(withoutAda, isRedirected, List.of(ADA, BOB), List.of(Map.of("reviewed", value), clerk));
+                assertAmbiguousProfiles("$.members.map(member => " + ROW_WITH_ROLE + ")", isRedirected, List.of(ADA), List.of(chair, Map.of("reviewed", value)));
+            }
+
+            // The editable list does not show the second profile.
+            assertAmbiguous(assertThrows(ResponseException.class, () -> complete(redirected(namesAndRolesList(), ".replace('staging', 'profiles')"),
+                    Map.of("members", List.of(ADA), "staging", List.of(chair), "profiles", List.of(chair, Map.of("reviewed", value))))));
+            // The only array that the list addresses.
+            assertAmbiguousRows("$.members.map(member => ({memberName: member.name + '!'})).reverse()", List.of(Map.of("name", "Ada", "reviewed", value), Map.of("name", "Bob")));
+        }
+
+        // Fields that nobody has filled in are stored as null and contain nothing.
+        var empty = new HashMap<String, Object>(clerk);
+        empty.put("reviewed", null);
+        assertEquals(List.of(clerk, chair), withoutNulls(completeProfiles(reversed, true, List.of(ADA, BOB), List.of(empty, chair)).get("profiles")));
+    }
+
+    @Test
+    void fieldsThatAreNotVisibleCountAsHiddenData() throws Exception {
+        var level = new NumberInputElement();
+        level.setId("memberLevel");
+        level.setDestinationKey("staging[*].level");
+        level.setVisibility(ElementVisibilityFunctions.of(new NoCodeProcessDataReference("showLevel")));
+        var list = listOf("membersList", "members[*].name", "staging[*].role");
+        list.setChildren(Stream.concat(list.getChildren().stream(), Stream.of(level)).toList());
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of("[...$.members].reverse().map(member => ({id: member.id, values: {"
+                + "'membersList-name': member.name, 'membersList-role': $.staging.find(entry => entry.id === member.id).role, memberLevel: $.staging.find(entry => entry.id === member.id).level}}))")));
+        var form = redirected(list, ".replaceAll('staging[', 'profiles[')");
+        // The profiles are in the order of the computed rows already.
+        var profiles = List.of(Map.of("role", "Kasse", "level", 2), Map.of("role", "Vorsitz", "level", 1));
+
+        assertAmbiguous(assertThrows(ResponseException.class, () -> complete(form, Map.of("showLevel", false, "members", List.of(ADA, BOB), "staging", STAGING, "profiles", profiles))));
+    }
+
+    @Test
+    void everyMovedItemOfAnUnreadArrayMustShowToWhichRowItBelongs() throws Exception {
+        var members = List.of(ADA, BOB, CEM);
+        // The computation returns the members in this order, with these roles.
+        var code = "[2, 0, 1].map(index => $.members[index])"
+                + ".map(member => ({id: member.id, values: {memberName: member.name, memberRole: $.staging.find(entry => entry.id === member.id).role}}))";
+        var staging = List.of(Map.of("id", "a", "role", "Archiv"), Map.of("id", "b", "role", "Leitung"), Map.of("id", "c", "role", "Leitung"));
+        var list = namesAndRolesList();
+        list.setDisabled(true);
+        list.setValue(new ElementValueFunctions().setJavascriptCode(JavascriptCode.of(code)));
+        var form = redirected(list, ".replace('staging[', 'profiles[')");
+
+        // Only one role is the same, or two profiles have the same role.
+        for (var roles : List.of(List.of("Technik", "Leitung", "Presse"), List.of("Technik", "Leitung", "Leitung"), List.of("Archiv", "Leitung", "Leitung"), List.of("Archiv", "Leitung", "Presse"))) {
+            var profiles = List.of(Map.of("id", "p-c", "role", roles.get(0)), Map.of("id", "p-b", "role", roles.get(1)), Map.of("id", "p-a", "role", roles.get(2)));
+            assertAmbiguous(assertThrows(ResponseException.class, () -> complete(form, Map.of("members", members, "staging", staging, "profiles", profiles)), roles.toString()));
+        }
+
+        // Every profile has the role of its member, or the ID.
+        var differentRoles = List.of(staging.getFirst(), staging.get(1), Map.of("id", "c", "role", "Presse"));
+        var archive = Map.of("id", "p-a", "role", "Archiv");
+        var head = Map.of("id", "p-b", "role", "Leitung");
+        var press = Map.of("id", "p-c", "role", "Presse");
+        assertEquals(List.of(press, archive, head), complete(form, Map.of("members", members, "staging", differentRoles, "profiles", List.of(archive, head, press))).getProcessData().get("profiles"));
+        assertEquals(List.of(Map.of("id", "c", "role", "Leitung"), Map.of("id", "a", "role", "Archiv"), Map.of("id", "b", "role", "Leitung")), complete(form, Map.of("members", members, "staging", staging,
+                "profiles", List.of(Map.of("id", "a", "role", "Leitung"), Map.of("id", "b", "role", "Leitung"), Map.of("id", "c", "role", "Technik")))).getProcessData().get("profiles"));
+        // Which of two equal profiles belongs to whom makes no difference.
+        assertEquals(List.of(Map.of("role", "Leitung", "level", 1), archive, Map.of("role", "Leitung", "level", 1)), complete(form, Map.of("members", members, "staging", staging,
+                "profiles", List.of(archive, Map.of("role", "Leitung", "level", 1), Map.of("role", "Leitung", "level", 1)))).getProcessData().get("profiles"));
+        // The only profile that has no role belongs to the only member without one.
+        var withoutRole = List.of(staging.getFirst(), staging.get(1), Map.of("id", "c"));
+        assertEquals(List.of(Map.of("id", "p-c"), archive, head), withoutNulls(complete(form, Map.of("members", members, "staging", withoutRole,
+                "profiles", List.of(archive, head, Map.of("id", "p-c")))).getProcessData().get("profiles")));
     }
 
     @Test
