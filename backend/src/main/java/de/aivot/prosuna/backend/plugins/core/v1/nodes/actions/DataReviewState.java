@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -39,7 +40,8 @@ import java.util.stream.Stream;
  * @param proposals the corrections by staff that the participant has not agreed to yet, by the key of what they corrected: an
  *                  input, a row that they added or removed, or a list whose rows they moved.
  *                An objection leaves the corrected value in place, so the correction stays open until the participant agrees
- *                to it or changes the value. Values that are hidden or replaced lose their correction.
+ *                to it or changes the value. It only ends with its input if no other one shows the value, because
+ *                then the value is not saved either.
  * @param computedRows the rows that lists took from their default at the last hand-over, before anybody corrected them, by
  *                the key of the list in the review. They tell which rows follow when the default computes other ones.
  * @param fields  the visible fields at the last hand-over with their current rating
@@ -194,13 +196,14 @@ record DataReviewState(
      * without any of these values counts as one that nobody has seen yet, and a proposal follows its value to another field.
      *
      * @param definition the reviewed data with the states that the form has after the edit
+     * @param work       the reviewed data with which the turn started
      */
     @Nonnull
-    DataReviewState forInputs(@Nonnull DataReviewBindings bindings, @Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+    DataReviewState forInputs(@Nonnull DataReviewBindings bindings, @Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states,
+                              @Nonnull DataReviewChanges.Work work) {
         var nextInputFields = DataReviewForm.inputFields(definition, states);
         var rowKeys = DataReviewForm.rowKeys(definition, states);
-        var nextProposals = proposalsIn(nextInputFields);
-        nextProposals.keySet().removeIf(key -> !hasSameData(key, bindings));
+        var nextProposals = proposalsIn(definition, states, work, key -> hasSameData(key, bindings));
         // A list that was presented as a whole still presents the values in its rows.
         nextProposals.replaceAll((key, proposal) -> proposal.decidedBy().startsWith(proposals.get(key).decidedBy() + "/") ? proposals.get(key) : proposal);
         // A group itself is no input.
@@ -216,22 +219,44 @@ record DataReviewState(
         return new DataReviewState(round, remark, notice, values, internalValues, changes, dataKeys, internalDataKeys, inputFields, nextProposals, computedRows, nextFields, history);
     }
 
+    /** See {@link #forInputs}, for inputs that have the data keys of the last hand-over. */
+    @Nonnull
+    Map<String, Proposal> proposalsIn(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states, @Nonnull DataReviewChanges.Work work) {
+        return proposalsIn(definition, states, work, key -> true);
+    }
+
     /**
-     * The proposals with the fields that contain their values now. Hidden values have lost their correction.
-     *
-     * @param nextInputFields see {@link DataReviewForm#inputFields}
+     * The proposals with the fields that contain their values now. If the input that staff corrected is hidden or shows other
+     * data, another one that shows the corrected data decides, because these are still saved.
      */
     @Nonnull
-    Map<String, Proposal> proposalsIn(@Nonnull Map<String, String> nextInputFields) {
+    private Map<String, Proposal> proposalsIn(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states, @Nonnull DataReviewChanges.Work work,
+                                              @Nonnull Predicate<String> hasSameData) {
         var nextProposals = new HashMap<String, Proposal>();
+        if (proposals.isEmpty()) {
+            return nextProposals;
+        }
+        var nextInputFields = DataReviewForm.inputFields(definition, states);
+        var shownPaths = DataReviewScope.of(work).shownPaths(definition, states);
         proposals.forEach((key, proposal) -> {
-            // The list of an added or removed row is an input, but the row itself is not.
-            var decidedBy = nextInputFields.get(isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key);
+            var ownField = nextInputFields.get(inputOf(key));
+            var decidedBy = proposal.isShownByItsInput(key, shownPaths) || proposal.isOfRemovedRecord(work) ? null
+                    : shownPaths.entrySet().stream().filter(shown -> proposal.isShownBy(shown.getValue())).map(shown -> nextInputFields.get(inputOf(shown.getKey())))
+                    .filter(Objects::nonNull).findFirst().orElse(null);
+            if (decidedBy == null && ownField != null && hasSameData.test(key)) {
+                decidedBy = ownField;
+            }
             if (decidedBy != null) {
-                nextProposals.put(key, new Proposal(decidedBy, proposal.elementId(), proposal.label(), proposal.removedRow(), proposal.openParts()));
+                nextProposals.put(key, proposal.withDecidedBy(decidedBy));
             }
         });
         return nextProposals;
+    }
+
+    /** The key of an input, which for a row is the one of its list. */
+    @Nonnull
+    static String inputOf(@Nonnull String key) {
+        return isRowKey(key) ? key.substring(0, key.lastIndexOf('/')) : key;
     }
 
     /** The key of an input is {@code <input>} or {@code <list>/<row>/<input>}, and the one of a row is {@code <list>/<row>}. */
@@ -306,23 +331,53 @@ record DataReviewState(
      * @param label      the label of the field in which staff corrected it
      * @param removedRow the values of a row that staff removed. A browser cannot restore a row, but add one with these values.
      * @param openParts  the corrected parts of an input that are still open. Empty if its value is not made of parts.
+     * @param paths      the corrected data, see {@link DataReviewScope#shownPaths}. Empty if the input has no data key.
      */
     record Proposal(@Nonnull String decidedBy, @Nonnull String elementId, @Nonnull String label, @Nullable Object removedRow,
-                    @Nonnull List<DataReviewPart> openParts) {
+                    @Nonnull List<DataReviewPart> openParts, @Nonnull List<List<Object>> paths) {
+        @Nonnull
+        Proposal withDecidedBy(@Nonnull String nextField) {
+            return new Proposal(nextField, elementId, label, removedRow, openParts, paths);
+        }
+
         @Nonnull
         Proposal withRemovedRow(@Nonnull Object row) {
-            return new Proposal(decidedBy, elementId, label, row, openParts);
+            return new Proposal(decidedBy, elementId, label, row, openParts, paths);
         }
 
         @Nonnull
         Proposal withParts(@Nonnull List<DataReviewPart> nextParts) {
-            return new Proposal(decidedBy, elementId, label, removedRow, nextParts);
+            return new Proposal(decidedBy, elementId, label, removedRow, nextParts, paths);
+        }
+
+        @Nonnull
+        Proposal withPaths(@Nonnull List<List<Object>> nextPaths) {
+            return new Proposal(decidedBy, elementId, label, removedRow, openParts, nextPaths);
         }
 
         @Nonnull
         private Proposal withRowNames(@Nonnull DataReviewChanges.RowNames names) {
             return new Proposal(names.key(decidedBy), names.key(elementId), label, removedRow,
-                    openParts.stream().map(part -> part.row() == null ? part : new DataReviewPart(part.kind(), part.entry(), names.records().getOrDefault(part.row(), part.row()), part.item())).toList());
+                    openParts.stream().map(part -> part.row() == null ? part : new DataReviewPart(part.kind(), part.entry(), names.records().getOrDefault(part.row(), part.row()), part.item())).toList(), paths);
+        }
+
+        boolean isShownBy(@Nonnull List<List<Object>> shownPaths) {
+            return paths.stream().anyMatch(path -> shownPaths.stream().anyMatch(shown -> DataReviewScope.overlaps(path, shown)));
+        }
+
+        /**
+         * Whether the input that staff corrected still shows the corrected data.
+         *
+         * @param key        the key of this proposal
+         * @param shownPaths see {@link DataReviewScope#shownPaths}
+         */
+        boolean isShownByItsInput(@Nonnull String key, @Nonnull Map<String, List<List<Object>>> shownPaths) {
+            return paths.isEmpty() || isShownBy(shownPaths.getOrDefault(inputOf(key), List.of()));
+        }
+
+        /** Whether the corrected value was in a record that somebody removed since. */
+        private boolean isOfRemovedRecord(@Nonnull DataReviewChanges.Work work) {
+            return paths.stream().allMatch(path -> !path.contains(DataReviewScope.RECORDS) && work.place(path) == null);
         }
     }
 

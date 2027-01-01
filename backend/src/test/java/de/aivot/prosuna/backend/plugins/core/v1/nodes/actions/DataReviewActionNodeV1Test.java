@@ -2915,6 +2915,15 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** @param answers the choices of the participant, who leaves everything else as it is */
+    private void participantAnswers(ReviewEdit answers) throws Exception {
+        var view = participantView();
+        var answer = view.data();
+        answerOthers(configuration.dataDefinition.getChildren(), answer);
+        answers.apply(answer);
+        participantEvent(view, answer);
+    }
+
     private static List<List<BaseFormElement>> inBothOrders(BaseFormElement... fields) {
         return List.of(List.of(fields), List.of(fields).reversed());
     }
@@ -3158,6 +3167,54 @@ class DataReviewActionNodeV1Test {
                     staffRound(EVENT_ACCEPT, update -> { });
                     assertEquals(json(Map.of("name", "Ada", "people", index == 0 ? List.of(Map.of("name", "Ada")) : List.of(Map.of(), Map.of("name", "Ada")))), json(task.getProcessData()),
                             index + " " + isLocked + " " + fields.stream().map(BaseFormElement::getId).toList());
+                }
+            }
+        }
+    }
+
+    /** As long as another field shows the corrected value, it is also saved and needs the agreement. */
+    @Test
+    void anObjectionMovesToAnotherFieldForTheSameData() throws Exception {
+        configuration.staffCorrections = DataReviewActionNodeV1Config.STAFF_CORRECTIONS_AGREE;
+        var kind = text("kind", "Art");
+        var firstName = visibleFor(text("firstName", "Vorname", "name"), "kind", "person");
+        var shownName = text("shownName", "Anzeigename", "name");
+        var hidden = List.<List<BaseFormElement>>of(List.of(kind, firstName, shownName), List.of(kind, shownName, firstName));
+        var replaced = List.<BaseFormElement>of(kind, dynamic("details", "[{...element.children[0], id: ctx.effectiveValues.kind === 'person' ? 'firstName' : 'contactName', label: 'Name', destinationKey: 'name'}]",
+                text("placeholder", "Platzhalter", null)));
+        for (var fields : List.of(hidden.getFirst(), hidden.getLast(), replaced)) {
+            var isHidden = hidden.contains(fields);
+            var correctedId = isHidden ? "firstName" : "details";
+            var nextId = isHidden ? "shownName" : "details";
+            // Staff would first have to rate the field that replaces the group.
+            for (var isSameTurn : isHidden ? List.of(true, false) : List.of(true)) {
+                startRounds(Map.of("kind", "person", "name", "Kim"), fields);
+                staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update.putLiteral("firstName", "Kimberly"), correctedId, isHidden ? "Kimberly" : null));
+                participantAnswers(answer -> {
+                    answer.putLiteral(note(correctedId), "Ich heiße Kim");
+                    if (isSameTurn) {
+                        answer.putLiteral("kind", "firma").putLiteral(choice("kind"), "changed");
+                    }
+                });
+                if (!isSameTurn) {
+                    staffRound(EVENT_REQUEST_CORRECTION, update -> correct(update.putLiteral(choice(nextId), "correction_needed").putLiteral(note(nextId), "Laut Ausweis"), "kind", "firma"));
+                    participantAnswers(answer -> answer.putLiteral(choice("kind"), "agreed").putLiteral(note(nextId), "Ich heiße Kim"));
+                }
+                var accept = staffView().data();
+                assertEquals("Kimberly", accept.getLiteral(isHidden ? "shownName" : "contactName"));
+                rateOthersCorrect(configuration.dataDefinition.getChildren(), accept);
+                assertErrors(staffErrors(EVENT_ACCEPT, accept), choice(nextId));
+
+                // The participant can settle it where the value is now.
+                var nodeData = json(task.getNodeData());
+                for (var answerChoice : List.of("agreed", "changed")) {
+                    task.setNodeData(json(nodeData)).setRuntimeData(new HashMap<>()).setStatus(ProcessTaskStatus.AwaitingStaff).setProcessData(json(Map.of("kind", "person", "name", "Kim")));
+                    staffRound(EVENT_REQUEST_CORRECTION, update -> update.putLiteral(choice(nextId), "correction_needed").putLiteral(note(nextId), "Laut Ausweis"));
+                    assertTrue(options(participantView().layout(), choice(nextId)).contains("agreed"));
+                    participantAnswers(answer -> answer.putLiteral(choice(nextId), answerChoice)
+                            .putLiteral(isHidden ? "shownName" : "contactName", answerChoice.equals("changed") ? "Kimba" : "Kimberly"));
+                    staffRound(EVENT_ACCEPT, update -> { });
+                    assertEquals(Map.of("kind", "firma", "name", answerChoice.equals("agreed") ? "Kimberly" : "Kimba"), task.getProcessData());
                 }
             }
         }

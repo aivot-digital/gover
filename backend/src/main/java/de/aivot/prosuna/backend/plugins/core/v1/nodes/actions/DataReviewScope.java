@@ -1,13 +1,16 @@
 package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.elements.BaseFormElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElementColumn;
+import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
+import de.aivot.prosuna.backend.elements.utils.ElementStreamUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
@@ -21,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -35,6 +39,8 @@ import static de.aivot.prosuna.backend.plugins.core.v1.nodes.actions.DataReviewC
 final class DataReviewScope {
     /** All records of an array, for an input outside of its rows. */
     static final String ALL_RECORDS = "*";
+    /** The last step of a path that means the records of an array or a record itself, and not their values. */
+    static final String RECORDS = "";
 
     private final DataReviewChanges.Work work;
     /** The keys and records up to the level. A record is its index in the process data, or an ID if it is new. */
@@ -93,7 +99,7 @@ final class DataReviewScope {
     /** Whether one path is the same as the other one or a part of it. {@link #ALL_RECORDS} stands for any record. */
     static boolean overlaps(@Nonnull List<Object> first, @Nonnull List<Object> second) {
         return IntStream.range(0, Math.min(first.size(), second.size())).allMatch(index -> first.get(index).equals(second.get(index))
-                || Stream.of(first, second).anyMatch(path -> path.get(index).equals(ALL_RECORDS)));
+                || Stream.of(first, second).anyMatch(path -> path.get(index).equals(ALL_RECORDS)) && Stream.of(first, second).noneMatch(path -> path.get(index).equals(RECORDS)));
     }
 
     /**
@@ -266,6 +272,44 @@ final class DataReviewScope {
             }
         }
         return values;
+    }
+
+    /**
+     * What the inputs of a form and the rows in them show, also if it has no value in the data yet. An array or a record
+     * itself has the last step {@link #RECORDS}. Inputs without a data key are missing.
+     *
+     * @return the paths by the key in the review, which is the one of an input or a row
+     */
+    @Nonnull
+    Map<String, List<List<Object>>> shownPaths(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states) {
+        var shownPaths = new LinkedHashMap<String, List<List<Object>>>();
+        collectShownPaths(ElementStreamUtils.collectRuntimeInputs(definition, states).getChildren(), states, "", shownPaths);
+        return shownPaths;
+    }
+
+    private void collectShownPaths(@Nonnull List<BaseFormElement> inputs, @Nonnull ComputedElementStates states, @Nonnull String keyPrefix,
+                                   @Nonnull Map<String, List<List<Object>>> shownPaths) {
+        for (var element : inputs) {
+            if (!(element instanceof BaseInputElement<?> input) || !DataReviewForm.isVisible(input, states)) {
+                continue;
+            }
+            var key = keyPrefix + input.getId();
+            if (input instanceof ReplicatingContainerLayoutElement list) {
+                var arrays = arrays(list).keySet();
+                shownPaths.put(key, arrays.stream().flatMap(array -> Stream.of(append(array, RECORDS), append(append(array, ALL_RECORDS), RECORDS))).toList());
+                var position = new AtomicInteger();
+                DataReviewForm.forEachRow(list, key, states, (row, rowKey) -> {
+                    var scope = row(list, null, row.getId(), position.getAndIncrement());
+                    shownPaths.put(rowKey.substring(0, rowKey.length() - 1), arrays.stream().map(array -> append(append(array, scope.record(array)), RECORDS)).toList());
+                    scope.collectShownPaths(list.getRowChildren(row.getId()), row.getStates(), rowKey, shownPaths);
+                });
+            } else if (StringUtils.isNotNullOrEmpty(input.getDestinationKey())) {
+                var located = locate(input.getDestinationKey());
+                shownPaths.put(key, input instanceof TableInputElement table
+                        ? Stream.concat(Stream.of(append(located, RECORDS)), Stream.concat(Stream.of(RECORDS), columns(table).stream()).map(column -> append(append(located, ALL_RECORDS), column))).toList()
+                        : List.of(located));
+            }
+        }
     }
 
     private void putRows(@Nonnull AuthoredElementValues values, @Nonnull ReplicatingContainerLayoutElement list) {

@@ -76,6 +76,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
      */
     record Collected(@Nonnull DataReviewChanges changes, @Nonnull List<List<Object>> destinations, @Nonnull List<List<Object>> arrays,
                      @Nonnull Map<List<Object>, Object> recordIds, @Nonnull RowNames rowNames, @Nonnull RowNames internalRowNames, @Nonnull Set<String> skipped) {
+        /** The path with the IDs that the changes use. */
+        @Nonnull
+        List<Object> finalPath(@Nonnull List<Object> path) {
+            var result = new ArrayList<Object>();
+            path.forEach(step -> result.add(recordIds.getOrDefault(append(result, step), step)));
+            return result;
+        }
     }
 
     /**
@@ -205,6 +212,16 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         /** Whether the array had the record before the changes of its records, even if they removed it. */
         boolean isStored(@Nonnull List<Object> array, @Nonnull Object record) {
             return record instanceof Integer index && index < (counts.containsKey(array) ? counts.get(array) : records(array).size());
+        }
+
+        /** Whether the other data differ in what a path of {@link DataReviewScope#shownPaths} means. */
+        boolean differsFrom(@Nonnull Work other, @Nonnull List<Object> path) {
+            var isRecord = path.getLast().equals(DataReviewScope.RECORDS);
+            var target = isRecord ? path.subList(0, path.size() - 1) : path;
+            var before = valueAt(target);
+            var after = other.valueAt(target);
+            return (place(target) == null) != (other.place(target) == null)
+                    || (isRecord && before instanceof List && after instanceof List ? DataReviewForm.hasOtherOrder(records(target), other.records(target)) : !isSame(before, after));
         }
 
         /** Only these values, which the output of the review contains. */

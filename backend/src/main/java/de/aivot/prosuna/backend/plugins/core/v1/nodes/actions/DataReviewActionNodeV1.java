@@ -921,7 +921,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return lockInputs(layout, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, true), (lockedOptions, bindings, states, replacedFields) -> {
             var trusted = staffData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(sections, states, inputs, replacedFields);
-            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
+            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states, work(context, state, false));
             putMissingInputs(layout, states, trusted, inputs);
             var lastRows = removeComputedLists(definition, state, trusted, states);
             // The choices for the fields of a list are in its rows, so the contents of the rows are locked one by one.
@@ -1541,11 +1541,11 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var options = new ElementDerivationOptions();
         var derived = deriveForStaff(context, update, options);
         // An open correction is settled where staff see its value.
-        var current = currentState(configuration, state, update, derived);
+        var current = currentState(context, configuration, state, update, derived);
         var inputs = update.clone();
         keepKnownRows(DataReviewForm.fields(configuration.dataDefinition, derived.getElementStates()),
                 Objects.requireNonNull(options.getTrustedAuthoredValues()), inputs, derived.getElementStates());
-        return review(configuration, current.withProposals(current.proposalsIn(DataReviewForm.inputFields(configuration.dataDefinition, derived.getElementStates()))),
+        return review(configuration, current.withProposals(current.proposalsIn(configuration.dataDefinition, derived.getElementStates(), work(context, state, false))),
                 before, derived, Action.ratings(), new AuthoredInputs(inputs));
     }
 
@@ -1772,10 +1772,12 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Computed values are left out, so that they follow the corrections of the participant in the next round.
         var known = internalDerived == null ? Set.of() : staffData(context, review.state(), internalDerived.getElementStates()).keySet();
         var internalValues = internalValues(configuration, internalDerived, id -> known.contains(id) || update.containsKey(id));
+        var collected = collectStaffChanges(context, review, internalDerived, false);
         var state = recordStaffReview(update, review, reviewer, internalValues, false, trimmed(update.getLiteral(NOTICE_FIELD_ID)))
-                .withInputs(dataKeys(configuration.dataDefinition, review.derived()), dataKeys(configuration.internalInformation, internalDerived), inputFields(configuration, review), proposals(configuration, review))
+                .withInputs(dataKeys(configuration.dataDefinition, review.derived()), dataKeys(configuration.internalInformation, internalDerived), inputFields(configuration, review),
+                        proposals(context, review, collected))
                 .withComputedRows(lockStaffInputs(context, update, new ElementDerivationOptions()).computedRows())
-                .withChanges(collectStaffChanges(context, review, internalDerived, false));
+                .withChanges(collected);
         handOverFiles(context, configuration, state, review.derived());
 
         var markdown = content;
@@ -1835,13 +1837,23 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /** The corrections of staff that are open after this hand-over, see {@link DataReviewState}. */
     @Nonnull
-    private static Map<String, Proposal> proposals(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull Review review) {
+    private Map<String, Proposal> proposals(@Nonnull ProcessNodeExecutionContextUIStaff<DataReviewActionNodeV1Config> context, @Nonnull Review review,
+                                            @Nonnull DataReviewChanges.Collected collected) {
+        var configuration = context.getConfigurationOfExecutingNode();
         var proposals = new HashMap<>(review.state().proposals());
-        if (configuration.requiresAgreement()) {
-            review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> field.changes()
-                    .forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(),
-                            new Proposal(field.id(), field.id(), field.label(), null, List.of()), proposals)));
+        if (!configuration.requiresAgreement() || review.fields().stream().noneMatch(field -> field.choice() == Action.Corrected)) {
+            return proposals;
         }
+        review.fields().stream().filter(field -> field.choice() == Action.Corrected).forEach(field -> field.changes()
+                .forEach(change -> DataReviewForm.collectCorrections(change.elementId(), change.oldValue(), change.newValue(), !field.isList(),
+                        new Proposal(field.id(), field.id(), field.label(), null, List.of(), List.of()), proposals)));
+        // The form no longer shows the rows that staff removed.
+        var definition = configuration.dataDefinition;
+        var scope = DataReviewScope.of(work(context, review.state(), false));
+        var shownPaths = scope.shownPaths(definition, deriveUneditedForStaff(context, definition).getElementStates());
+        shownPaths.putAll(scope.shownPaths(definition, review.derived().getElementStates()));
+        proposals.replaceAll((key, proposal) -> !proposal.paths().isEmpty() ? proposal
+                : proposal.withPaths(shownPaths.getOrDefault(key, List.of()).stream().map(collected::finalPath).toList()));
         return proposals;
     }
 
@@ -1996,7 +2008,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         return lockInputs(definition, inputs, options, context.getCurrentProcessExecutionData(), work(context, state, false), (lockedOptions, bindings, states, replacedFields) -> {
             var trusted = participantData(context, state, states);
             var current = states.isEmpty() ? bindings : bindings.apply(Map.of(DataReviewBindings.REVIEWED, definition), states, inputs, replacedFields);
-            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states);
+            var currentState = states.isEmpty() ? state : state.forInputs(current, definition, states, work(context, state, false));
             putMissingInputs(definition, states, trusted, inputs);
             var lastRows = removeComputedLists(definition, state, trusted, states);
             var unratedRows = new HashSet<String>();
@@ -2273,7 +2285,13 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         // Changing what staff corrected settles their correction, and so does agreeing to the field that presented it. All
         // others stay open where their value is now.
         var inputFields = inputFields(configuration, review);
-        var openProposals = review.state().proposalsIn(inputFields);
+        var work = work(context, review.state(), false);
+        var collected = DataReviewChanges.collect(context.getThisTask().getProcessData(), review.state().startChanges(),
+                List.of(form(context, review.state(), configuration.dataDefinition, configuration.dataDefinition, derivedDefinition, deriveUneditedForParticipant(context),
+                        context.getCurrentProcessExecutionData(), false)), false);
+        var changedWork = collected.changes().apply(context.getThisTask().getProcessData(), false);
+        var shownPaths = DataReviewScope.of(work).shownPaths(configuration.dataDefinition, review.derived().getElementStates());
+        var openProposals = review.state().proposalsIn(configuration.dataDefinition, review.derived().getElementStates(), work);
         var keptFieldIds = review.fields().stream().filter(field -> field.choice() == Action.Kept).map(ReviewedField::id).collect(Collectors.toSet());
         // Defaults can change the data as well, so only a difference from these values is an answer of the participant.
         var trusted = DataReviewForm.literals(Objects.requireNonNull(options.getTrustedAuthoredValues()));
@@ -2283,6 +2301,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
             var key = entry.getKey();
             var proposal = entry.getValue();
             var isKept = keptFieldIds.contains(proposal.decidedBy());
+            if (!proposal.isShownByItsInput(key, shownPaths)) {
+                // The participant saw the correction in another field.
+                return !isKept && proposal.paths().stream().anyMatch(path -> work.differsFrom(changedWork, path));
+            }
             if (proposal.openParts().isEmpty()) {
                 return !isKept && isChanged(key, proposal, trusted, current, addedRows);
             }
@@ -2315,9 +2337,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                         review.derived().getEffectiveValues(), review.state().internalValues(), fields, history)
                 .withInputs(dataKeys, review.state().internalDataKeys(), inputFields, openProposals)
                 .withComputedRows(loaded.computedRows())
-                .withChanges(DataReviewChanges.collect(context.getThisTask().getProcessData(), review.state().startChanges(),
-                        List.of(form(context, review.state(), configuration.dataDefinition, configuration.dataDefinition, derivedDefinition, deriveUneditedForParticipant(context),
-                                context.getCurrentProcessExecutionData(), false)), false));
+                .withChanges(collected);
         handOverFiles(context, configuration, state, review.derived());
 
         // The request cleared the assignment, so staff chose an assigned person while the task was waiting.
@@ -2426,7 +2446,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 DataReviewForm.withoutFrames(derived.getElementStates()));
         return review(
                 configuration,
-                currentState(configuration, state, inputs, reviewed),
+                currentState(context, configuration, state, inputs, reviewed),
                 deriveUneditedForParticipant(context).getEffectiveValues(),
                 reviewed,
                 Action.answers(),
@@ -2856,10 +2876,10 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
 
     /** @param inputs the prepared inputs of the form, which tell what the fields stand for now */
     @Nonnull
-    private static DataReviewState currentState(@Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state,
+    private static DataReviewState currentState(@Nonnull ProcessNodeExecutionContextBase context, @Nonnull DataReviewActionNodeV1Config configuration, @Nonnull DataReviewState state,
                                                 @Nonnull AuthoredElementValues inputs, @Nonnull DerivedRuntimeElementData derived) {
         return state.forInputs(Objects.requireNonNullElse(DataReviewBindings.of(inputs), DataReviewBindings.NONE),
-                configuration.dataDefinition, derived.getElementStates());
+                configuration.dataDefinition, derived.getElementStates(), work(context, state, false));
     }
 
     /** Collects the visible fields with what was chosen for them. The fields of each row of a list follow the list. */
