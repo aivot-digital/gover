@@ -234,7 +234,11 @@ describe('ElementDerivationContext', () => {
         },
     );
 
-    it.each([false, true])('keeps edits made during validation error-free (controlled: %s)', async (controlled) => {
+    it.each([
+        {controlled: false, derivationFailed: false},
+        {controlled: true, derivationFailed: false},
+        {controlled: true, derivationFailed: true},
+    ])('ignores errors for a value edited during validation (%j)', async ({controlled, derivationFailed}) => {
         const element = createRootElement();
         let resolveValidation!: (result: DerivedRuntimeElementData) => void;
         const pending = new Promise<DerivedRuntimeElementData>(resolve => { resolveValidation = resolve; });
@@ -260,12 +264,79 @@ describe('ElementDerivationContext', () => {
         fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
         await act(async () => {
             resolveValidation(createDerivedRuntimeElementData({elementStates: {
-                root: {}, field: {error: 'Fehler für die vorherige Eingabe'},
+                root: {}, field: {error: 'Fehler für die vorherige Eingabe', derivationFailed},
             }}));
             await validation;
         });
         expect(screen.getByTestId('field-error')).toBeEmptyDOMElement();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it.each(['form', 'customer', 'staff'] as const)('hides a stale %s calculation failure on edit without a new derivation', (mode) => {
+        const element = createRootElement();
+        const failure = {error: 'Berechnung fehlgeschlagen.', derivationFailed: true};
+        const initial = createDerivedRuntimeElementData({elementStates: {root: {}, field: failure}});
+        const derive = vi.fn();
+        function Harness() {
+            const [values, setValues] = React.useState<AuthoredElementValues>({field: literalAuthoredValue('invalid')});
+            const [data, setData] = React.useState(initial);
+            return <ElementDerivationContext
+                element={element}
+                authoredElementValues={values}
+                onAuthoredElementValuesChange={setValues}
+                derivedData={mode === 'form' ? data : undefined}
+                onDerivedDataChange={mode === 'form' ? setData : undefined}
+                computedErrors={mode === 'form' ? undefined : initial.elementStates}
+                taskViewMode={mode === 'form' ? null : mode}
+                onDerive={derive}
+                deriveOnMount={false}
+                showErrorSummary
+            />;
+        }
+        render(<Harness/>);
+        expect(screen.getByTestId('field-error')).toHaveTextContent(failure.error);
+        expect(screen.getByRole('alert')).toHaveTextContent(failure.error);
+
+        fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
+        expect(derive).not.toHaveBeenCalled();
+        expect(screen.getByTestId('field-error')).toBeEmptyDOMElement();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('replaces saved configuration failures with the calculation for the edited expression', async () => {
+        const saved = {field: {error: 'Gespeicherter Fehler', derivationFailed: true}};
+        const fresh = {field: {error: 'Neuer Fehler', derivationFailed: true}};
+        const derive = vi.fn()
+            .mockResolvedValueOnce(createDerivedRuntimeElementData({elementStates: fresh}))
+            .mockResolvedValueOnce(createDerivedRuntimeElementData({
+                effectiveValues: {field: 'corrected'},
+                elementStates: {field: {error: null}},
+            }));
+        const element = createRootElement();
+        function Configuration() {
+            const [values, setValues] = React.useState<AuthoredElementValues>({
+                field: {type: InputMode.Variable, reference: {source: InputVariableSource.ProcessData, path: ''}},
+            });
+            return <ElementDerivationContext
+                element={element}
+                authoredElementValues={values}
+                onAuthoredElementValuesChange={setValues}
+                computedErrors={saved}
+                inputModesEnabled
+                onDerive={derive}
+                deriveOnMount={false}
+            />;
+        }
+        render(<Configuration/>);
+        expect(screen.getByTestId('field-error')).toHaveTextContent(saved.field.error);
+        fireEvent.click(screen.getByRole('button', {name: 'Dynamischen Wert setzen'}));
+        expect(screen.getByTestId('field-error')).toBeEmptyDOMElement();
+        await waitFor(() => expect(screen.getByTestId('field-error')).toHaveTextContent(fresh.field.error));
+
+        fireEvent.click(screen.getByRole('button', {name: 'Wert setzen'}));
+        expect(screen.getByTestId('field-error')).toBeEmptyDOMElement();
+        await waitFor(() => expect(screen.getByTestId('field-effective-value')).toHaveTextContent('corrected'));
+        expect(screen.getByTestId('field-error')).toBeEmptyDOMElement();
     });
 
     it.each(['staff', 'customer'] as const)('keeps the %s task error summary in sync with field errors', async (taskViewMode) => {
