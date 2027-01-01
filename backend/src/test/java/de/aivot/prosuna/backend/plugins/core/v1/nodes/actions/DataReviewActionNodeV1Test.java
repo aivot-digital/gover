@@ -2770,12 +2770,27 @@ class DataReviewActionNodeV1Test {
 
     private void staffRound(String event, ReviewEdit edit) throws Exception {
         var update = staffView().data();
-        if (event.equals(EVENT_REQUEST_CORRECTION)) {
+        if (!event.equals(EVENT_ACCEPT)) {
             update.putLiteral(choice("request"), "correction_needed").putLiteral(note("request"), "Bitte prüfen");
         }
         edit.apply(update);
         rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
         staffEvent(event, update);
+    }
+
+    /** Staff and the participant take turns with the edits. Staff make the last one with their decision. */
+    private void assertSavedAfterRounds(Map<String, Object> data, Map<String, Object> expected, List<BaseFormElement> fields, ReviewEdit... edits) throws Exception {
+        for (var event : List.of(EVENT_ACCEPT, EVENT_REJECT)) {
+            startRounds(data, fields);
+            for (var index = 0; index < edits.length; index++) {
+                if (index % 2 == 1) {
+                    participantRound(edits[index]);
+                } else {
+                    staffRound(index == edits.length - 1 ? event : EVENT_REQUEST_CORRECTION, edits[index]);
+                }
+            }
+            assertEquals(json(expected), json(task.getProcessData()), event + " after " + edits.length + " turns " + fields.stream().map(BaseFormElement::getId).toList());
+        }
     }
 
     private void participantRound(ReviewEdit edit) throws Exception {
@@ -3079,6 +3094,37 @@ class DataReviewActionNodeV1Test {
             participantRound(answer -> editedRows(answer, "list").addFirst(newRow("age", "3")));
             staffRound(EVENT_ACCEPT, update -> assertEquals("Kim", update.getLiteral("second")));
             assertEquals(json(Map.of("people", List.of(Map.of("age", "3"), kim, Map.of("name", "Robyn", "age", "8")))), json(task.getProcessData()));
+        }
+    }
+
+    @Test
+    void aValueKeepsTheIndexOfItsField() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var nicknames = List.<BaseFormElement>of(text("first", "1", "nick[0]"), text("second", "2", "nick[1]"), text("third", "3", "nick[2]"));
+        var list = list("list", null, text("item", "Rufname", "nick[*]"));
+        for (var fields : List.of(nicknames, Stream.concat(nicknames.stream(), Stream.of(list)).toList(), Stream.concat(Stream.of(list), nicknames.stream()).toList())) {
+            for (var data : List.of(Map.<String, Object>of("city", "Musterstadt"), Map.<String, Object>of("nick", List.of("Kim")))) {
+                for (var id : List.of("second", "third")) {
+                    // An ordinary form saves the same.
+                    var values = new HashMap<String, Object>(data.containsKey("nick") ? Map.of("first", "Kim", id, "Tom") : Map.of(id, "Tom"));
+                    var expected = new HashMap<>(data);
+                    expected.putAll(new ElementDataTransformService().buildPayload(group("data", nicknames.toArray(BaseFormElement[]::new)), values));
+                    ReviewEdit edit = update -> correct(update, id, "Tom");
+                    assertSavedAfterRounds(data, expected, fields, edit);
+                    assertSavedAfterRounds(data, expected, fields, edit, nothing, nothing);
+                    assertSavedAfterRounds(data, expected, fields, nothing, edit, nothing);
+                    if (fields.contains(list)) {
+                        // An empty row adds no value, but it can be the place before one.
+                        ReviewEdit addRow = update -> editedRows(update, "list").add(newRow());
+                        assertSavedAfterRounds(data, expected, fields, update -> {
+                            edit.apply(update);
+                            addRow.apply(update);
+                        });
+                        assertSavedAfterRounds(data, expected, fields, edit, addRow, nothing);
+                        assertSavedAfterRounds(data, expected, fields, addRow, edit, nothing);
+                    }
+                }
+            }
         }
     }
 

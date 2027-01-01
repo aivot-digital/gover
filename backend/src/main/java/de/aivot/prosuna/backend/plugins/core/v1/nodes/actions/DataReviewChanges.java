@@ -850,6 +850,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         /** A data key with an index, for example {@code people[2].name}, adds the records up to this index. */
         private void addFurtherRecords() {
             var known = all.rows().stream().flatMap(rows -> rows.records().stream().map(record -> append(rows.array(), record))).collect(Collectors.toCollection(HashSet::new));
+            var further = new ArrayList<Rows>();
             for (var cell : all.cells()) {
                 var start = start(cell.internal());
                 // Until the decision, a computed value adds nothing.
@@ -866,9 +867,11 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                         records.add(start.recordAt(array, records.size()));
                     }
                     records.add(record);
-                    all.rows().add(new Rows(array, cell.label(), records, stored, step == cell.path().size() - 1, cell.isComputed(), cell.internal()));
+                    further.add(new Rows(array, cell.label(), records, stored, step == cell.path().size() - 1, cell.isComputed(), cell.internal()));
                 }
             }
+            // Their names tell that these records have to keep their places, see Plan#removeEmptyValues.
+            all.rows().addAll(0, further);
         }
 
         /** People must see everything that the decision changes in reviewed data, and nobody shows them the internal information. */
@@ -1109,7 +1112,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
 
         /**
          * Removes new single values that stayed empty. Until the decision, somebody can still fill them. A value keeps its place
-         * as long as another one follows and a row shows it together with a record of another array.
+         * as long as another one follows that a data key with an index added, for example {@code names[2]}, or if another one
+         * follows and a row shows it together with a record of another array.
          */
         private void removeEmptyValues() {
             var emptyValues = new HashSet<List<Object>>();
@@ -1133,7 +1137,9 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             }
             for (var array : scalars) {
                 var order = new ArrayList<>(records(array));
-                order.removeIf(record -> emptyValues.contains(append(array, record)) && !needed.contains(append(array, record)));
+                var lastByIndex = IntStream.range(0, order.size()).filter(place -> order.get(place).toString().startsWith("+") && !emptyValues.contains(append(array, order.get(place)))).max().orElse(-1);
+                var placed = Set.copyOf(order.subList(0, lastByIndex + 1));
+                order.removeIf(record -> emptyValues.contains(append(array, record)) && !placed.contains(record) && !needed.contains(append(array, record)));
                 while (!order.isEmpty() && emptyValues.contains(append(array, order.getLast()))) {
                     order.removeLast();
                 }
