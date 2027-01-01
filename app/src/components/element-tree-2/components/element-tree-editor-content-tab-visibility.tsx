@@ -19,6 +19,7 @@ import {copyToClipboardText} from '../../../utils/copy-to-clipboard';
 import {AnyElement} from '../../../models/elements/any-element';
 import {useElementTreeContext} from '../element-tree-context';
 import {useElementTreeEditorContext} from './element-tree-editor-context';
+import {useCopiedElementFunction} from './use-copied-element-function';
 import {ElementDisplayContext} from '../../../data/element-type/element-child-options';
 
 const exampleVisibilityCode = `(function(){
@@ -45,6 +46,7 @@ export function ElementTreeEditorContentTabVisibility<T extends AnyElement>() {
         startLegacyMigration,
     } = useElementTreeEditorContext<T>();
     const codeTypeHints = useElementCodeTypeHints();
+    const copiedFunctionProps = useCopiedElementFunction('visibility');
 
     const {
         visibility: _visibility,
@@ -80,6 +82,7 @@ export function ElementTreeEditorContentTabVisibility<T extends AnyElement>() {
     return (
         <>
             <BaseCodeTab
+                {...copiedFunctionProps}
                 functionToolbarRef={visibility.type === 'NoCode' || visibility.type === 'Javascript' && editable ? setToolbarContainer : undefined}
                 label="Sichtbarkeit"
                 description="Hier können Sie die Sichtbarkeit des Elements dynamisch bestimmen. Dies ist besonders nützlich, wenn die Sichtbarkeit des Elements von den Nutzereingaben abhängt oder wenn Sie eine komplexe Logik implementieren möchten."

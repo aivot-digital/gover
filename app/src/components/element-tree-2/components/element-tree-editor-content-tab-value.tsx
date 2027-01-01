@@ -17,6 +17,7 @@ import {copyToClipboardText} from '../../../utils/copy-to-clipboard';
 import {BaseInputElement} from '../../../models/elements/form/base-input-element';
 import {useElementTreeContext} from '../element-tree-context';
 import {useElementTreeEditorContext} from './element-tree-editor-context';
+import {useCopiedElementFunction} from './use-copied-element-function';
 import {ElementDisplayContext} from '../../../data/element-type/element-child-options';
 
 const exampleValueCode = `(function(){
@@ -41,6 +42,7 @@ export function ElementTreeEditorContentTabValue() {
         parents,
     } = useElementTreeEditorContext<BaseInputElement<any>>();
     const codeTypeHints = useElementCodeTypeHints();
+    const copiedFunctionProps = useCopiedElementFunction('value');
 
     const {
         value: _value,
@@ -75,6 +77,7 @@ export function ElementTreeEditorContentTabValue() {
     return (
         <>
             <BaseCodeTab
+                {...copiedFunctionProps}
                 functionToolbarRef={value.type === 'NoCode' || value.type === 'Javascript' && editable ? setToolbarContainer : undefined}
                 label="Dynamischer Wert"
                 description="Hier können Sie einen dynamischen Wert für das Element definieren. Dieser Wert wird in der Anzeige des Elements verwendet und kann von den Nutzereingaben abhängen."

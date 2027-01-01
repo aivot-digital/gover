@@ -107,6 +107,7 @@ export function PresetEditPage() {
     const [authoredElementValues, setAuthoredElementValues] = useState<AuthoredElementValues>({});
     const [derivedData, setDerivedData] = useState<DerivedRuntimeElementData>(createDerivedRuntimeElementData());
     const [openAddSectionSignal, setOpenAddSectionSignal] = useState(0);
+    const [clearCopiedFunctionSignal, setClearCopiedFunctionSignal] = useState(0);
     const rootStructureActions = useMemo(() => ({
         canAddAtRoot: presetVersion?.status === FormStatus.Drafted && canUpdatePreset,
         openAddAtRootDialog: () => {
@@ -289,6 +290,8 @@ export function PresetEditPage() {
             })
             .catch((err) => {
                 console.error(err);
+                // The copied function may already be adapted to option values that were not saved.
+                setClearCopiedFunctionSignal((prev) => prev + 1);
                 dispatch(isLockVersionConflictError(err) ? showLockConflictSnackbar(err.message) : showErrorSnackbar('Vorlage konnte nicht gespeichert werden'));
             })
             .finally(() => {
@@ -541,7 +544,9 @@ export function PresetEditPage() {
                                         overflow: 'hidden',
                                     }}
                                 >
+                                    {/* A copied function refers to elements of its own version, so another preset or version starts a new tree. */}
                                     <ElementTree
+                                        key={`${presetVersion.presetKey}-${presetVersion.version}`}
                                         value={presetVersion.rootElement}
                                         onChange={(p) => {
                                             handlePatch({
@@ -551,6 +556,7 @@ export function PresetEditPage() {
                                         }}
                                         editable={presetVersion.status == FormStatus.Drafted && canUpdatePreset}
                                         openRootAddElementSignal={openAddSectionSignal}
+                                        clearCopiedFunctionSignal={clearCopiedFunctionSignal}
                                         displayContext={ElementDisplayContext.CustomerFacing}
                                         allowElementIdEditing={false}
                                     />

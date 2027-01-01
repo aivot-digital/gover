@@ -4,8 +4,10 @@ import {NoCodeOperand} from '../../../models/functions/no-code-expression';
 import {NoCodeOperatorDetailsDTO} from '../../../models/dtos/no-code-operator-details-dto';
 import {ElementType} from '../../../data/element-type/element-type';
 import {generateElementWithDefaultValues} from '../../../utils/generate-element-with-default-values';
+import {type AnyElement} from '../../../models/elements/any-element';
 import {FormLayoutElement} from '../../../models/elements/form-layout-element';
-import {elementNoCodeFunctions, validateNoCode} from './validate-no-code';
+import {noCodeEditorElements} from './no-code-editor-elements';
+import {elementNoCodeFunctions, findUnavailableElementIds, validateNoCode} from './validate-no-code';
 
 const operator: NoCodeOperatorDetailsDTO = {
     identifier: 'equals',
@@ -273,5 +275,28 @@ describe('validateNoCode', () => {
         };
         expect(elementNoCodeFunctions(element).map(({section}) => section))
             .toEqual(['visibility', 'value', 'validation']);
+    });
+});
+
+describe('findUnavailableElementIds', () => {
+    it('collects nested references and visibility checks of elements outside the scope', () => {
+        const known = {...generateElementWithDefaultValues(ElementType.Text), id: 'known'} as AnyElement;
+        const root = {...generateElementWithDefaultValues(ElementType.GroupLayout), id: 'root', children: [known]} as AnyElement;
+        const isVisible = (id: string): NoCodeOperand => ({
+            type: 'NoCodeExpression',
+            operatorIdentifier: 'is-visible',
+            operands: [{type: 'NoCodeStaticValue', value: id}],
+        });
+        const expression: NoCodeOperand = {
+            type: 'NoCodeExpression',
+            operatorIdentifier: 'or',
+            operands: [
+                {type: 'NoCodeReference', elementId: 'known'}, {type: 'NoCodeReference', elementId: 'missing'}, {type: 'NoCodeReference', elementId: null},
+                isVisible('known'), isVisible('hidden'), null,
+            ],
+        };
+
+        expect(findUnavailableElementIds(expression, noCodeEditorElements([root]))).toEqual(['missing', 'hidden']);
+        expect(findUnavailableElementIds(null, [])).toEqual([]);
     });
 });

@@ -4,7 +4,8 @@ import {isAnyElementWithChildren} from '../models/elements/any-element-with-chil
 import {type ConditionSet} from '../models/functions/conditions/condition-set';
 import {isAnyInputElement} from '../models/elements/form/input/any-input-element';
 import {generateComponentTitle} from './generate-component-title';
-import {isNoCodeExpression, isNoCodeReference, NoCodeOperand} from '../models/functions/no-code-expression';
+import {isNoCodeExpression, isNoCodeReference, isNoCodeStaticValue, NoCodeOperand} from '../models/functions/no-code-expression';
+import {readsFormElementState} from '../modules/nocode/utils/no-code-options';
 
 export function cloneElement<T extends AnyElement>(element: T, skipSuffix?: boolean): T {
     const {
@@ -54,7 +55,7 @@ function deepCloneElement<T extends AnyElement>(
     };
 }
 
-function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
+export function fixNoCodeReferences<T extends AnyElement>(element: T, idMap: IdMap): T {
     let fixedElement = {
         ...element,
     };
@@ -144,7 +145,14 @@ function fixConditionSetReferences(cs: ConditionSet, idMap: IdMap): ConditionSet
     };
 }
 
-function fixNoCodeOperandReferences(no: NoCodeOperand, idMap: IdMap): NoCodeOperand {
+function fixNoCodeOperandReferences(no: NoCodeOperand, idMap: IdMap, isElementId = false): NoCodeOperand {
+    if (isElementId && isNoCodeStaticValue(no) && no.value != null && Object.hasOwn(idMap, no.value)) {
+        return {
+            ...no,
+            value: idMap[no.value],
+        };
+    }
+
     if (isNoCodeReference(no)) {
         return {
             ...no,
@@ -153,10 +161,12 @@ function fixNoCodeOperandReferences(no: NoCodeOperand, idMap: IdMap): NoCodeOper
     }
 
     if (isNoCodeExpression(no)) {
+        // Visibility checks store the ID of their element as a fixed first value, not as a reference.
+        const namesElement = readsFormElementState(no.operatorIdentifier);
         return {
             ...no,
             operands: no.operands != null
-                ? no.operands.map((o) => o != null ? fixNoCodeOperandReferences(o, idMap) : o)
+                ? no.operands.map((o, index) => o != null ? fixNoCodeOperandReferences(o, idMap, namesElement && index === 0) : o)
                 : undefined,
         };
     }

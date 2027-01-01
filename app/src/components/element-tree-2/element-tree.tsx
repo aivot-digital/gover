@@ -29,6 +29,7 @@ import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {useElementConfigurationErrors} from '../../modules/elements/hooks/use-element-configuration-errors';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
+import {type CopiedElementFunction} from './components/use-copied-element-function';
 import {findOptionValueChanges, replaceOptionValues} from '../../modules/nocode/utils/option-value-changes';
 import {useConfirm} from '../../providers/confirm-provider';
 
@@ -43,6 +44,8 @@ export interface ElementTreeProps<T extends AnyElement> {
     highlightElementSignal?: number;
     onHoveredElementIdChange?: (elementId: string | null) => void;
     openRootAddElementSignal?: number;
+    /** Changes whenever the host restores another state of the tree, because a copied function may not fit its option values. */
+    clearCopiedFunctionSignal?: number;
     identityMappingInformation?: IdentityConfigElementSlotWithProviders[];
     panelDraft?: ElementPanelDraft | null;
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
@@ -74,6 +77,7 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
         highlightElementSignal,
         onHoveredElementIdChange,
         openRootAddElementSignal,
+        clearCopiedFunctionSignal,
         identityMappingInformation,
         panelDraft,
         onPanelDraftChange,
@@ -97,6 +101,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     // Creation provenance is editor-only: an empty destinationKey alone cannot distinguish a new field from
     // an intentionally unmapped or imported one. Applying a field ends its automatic naming phase.
     const [newElements, setNewElements] = useState({rootId: value.id, ids: new Set<string>()});
+    const [copiedFunction, setCopiedFunction] = useState<CopiedElementFunction | null>(null);
+    useEffect(() => setCopiedFunction(null), [clearCopiedFunctionSignal]);
     const [showSearch, setShowSearch] = useState(false);
     const [search, setSearch] = useState('');
     const [currentSearchResultIndex, setCurrentSearchResultIndex] = useState(0);
@@ -201,9 +207,18 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
     };
 
     const applyEdit = (updated: T) => {
-        const edited = adaptNoCode.current ? replaceOptionValues(updated, findOptionValueChanges(value, updated)).tree : updated;
+        const changes = adaptNoCode.current ? findOptionValueChanges(value, updated) : null;
         adaptNoCode.current = false;
-        onChange(edited);
+        if (changes == null) {
+            onChange(updated);
+            return;
+        }
+        // Pasting a function copied before this edit would bring the old values back.
+        setCopiedFunction((copied) => copied && {
+            ...copied,
+            element: replaceOptionValues(copied.element as AnyElement, changes).tree as CopiedElementFunction['element'],
+        });
+        onChange(replaceOptionValues(updated, changes).tree);
     };
 
     const handleScrollToElement = useCallback((elementPath: string) => {
@@ -600,6 +615,8 @@ export function ElementTree<T extends AnyElement>(props: ElementTreeProps<T>) {
                                 applyEdit(result.tree);
                                 return true;
                             },
+                            copiedFunction: copiedFunction,
+                            onCopyFunction: setCopiedFunction,
                             confirmOptionValueChanges,
                             editable: editable,
                             parentModalZIndex: parentModalZIndex,

@@ -8,6 +8,7 @@ import {IdentityConfigElementSlotWithProviders} from '../../models/elements/form
 import {type ElementPanelDraft} from './element-panel-draft';
 import {type ElementConfigurationErrors} from '../../modules/elements/elements-api-service';
 import {type ProcessNodeDefinitionMetadata} from '../../modules/process/entities/process-node-definition-metadata';
+import {type CopiedElementFunction} from './components/use-copied-element-function';
 
 export interface ElementTreeDragItem {
     id: string;
@@ -47,6 +48,8 @@ export interface ElementTreeContextType {
     panelDraft?: ElementPanelDraft | null;
     onPanelDraftChange?: (draft: ElementPanelDraft | null, reason?: 'normalize' | 'structure') => void;
     applyPanelDraft?: (draft: ElementPanelDraft, element: AnyElement) => boolean;
+    copiedFunction?: CopiedElementFunction | null;
+    onCopyFunction?: (copied: CopiedElementFunction) => void;
     /**
      * Asks whether No-Code follows changed option values. The answer applies to the next edit of the tree. Resolves to false
      * if the edit must not be applied, because the question was dismissed.

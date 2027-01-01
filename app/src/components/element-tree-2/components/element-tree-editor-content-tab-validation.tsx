@@ -24,6 +24,7 @@ import {copyToClipboardText} from '../../../utils/copy-to-clipboard';
 import {BaseInputElement} from '../../../models/elements/form/base-input-element';
 import {useElementTreeContext} from '../element-tree-context';
 import {useElementTreeEditorContext} from './element-tree-editor-context';
+import {useCopiedElementFunction} from './use-copied-element-function';
 import {ElementDisplayContext} from '../../../data/element-type/element-child-options';
 
 const exampleValidationCode = `(function(){
@@ -52,6 +53,7 @@ export function ElementTreeEditorContentTabValidation() {
         startLegacyMigration,
     } = useElementTreeEditorContext<BaseInputElement<any>>();
     const codeTypeHints = useElementCodeTypeHints();
+    const copiedFunctionProps = useCopiedElementFunction('validation');
 
     const {
         validation: _validation,
@@ -94,6 +96,7 @@ export function ElementTreeEditorContentTabValidation() {
     return (
         <>
             <BaseCodeTab
+                {...copiedFunctionProps}
                 functionToolbarRef={validation.type === 'Javascript' && editable ? setToolbarContainer : undefined}
                 label="Validierung"
                 description="Hier können Sie die Validierung des Elements konfigurieren. Hierzu definieren Sie die Regeln, die das Element erfüllen muss, um als valide/gültig zu gelten."
