@@ -5,6 +5,7 @@ import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.configs.DefaultStorageProcessAttachmentsSystemConfigDefinition;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -36,6 +38,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -113,6 +116,8 @@ class ProcessInstanceAttachmentServiceTest {
                 .thenReturn(new StorageDocument("/proc-7/42/attachments/file.pdf", "file.pdf", 4L, StorageItemMetadata.empty()));
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        when(processInstanceRepository.lockAccessById(42L)).thenReturn(Optional.of(42L));
+        when(attachmentRepository.findTaskStatus(9L)).thenReturn(Optional.of(ProcessTaskStatus.Running));
     }
 
     @ParameterizedTest
@@ -261,7 +266,10 @@ class ProcessInstanceAttachmentServiceTest {
 
         assertEquals(5, attempted.getStorageProviderId());
         assertEquals("/proc-7/42/attachments/" + attempted.getKey() + ".pdf", attempted.getStoragePathFromRoot());
-        verifyNoInteractions(attachmentRepository, eventRepository);
+        // The provider can have written the file before it failed.
+        verify(storageService).deleteDocument(5, attempted.getStoragePathFromRoot());
+        verify(attachmentRepository, never()).save(any());
+        verifyNoInteractions(eventRepository);
     }
 
     @Test
@@ -312,6 +320,49 @@ class ProcessInstanceAttachmentServiceTest {
 
         assertEquals(1234L, service.retrieve(attachment.getKey()).orElseThrow().getSizeInBytes());
         verifyNoInteractions(storageService);
+    }
+
+    /** A time in the future marks a file whose result is not accepted yet, a time in the past one that is being deleted. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, -1})
+    void retrieve_LeavesOutAttachmentsThatAreDueForDeletion(int dueInHours) throws Exception {
+        var now = Instant.now();
+        var attachment = attachment().setKey(UUID.randomUUID()).setRemovedAt(now).setDeletionDueAt(now.plus(Duration.ofHours(dueInHours)));
+        Specification<ProcessInstanceAttachmentEntity> specification = (root, query, builder) -> null;
+        when(attachmentRepository.findById(attachment.getKey())).thenReturn(Optional.of(attachment));
+        when(attachmentRepository.findOne(specification)).thenReturn(Optional.of(attachment));
+
+        assertEquals(Optional.empty(), service.retrieve(attachment.getKey()));
+        assertEquals(Optional.empty(), service.retrieve(specification));
+    }
+
+    /** An upload field can still refer to this file again until its task ends. */
+    @Test
+    void retrieve_ReturnsAnUploadThatWasOnlyRemovedFromItsField() throws Exception {
+        var attachment = attachment().setKey(UUID.randomUUID()).setRemovedAt(Instant.now());
+        when(attachmentRepository.findById(attachment.getKey())).thenReturn(Optional.of(attachment));
+
+        assertSame(attachment, service.retrieve(attachment.getKey()).orElseThrow());
+    }
+
+    @Test
+    void create_LogsTheCreationOfAStagedAttachmentWithItsPublication() throws Exception {
+        when(attachmentRepository.findTaskStatus(9L)).thenReturn(Optional.of(ProcessTaskStatus.Executing));
+
+        var staged = service.create(attachment());
+
+        assertNotNull(staged.getDeletionDueAt());
+        verifyNoInteractions(eventRepository);
+
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndDeletionDueAtAfter(eq(9L), any())).thenReturn(List.of(staged));
+        service.publishAttachmentsOfAttempt(new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L));
+
+        assertNull(staged.getRemovedAt());
+        assertNull(staged.getDeletionDueAt());
+        var eventCaptor = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(eventRepository).save(eventCaptor.capture());
+        assertEquals("Anlage erstellt", eventCaptor.getValue().getTitle());
+        assertEquals(staged.getKey(), eventCaptor.getValue().getDetails().get("attachmentKey"));
     }
 
     @Test
@@ -563,6 +614,39 @@ class ProcessInstanceAttachmentServiceTest {
 
         verify(attachmentRepository, never()).save(any());
         verifyNoInteractions(attachmentSetRepository, storageService, eventRepository, transactionManager);
+    }
+
+    @Test
+    void deleteAttachmentsOfAttempt_DeletesAllAttachmentsOfTheTaskAndItsEmptySets() throws Exception {
+        var stored = uploadedAttachment(1, 1).setFileName("Bescheid.pdf");
+        when(attachmentRepository.findAllByProcessInstanceTaskIdAndRemovedAtIsNull(9L)).thenReturn(List.of(stored));
+        mockRemovedUploads(stored);
+        var filled = new ProcessInstanceAttachmentSetEntity().setId(3);
+        var empty = new ProcessInstanceAttachmentSetEntity().setId(4);
+        when(attachmentSetRepository.findAllByProcessInstanceIdAndProcessInstanceTaskId(42L, 9L)).thenReturn(List.of(filled, empty));
+        when(attachmentRepository.existsByAttachmentSetId(3)).thenReturn(true);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteAttachmentsOfAttempt(new ProcessInstanceTaskEntity().setId(9L).setProcessInstanceId(42L));
+
+            assertNotNull(stored.getRemovedAt());
+            assertNotNull(stored.getDeletionDueAt());
+            verify(attachmentSetRepository).delete(empty);
+            verify(attachmentSetRepository, never()).delete(filled);
+            verifyNoInteractions(storageService);
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(storageService).deleteDocument(5, "/proc-7/42/attachments/uploaded-1.pdf");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        var eventCaptor = ArgumentCaptor.forClass(ProcessInstanceEventEntity.class);
+        verify(eventRepository).save(eventCaptor.capture());
+        assertEquals("Anlage zur Löschung vorgemerkt", eventCaptor.getValue().getTitle());
+        assertEquals("Die Anlage „Bescheid.pdf“ wurde zur Löschung vorgemerkt, weil das Ergebnis der Aufgabe nicht übernommen wurde.",
+                eventCaptor.getValue().getMessage());
     }
 
     private void mockRemovedUploads(ProcessInstanceAttachmentEntity removed) {

@@ -190,8 +190,11 @@ sie in die Vorgangsdaten, finden Sie die Adresse in `process-data.json`.
 die gesamte Antwort als Text übernimmt.
 
 Bei einer HTTP-Abfrage enthält `node-data.json` den Statuscode (`statusCode`).
+Unter `request` beschreibt die Datei die Anfrage ohne Inhalt und Zugangsdaten.
 Die Kopfzeilen (`headers`), der ursprüngliche Antworttext (`rawBody`) und die
-verarbeitete Antwort (`processedResponse`) fehlen in dieser Datei.
+verarbeitete Antwort (`processedResponse`) fehlen in dieser Datei. Bei einem
+Versand über FIT-Connect finden Sie unter `request` Angaben zur Einreichung,
+ebenfalls ohne Inhalt und Zugangsdaten.
 
 ### Was sollte ich vor der Weitergabe prüfen?
 

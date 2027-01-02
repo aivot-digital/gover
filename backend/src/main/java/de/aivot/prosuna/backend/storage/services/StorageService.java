@@ -30,7 +30,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
 import java.io.ByteArrayInputStream;
@@ -58,6 +60,7 @@ public class StorageService {
     private final AssetRepository assetRepository;
     private final KnownExtensionsService knownExtensionsService;
     private final AVService avService;
+    private final TransactionTemplate transaction;
     private final DataSize maxUploadTotalSize;
 
     @Autowired
@@ -68,6 +71,7 @@ public class StorageService {
                           AssetRepository assetRepository,
                           KnownExtensionsService knownExtensionsService,
                           AVService avService,
+                          PlatformTransactionManager transactionManager,
                           @Value("${spring.servlet.multipart.max-request-size}") DataSize maxUploadTotalSize) {
         this.storageProviderRepository = storageProviderRepository;
         this.storageProviderDefinitionService = storageProviderDefinitionService;
@@ -76,6 +80,9 @@ public class StorageService {
         this.assetRepository = assetRepository;
         this.knownExtensionsService = knownExtensionsService;
         this.avService = avService;
+        this.transaction = new TransactionTemplate(transactionManager);
+        // Uploads to an existing path replace each other. At REPEATABLE READ, all but one would fail after storing the file.
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.maxUploadTotalSize = maxUploadTotalSize;
     }
 
@@ -444,7 +451,10 @@ public class StorageService {
         }
     }
 
-    @Transactional
+    /**
+     * Checks a file for viruses and uploads it. Both can take minutes, so this method opens no transaction for them. The
+     * index entry and the asset are saved together afterwards, in the transaction of the caller if there is one.
+     */
     public StorageDocument storeDocument(@Nonnull Integer providerId,
                                          @Nonnull String path,
                                          @Nonnull InputStream content,
@@ -501,13 +511,15 @@ public class StorageService {
         createdDocument.setMetadata(createdDocumentFilteredMetadata);
 
         // Index the effective persisted path returned by the provider.
-        upsertDocumentIndexItem(provider, createdDocument);
-        ensureAssetForDocument(provider, createdDocument);
+        var createdPath = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
+        transaction.executeWithoutResult(status -> {
+            storageIndexItemRepository.save(createDocumentIndexItem(provider, createdDocument, createdPath));
+            ensureAssetForDocument(provider, createdPath);
+        });
 
         return createdDocument;
     }
 
-    @Transactional
     public StorageDocument storeDocument(@Nonnull Integer providerId,
                                          @Nonnull String path,
                                          @Nonnull byte[] content,
@@ -664,9 +676,15 @@ public class StorageService {
 
     private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,
                                          @Nonnull StorageDocument document) throws ResponseException {
-        var normalizedPath = normalizeInputDocumentPath(document.getPathFromRoot());
+        storageIndexItemRepository.save(
+                createDocumentIndexItem(provider, document, normalizeInputDocumentPath(document.getPathFromRoot())));
+    }
 
-        var indexItem = new StorageIndexItemEntity(
+    @Nonnull
+    private StorageIndexItemEntity createDocumentIndexItem(@Nonnull StorageProviderEntity provider,
+                                                           @Nonnull StorageDocument document,
+                                                           @Nonnull String normalizedPath) {
+        return new StorageIndexItemEntity(
                 provider.getId(),
                 provider.getType(),
                 normalizedPath,
@@ -681,16 +699,14 @@ public class StorageService {
                 Instant.now(),
                 Instant.now()
         );
-        storageIndexItemRepository.save(indexItem);
     }
 
     private void ensureAssetForDocument(@Nonnull StorageProviderEntity provider,
-                                        @Nonnull StorageDocument document) throws ResponseException {
+                                        @Nonnull String normalizedPath) {
         if (provider.getType() != StorageProviderType.Assets) {
             return;
         }
 
-        var normalizedPath = normalizeInputDocumentPath(document.getPathFromRoot());
         var asset = assetRepository
                 .findByStorageProviderIdAndStoragePathFromRoot(provider.getId(), normalizedPath)
                 .orElseGet(() -> new AssetEntity()

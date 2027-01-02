@@ -45,6 +45,7 @@ public class HttpService {
     private static final int MAX_RESPONSE_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
 
     private final HttpClientSettings settings;
+    private final GuardedHttpClient redirectingClient;
     private final RestClient httpClient;
     private final RestClient httpClientWithoutRedirects;
 
@@ -55,12 +56,13 @@ public class HttpService {
 
     protected HttpService(@Nonnull HttpClientSettings settings) {
         this.settings = settings;
-        this.httpClient = restClient(jdkClient(settings, true));
+        this.redirectingClient = jdkClient(settings, true);
+        this.httpClient = restClient(redirectingClient);
         this.httpClientWithoutRedirects = restClient(jdkClient(settings, false));
     }
 
     @Nonnull
-    private static HttpClient jdkClient(@Nonnull HttpClientSettings settings, boolean followRedirects) {
+    private static GuardedHttpClient jdkClient(@Nonnull HttpClientSettings settings, boolean followRedirects) {
         var builder = new JdkHttpClientBuilder().withCustomizer(client -> client.version(HttpClient.Version.HTTP_1_1));
         // The request factory applies the read timeout, which the client does not know.
         var transportSettings = settings.withReadTimeout(null).withRedirects(HttpRedirects.DONT_FOLLOW);
@@ -388,7 +390,8 @@ public class HttpService {
      *
      * @param clientCertificate the key material for servers that require a client certificate (mutual TLS), or
      *                          {@code null}
-     * @param followRedirects   {@code false} for requests with a client certificate or secrets in headers. When a
+     * @param onRedirect        runs before each redirect is followed, so the caller knows that a server has already
+     *                          answered. {@code null} for requests with a client certificate or secrets in headers. When a
      *                          redirect leads to another origin, {@link GuardedHttpClient} drops only the standard
      *                          headers for credentials and would send everything else there. Without following, the
      *                          redirect is the response.
@@ -401,15 +404,15 @@ public class HttpService {
                                           @Nullable HttpServiceHeaders headers,
                                           long maxResponseBytes,
                                           @Nullable SslBundle clientCertificate,
-                                          boolean followRedirects) throws HttpConnectionException {
+                                          @Nullable Runnable onRedirect) throws HttpConnectionException {
         if (clientCertificate == null) {
-            var client = followRedirects ? httpClient : httpClientWithoutRedirects;
+            var client = onRedirect == null ? httpClientWithoutRedirects : restClient(redirectingClient.onRedirect(onRedirect));
             return exchangeWithinLimit(client, method, uri, body, headers, maxResponseBytes);
         }
 
         // The JDK client takes its key material when it is built, so a client certificate needs a client of its own.
         // shortcut: one client per call; cache clients per certificate if calls with certificates become frequent.
-        try (var certificateClient = jdkClient(settings.withSslBundle(clientCertificate), followRedirects)) {
+        try (var certificateClient = jdkClient(settings.withSslBundle(clientCertificate), onRedirect != null).onRedirect(onRedirect)) {
             return exchangeWithinLimit(restClient(certificateClient), method, uri, body, headers, maxResponseBytes);
         }
     }

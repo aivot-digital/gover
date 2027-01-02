@@ -1,9 +1,11 @@
 package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.filters.ProcessInstanceAttachmentFilter;
+import de.aivot.prosuna.backend.process.filters.ProcessInstanceAttachmentSetFilter;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +15,8 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.json.JsonMapper;
@@ -143,6 +147,34 @@ class ProcessInstanceAttachmentRepositoryTest {
         assertEquals("Kim Müller", mapper.valueToTree(lock).get("intervention").get("actor").asString());
         assertTrue(mapper.valueToTree(unlock).hasNonNull("intervention"));
         assertFalse(mapper.valueToTree(trigger).has("intervention"));
+    }
+
+    /** Otherwise, staff see the file name of a response before it is accepted, or after it was discarded. */
+    @Test
+    void setReadsLeaveOutSetsWhoseFilesAreAllStagedOrBeingDeleted() throws ResponseException {
+        sql("drop table if exists process_instance_attachment_sets");
+        sql("create table process_instance_attachment_sets (id int primary key, name varchar, data_key varchar, process_instance_id bigint, process_instance_task_id bigint)");
+        sql("insert into process_instance_attachment_sets select x, 'Set ' || x, 'files', case when x = 8 then 43 else 42 end, null from system_range(3, 8)");
+        // Set 5 only holds a staged file, set 6 a removed upload that its running task can restore. Sets 7 and 8 are empty.
+        sql("""
+                insert into process_instance_attachments (key, attachment_set_id, removed_at, deletion_due_at) values
+                    ('%s', 5, '2026-10-28 08:00:00+00', '2999-01-01 00:00:00+00'), ('%s', 6, '2026-10-28 08:00:00+00', null)
+                """.formatted(UUID.randomUUID(), UUID.randomUUID()));
+        var service = new ProcessInstanceAttachmentSetService(new JpaRepositoryFactory(em)
+                .getRepository(ProcessInstanceAttachmentSetRepository.class));
+
+        var page = service.list(PageRequest.of(0, 2, Sort.by("id")), ProcessInstanceAttachmentSetFilter.create().setProcessInstanceId(42L));
+
+        assertEquals(List.of(3, 4), page.map(ProcessInstanceAttachmentSetEntity::getId).getContent());
+        assertEquals(4, page.getTotalElements());
+        assertEquals(List.of(3, 4, 6, 7, 8), service.list(PageRequest.of(0, 10, Sort.by("id")), null)
+                .map(ProcessInstanceAttachmentSetEntity::getId).getContent());
+        assertTrue(service.retrieve(4).isPresent());
+        assertTrue(service.retrieve(5).isEmpty());
+        assertTrue(service.retrieve(7).isPresent());
+
+        sql("update process_instance_attachments set removed_at = null, deletion_due_at = null where attachment_set_id = 5");
+        assertTrue(service.retrieve(5).isPresent());
     }
 
     @Test

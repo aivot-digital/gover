@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.http.client.FilteredHostException;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.core.io.ByteArrayResource;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -164,17 +167,61 @@ class AuthoredTargetHttpServiceTest {
 
         var response = get(service, "/other-origin", HttpServiceHeaders.create().withAuthorizationBearer("geheim"), true);
 
-        // The JDK client drops the header, which the HTTP process element relies on for basic and bearer credentials.
+        // The client drops the header, which the HTTP process element relies on for basic and bearer credentials.
         assertEquals(200, response.getStatusCode().value());
         assertEquals(2, requests.get());
         assertEquals(Map.of(), receivedHeaders);
+    }
+
+    /** The rules of the JDK client, which followed the redirects before. */
+    @ParameterizedTest
+    @CsvSource({
+            "POST, 301, GET, ''", "POST, 302, GET, ''", "POST, 303, GET, ''", "POST, 307, POST, Inhalt", "POST, 308, POST, Inhalt",
+            "PUT, 301, PUT, Inhalt", "PUT, 302, PUT, Inhalt", "PUT, 303, GET, ''", "PUT, 307, PUT, Inhalt",
+    })
+    void request_ShouldFollowRedirectsLikeTheJdkClient(String method, int status, String nextMethod, String nextBody) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        server.createContext("/moved", exchange -> {
+            exchange.getResponseHeaders().add("Location", "target");
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.createContext("/target", exchange -> {
+            received.add(exchange.getRequestMethod());
+            received.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            received.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, 200, "ok".getBytes(StandardCharsets.UTF_8), false);
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        var response = service.request(HttpMethod.valueOf(method), uri("/moved"), "Inhalt",
+                HttpServiceHeaders.create().withAuthorizationBearer("geheim"), LIMIT, null, requests::incrementAndGet);
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals(List.of(nextMethod, nextBody, "Bearer geheim"), received);
+        assertEquals(2, requests.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/loop, 5", "ftp://127.0.0.1/, 1"})
+    void request_ShouldReturnARedirectThatItDoesNotFollow(String location, int expectedRequests) throws Exception {
+        server.createContext("/loop", exchange -> {
+            requests.incrementAndGet();
+            exchange.getResponseHeaders().add("Location", location);
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        assertEquals(302, get(service, "/loop").getStatusCode().value());
+        assertEquals(expectedRequests, requests.get());
     }
 
     /** The body takes a while to prepare, and the task of the element ends meanwhile. */
     @Test
     void request_ShouldNotSendAnythingIfTheTaskEndsWhileTheRequestIsPrepared() throws Exception {
         var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.0/8"), List.of()));
-        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/ok");
+        var uri = uri("/ok");
         var ended = new AtomicBoolean();
         var body = new ByteArrayResource("Akte".getBytes(StandardCharsets.UTF_8)) {
             @Override
@@ -185,9 +232,9 @@ class AuthoredTargetHttpServiceTest {
         };
         List<Executable> calls = List.of(
                 () -> service.request(HttpMethod.POST, uri, body, null),
-                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, true),
-                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, false),
-                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, SslBundle.of(null), true),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, () -> {}),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, null, null),
+                () -> service.request(HttpMethod.POST, uri, body, null, LIMIT, SslBundle.of(null), () -> {}),
                 () -> service.postMultipart(uri, new MultipartUtils.MultipartBodyPublisher().addPart("files", "akte.txt", "Akte")),
                 () -> service.get(uri),
                 () -> service.post(uri, "Akte"),
@@ -214,12 +261,13 @@ class AuthoredTargetHttpServiceTest {
     @Test
     void request_ShouldNotFollowARedirectAfterTheTaskHasEnded() {
         var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.0/8"), List.of()));
-        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/other-origin");
+        var uri = uri("/other-origin");
+        var redirects = new AtomicInteger();
         List<Executable> calls = List.of(
                 () -> service.get(uri),
                 () -> service.post(uri, "Akte"),
-                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, null, true),
-                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, SslBundle.of(null), true));
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, null, redirects::incrementAndGet),
+                () -> service.request(HttpMethod.PUT, uri, "Akte", null, LIMIT, SslBundle.of(null), redirects::incrementAndGet));
         for (var call : calls) {
             requests.set(0);
             var checks = new AtomicInteger();
@@ -232,6 +280,27 @@ class AuthoredTargetHttpServiceTest {
             }
             assertEquals(1, requests.get());
         }
+        // The caller learns that the first server has answered, although the next request was refused.
+        assertEquals(2, redirects.get());
+    }
+
+    /** The limit protects the memory, and nothing keeps the body of a redirect that is followed. */
+    @Test
+    void request_ShouldApplyTheLimitOnlyToTheResponseItReturns() throws Exception {
+        server.createContext("/moved", exchange -> {
+            exchange.getResponseHeaders().add("Location", exchange.getRequestURI().getQuery());
+            respond(exchange, 302, new byte[(int) LIMIT * 2], false);
+        });
+        var service = new AuthoredTargetHttpService(properties(List.of("127.0.0.1"), List.of()));
+
+        assertArrayEquals("ok".getBytes(StandardCharsets.UTF_8), get(service, "/moved?/ok").getBody());
+        assertEquals(2, requests.get());
+        assertThrows(HttpResponseTooLargeException.class, () -> get(service, "/moved?/large"));
+        assertThrows(HttpResponseTooLargeException.class, () -> get(service, "/moved?/ok", null, false));
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
     }
 
     private ResponseEntity<byte[]> get(HttpService service, String path) throws HttpConnectionException {
@@ -242,8 +311,7 @@ class AuthoredTargetHttpServiceTest {
                                        String path,
                                        HttpServiceHeaders headers,
                                        boolean followRedirects) throws HttpConnectionException {
-        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
-        return service.request(HttpMethod.GET, uri, null, headers, LIMIT, null, followRedirects);
+        return service.request(HttpMethod.GET, uri(path), null, headers, LIMIT, null, followRedirects ? () -> {} : null);
     }
 
     private void respond(HttpExchange exchange, int status, byte[] body, boolean chunked) throws IOException {

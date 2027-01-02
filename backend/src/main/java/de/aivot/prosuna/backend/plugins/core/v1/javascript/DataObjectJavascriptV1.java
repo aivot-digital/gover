@@ -88,7 +88,7 @@ public class DataObjectJavascriptV1 implements JavascriptFunctionProvider {
 
                 Ein Feldfilter vergleicht den Wert eines Feldes mit „eq“ (gleich) oder „ne“ (ungleich). Passt kein Datenobjekt, liefert die Abfrage eine leere Liste. Bei einem ungültigen Feldfilter oder einem unbekannten Datenmodell endet sie mit einer Fehlermeldung.
 
-                In der Konfiguration von KI-Elementen können Datenobjekte nur gelesen werden. Erstellen und aktualisieren Sie Datenobjekte dafür in einem vorherigen Prozesselement.
+                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-, HTTP- und FIT-Connect-Elementen, können Datenobjekte nur gelesen werden. Erstellen und aktualisieren Sie Datenobjekte dafür in einem vorherigen Prozesselement.
                 """;
     }
 

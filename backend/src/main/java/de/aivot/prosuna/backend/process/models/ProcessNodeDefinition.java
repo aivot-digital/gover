@@ -66,15 +66,19 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * terminate the instance. The element therefore must
      * <ul>
      *     <li>be automatic and complete with a {@link ProcessNodeExecutionResultTaskCompleted},</li>
-     *     <li>limit the duration of its external calls,</li>
+     *     <li>limit the duration of its external calls, including the time a client spends on repetitions,</li>
      *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
      *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
-     *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
-     *     once and remains if the execution is interrupted,</li>
-     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}. Requests that
-     *     only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch} instead.</li>
+     *     <li>change the instance only through its result and attachments. Everything it stores itself is committed at
+     *     once and remains if the execution fails. Only attachments and attachment sets with the ID of its task are
+     *     deleted if its result is not used,</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}, or with
+     *     {@link ProcessNodeExecutionInitContext#runExternalCall} if its client blocks until the answer arrives.
+     *     Requests that only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch}
+     *     instead.</li>
      * </ul>
-     * An interrupted execution is never repeated automatically, because its external effects are unknown.
+     * Scripts in its configuration can only read data. An interrupted execution is never repeated automatically,
+     * because its external effects are unknown.
      */
     default boolean runsOutsideTransaction() {
         return false;

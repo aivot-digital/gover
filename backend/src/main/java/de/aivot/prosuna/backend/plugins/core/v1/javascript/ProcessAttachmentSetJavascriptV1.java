@@ -84,7 +84,7 @@ public class ProcessAttachmentSetJavascriptV1 implements JavascriptFunctionProvi
 
                 Dateiinhalte können als Base64-Daten oder als Zeichenkette übergeben werden. Für jede Anlage wird ein Dateiname angegeben; die Funktion liefert anschließend Informationen zur gespeicherten Anlage zurück.
 
-                In der Konfiguration von KI-Elementen können Anlagensätze nicht geändert werden. Legen Sie die Dateien dafür in einem vorherigen Prozesselement an.
+                In der Konfiguration von Prozesselementen, die auf einen externen Dienst warten, zum Beispiel KI-, HTTP- und FIT-Connect-Elementen, können Anlagensätze nicht geändert werden. Legen Sie die Dateien dafür in einem vorherigen Prozesselement an.
                 """;
     }
 

@@ -74,14 +74,17 @@ public class ProcessInstanceAttachmentEntity {
 
     /**
      * When the upload field of a task view stopped referencing this attachment. Flagged attachments are hidden from
-     * lists, process data and steps, and they are due for deletion when their task ends.
+     * lists, process data and steps, and they are due for deletion when their task ends. An element that runs outside
+     * a transaction stores its attachments flagged and due in the future; accepting its result clears both fields.
      */
     @Nullable
     private Instant removedAt;
 
     /**
      * When the task of this flagged attachment ended. The row is kept until its file is deleted from storage, so a
-     * failed deletion can be retried; a due attachment is never restored.
+     * failed deletion can be retried; a due attachment is never restored. A time in the future marks an attachment
+     * whose attempt has not ended yet, so it is deleted even if nothing ever decides about it. In both cases the
+     * attachment cannot be read by its key either.
      */
     @Nullable
     private Instant deletionDueAt;

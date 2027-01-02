@@ -567,15 +567,18 @@ async function fetchHistory(processId: number, processInstanceId: number, initia
         } catch {
             // A failed event request must not hide the task or its stored execution summary.
         }
+        const failureEvent = failureEvents.get(task.id)?.event ?? null;
+        // The error message above the events already shows this one, so the list and its total leave it out.
+        const listedEvents = (eventPage?.content ?? []).filter(event => event.id !== failureEvent?.id);
         return {
             ...task, node, nodeDefinition,
-            taskEvents: (eventPage?.content ?? []).map(event => ({...event,
+            taskEvents: listedEvents.map(event => ({...event,
                 fromPreviousAttempt: event.processInstanceTaskId !== task.id,
             })).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp) || left.id - right.id),
             eventsComplete: eventPage != null && eventPage.page.totalElements === eventPage.content.length,
-            eventCount: eventPage?.page.totalElements ?? 0,
+            eventCount: eventPage == null ? 0 : eventPage.page.totalElements - (eventPage.content.length - listedEvents.length),
             eventsLoadFailed: eventPage == null,
-            failureEvent: failureEvents.get(task.id)?.event ?? null,
+            failureEvent,
             failureLoadFailed: failureEvents.get(task.id)?.loadFailed ?? false,
             previousProcessData: task.previousProcessInstanceTaskId == null ? {} : getTaskProcessData(tasksById.get(task.previousProcessInstanceTaskId)),
         };

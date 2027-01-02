@@ -790,7 +790,7 @@ public class ProcessNodeExecutionResultHandler {
         processInstanceTaskRepository.save(task);
     }
 
-    private void handlePaymentRequested(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context) {
+    private void handlePaymentRequested(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context) throws ProcessNodeExecutionException {
         context.processInstanceTask.setStatus(ProcessTaskStatus.AwaitingPayment);
         assignAndSaveDataLayersAndStatusOverride(context, false);
 
@@ -1605,12 +1605,13 @@ public class ProcessNodeExecutionResultHandler {
     }
 
     private void assignAndSaveDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context,
-                                                          boolean applyOutputMappings) {
+                                                          boolean applyOutputMappings) throws ProcessNodeExecutionException {
         applyDataLayersAndStatusOverride(context, applyOutputMappings);
         processInstanceTaskRepository.save(context.processInstanceTask);
     }
 
-    private void applyDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context, boolean applyOutputMappings) {
+    private void applyDataLayersAndStatusOverride(@Nonnull HandlerContext<?, ?> context,
+                                                  boolean applyOutputMappings) throws ProcessNodeExecutionException {
         var newRuntimeData = ExecutionSummaryMarkdown.preserveMetadata(
                 context.processInstanceTask.getRuntimeData(), context.result.getRuntimeData());
         TaskAssignmentSelection.preserve(context.processInstanceTask.getRuntimeData(), newRuntimeData);
@@ -1655,7 +1656,7 @@ public class ProcessNodeExecutionResultHandler {
     private static <NodeConfig> Map<String, Object> applyOutputMappings(@Nonnull ProcessNodeDefinition<NodeConfig> provider,
                                                                         @Nonnull Map<String, String> outputMappings,
                                                                         @Nonnull Map<String, Object> nodeData,
-                                                                        @Nonnull Map<String, Object> processData) {
+                                                                        @Nonnull Map<String, Object> processData) throws ProcessNodeExecutionExceptionInvalidConfiguration {
         // Nested writes would otherwise change the stored data of earlier tasks, the initial payload, the node data or
         // other wildcard matches. Every destination therefore gets its own copy.
         var executionData = new ProcessExecutionData()
@@ -1692,10 +1693,12 @@ public class ProcessNodeExecutionResultHandler {
                     );
                 }
             } catch (IllegalArgumentException | IllegalStateException e) {
-                throw new IllegalStateException(
-                        "Die Datenzuordnung „%s“ für den Ausgangswert „%s“ ist ungültig: %s"
-                                .formatted(targetFieldPath, nodeProviderOutput.key(), e.getMessage()),
-                        e
+                throw new ProcessNodeExecutionExceptionInvalidConfiguration(
+                        e,
+                        "Die Datenzuordnung „%s“ für den Ausgangswert „%s“ ist ungültig: %s",
+                        targetFieldPath,
+                        nodeProviderOutput.key(),
+                        e.getMessage()
                 );
             }
         }

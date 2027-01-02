@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.repositories;
 
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.models.ProcessAttachmentSizeProjection;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.LockModeType;
@@ -9,6 +10,8 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -17,12 +20,15 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ProcessInstanceAttachmentRepository extends JpaRepository<ProcessInstanceAttachmentEntity, UUID>, JpaSpecificationExecutor<ProcessInstanceAttachmentEntity> {
+    /** Waits for the instance lock like {@link ProcessInstanceAttachmentSetRepository#save}. */
+    @Nonnull
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    <S extends ProcessInstanceAttachmentEntity> S save(@Nonnull S entity);
+
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceId(Long processInstanceId);
 
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndRemovedAtIsNull(Long processInstanceId);
-
-    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceIdAndFileName(Long processInstanceId,
-                                                                                 String fileName);
 
     @Nonnull
     @Query("""
@@ -40,7 +46,15 @@ public interface ProcessInstanceAttachmentRepository extends JpaRepository<Proce
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndAttachmentSetIdIn(Long processInstanceTaskId,
                                                                                             Collection<Integer> attachmentSetIds);
 
+    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNull(Long processInstanceTaskId);
+
     List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndRemovedAtIsNotNullAndDeletionDueAtIsNull(Long processInstanceTaskId);
+
+    List<ProcessInstanceAttachmentEntity> findAllByProcessInstanceTaskIdAndDeletionDueAtAfter(Long processInstanceTaskId, Instant now);
+
+    @Nonnull
+    @Query("SELECT task.status FROM ProcessInstanceTaskEntity task WHERE task.id = :taskId")
+    Optional<ProcessTaskStatus> findTaskStatus(@Nonnull @Param("taskId") Long taskId);
 
     List<ProcessInstanceAttachmentEntity> findTop100ByDeletionDueAtLessThanOrderByDeletionDueAtAsc(Instant deletionDueBefore);
 

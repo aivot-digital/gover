@@ -58,6 +58,8 @@ public final class GuardedHttpClient extends HttpClient {
     private final Supplier<HttpClient> transports;
     private final boolean followRedirects;
     private final HttpClient shared;
+    @Nullable
+    private final Runnable onRedirect;
 
     /**
      * @param transports      creates clients of the JDK that use HTTP/1.1 and neither follow redirects nor answer a request
@@ -65,12 +67,27 @@ public final class GuardedHttpClient extends HttpClient {
      * @param followRedirects whether to follow redirects like {@link Redirect#NORMAL}
      */
     public GuardedHttpClient(@Nonnull Supplier<HttpClient> transports, boolean followRedirects) {
-        this.transports = transports;
-        this.followRedirects = followRedirects;
-        shared = transports.get();
+        this(transports, followRedirects, transports.get(), null);
         if (shared.version() != Version.HTTP_1_1 || shared.followRedirects() != Redirect.NEVER || shared.authenticator().isPresent()) {
             throw new IllegalArgumentException("The transport would send further requests by itself");
         }
+    }
+
+    private GuardedHttpClient(@Nonnull Supplier<HttpClient> transports, boolean followRedirects, @Nonnull HttpClient shared,
+                              @Nullable Runnable onRedirect) {
+        this.transports = transports;
+        this.followRedirects = followRedirects;
+        this.shared = shared;
+        this.onRedirect = onRedirect;
+    }
+
+    /**
+     * The same client, but it runs the action before it follows a redirect, also if the next request is then refused. The
+     * caller learns this way that a server has already answered.
+     */
+    @Nonnull
+    public GuardedHttpClient onRedirect(@Nullable Runnable action) {
+        return new GuardedHttpClient(transports, followRedirects, shared, action);
     }
 
     @Override
@@ -156,6 +173,7 @@ public final class GuardedHttpClient extends HttpClient {
                     // The check can take a while, but this thread belongs to the transport.
                     Thread.ofVirtual().name("http-redirect").start(() -> {
                         try {
+                            if (onRedirect != null) onRedirect.run();
                             send(target, redirects + 1);
                         } catch (Throwable exception) {
                             completeExceptionally(exception);

@@ -187,8 +187,11 @@ you can find the address in `process-data.json`. You can see changes to it in
 text.
 
 For HTTP requests, `node-data.json` includes the status code (`statusCode`).
-This file omits the response headers (`headers`), the original response text
-(`rawBody`) and the processed response (`processedResponse`).
+Under `request`, the file describes the request without its content and
+credentials. This file omits the response headers (`headers`), the original
+response text (`rawBody`) and the processed response (`processedResponse`).
+For submissions via FIT-Connect, `request` describes the submission, also
+without its content and credentials.
 
 ### What should I check before sharing the package?
 

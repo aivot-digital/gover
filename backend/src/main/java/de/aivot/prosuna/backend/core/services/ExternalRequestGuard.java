@@ -4,10 +4,11 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.FutureTask;
-import java.util.function.BooleanSupplier;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Keeps an element that runs without a transaction from sending requests after its task has ended. Its scripts and
@@ -38,7 +39,7 @@ import java.util.function.BooleanSupplier;
  * <p>Requests outside such an element, e.g. of scripts in forms, are sent without a check.
  */
 public final class ExternalRequestGuard {
-    private static final Gate OPEN = new Gate(null, () -> false);
+    private static final Gate OPEN = new Gate(null, null);
     // The element is configured and prepared on a single thread, including its scripts and templates.
     private static final ThreadLocal<Gate> GATE = ThreadLocal.withInitial(() -> OPEN);
     // Another thread holds the lock for this one meanwhile, so a nested dispatch would wait for it forever.
@@ -51,7 +52,7 @@ public final class ExternalRequestGuard {
     @Nonnull
     public static Scope startWith(@Nonnull Starter starter) {
         var scope = new Scope(starter);
-        GATE.set(new Gate(scope, () -> false));
+        GATE.set(new Gate(scope, null));
         return scope;
     }
 
@@ -80,18 +81,31 @@ public final class ExternalRequestGuard {
      */
     @Nonnull
     public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call) {
+        return new Call<>(call, null);
+    }
+
+    /**
+     * Like {@link #task(Request)}, but cancels the task once the call has taken longer than the limit. That does not
+     * depend on a thread that waits for the answer. Waiting for the check of a request does not count: it can take as long
+     * as another action holds the lock on the instance, and nothing is sent meanwhile.
+     */
+    @Nonnull
+    public static <T, E extends Exception> FutureTask<T> task(@Nonnull Request<T, E> call, @Nonnull Duration limit) {
+        return new Call<>(call, limit);
+    }
+
+    /**
+     * Sends a request without a check, because it only finishes or undoes one that was already sent, e.g. deletes the file
+     * of a discarded upload. The end of the task must not prevent it.
+     */
+    public static <T, E extends Exception> T followUp(@Nonnull Request<T, E> request) throws E {
         var gate = gate();
-        return new FutureTask<>(call::send) {
-            @Override
-            public void run() {
-                GATE.set(new Gate(gate.scope, () -> isDone() || gate.abandoned.getAsBoolean()));
-                try {
-                    super.run();
-                } finally {
-                    GATE.remove();
-                }
-            }
-        };
+        GATE.set(OPEN);
+        try {
+            return request.send();
+        } finally {
+            GATE.set(gate);
+        }
     }
 
     /** Reports a refused request again, because scripts can hide the exception or turn it into another error. */
@@ -111,14 +125,64 @@ public final class ExternalRequestGuard {
         T send() throws E;
     }
 
+    private static final class Call<T> extends FutureTask<T> {
+        private final Gate creator = gate();
+        private long remainingNanos;
+        private long resumedAt;
+        @Nullable
+        private CompletableFuture<Void> timer;
+
+        private Call(@Nonnull Request<T, ?> call, @Nullable Duration limit) {
+            super(call::send);
+            remainingNanos = limit == null ? Long.MAX_VALUE : limit.toNanos();
+        }
+
+        @Override
+        public void run() {
+            GATE.set(new Gate(creator.scope, this));
+            resume();
+            try {
+                super.run();
+            } finally {
+                GATE.remove();
+            }
+        }
+
+        @Override
+        protected void done() {
+            pause();
+        }
+
+        private boolean isAbandoned() {
+            return isDone() || creator.isAbandoned();
+        }
+
+        private synchronized void resume() {
+            if (remainingNanos == Long.MAX_VALUE || timer != null || isDone()) return;
+            resumedAt = System.nanoTime();
+            timer = new CompletableFuture<Void>().orTimeout(remainingNanos, TimeUnit.NANOSECONDS);
+            timer.whenComplete((ignored, timeout) -> {
+                if (timeout != null) cancel(true);
+            });
+        }
+
+        private synchronized void pause() {
+            if (timer == null) return;
+            timer.complete(null);
+            timer = null;
+            remainingNanos -= System.nanoTime() - resumedAt;
+        }
+    }
+
     public static final class Gate {
         @Nullable
         private final Scope scope;
-        private final BooleanSupplier abandoned;
+        @Nullable
+        private final Call<?> call;
 
-        private Gate(@Nullable Scope scope, @Nonnull BooleanSupplier abandoned) {
+        private Gate(@Nullable Scope scope, @Nullable Call<?> call) {
             this.scope = scope;
-            this.abandoned = abandoned;
+            this.call = call;
         }
 
         /** Whether nothing is ever refused here, so a transport may repeat and redirect requests by itself. */
@@ -163,16 +227,23 @@ public final class ExternalRequestGuard {
         }
 
         private <T, E extends Exception> T handOver(@Nonnull Request<T, E> handoff) throws E {
-            if (abandoned.getAsBoolean()) throw new RefusedException();
+            if (isAbandoned()) throw new RefusedException();
             return handoff.send();
         }
 
-        private static boolean isAllowed(@Nonnull CompletableFuture<Boolean> allowed) {
+        private boolean isAbandoned() {
+            return call != null && call.isAbandoned();
+        }
+
+        private boolean isAllowed(@Nonnull CompletableFuture<Boolean> allowed) {
+            if (call != null) call.pause();
             try {
                 return allowed.join();
             } catch (CompletionException exception) {
                 if (exception.getCause() instanceof RuntimeException failure) throw failure;
                 throw exception;
+            } finally {
+                if (call != null) call.resume();
             }
         }
     }

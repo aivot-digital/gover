@@ -10,11 +10,16 @@ import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -126,10 +131,10 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
      *
      * <p>Every call and every repetition of it must go through this method. Prepare the client and the request first. The
      * call must only hand the request to its transport, e.g. with {@code HttpClient.sendAsync}, and leave waiting for the
-     * answer to the element. The rules for the transport are described at {@link ExternalRequestGuard}. A client that
-     * follows them itself but blocks until the answer arrives needs a thread of its own, which the call starts with an
-     * {@link ExternalRequestGuard#task}. Requests that only prepare the call, e.g. to convert an attachment, go through
-     * {@link ExternalRequestGuard#dispatch} or a client that uses it. This stores no element data.
+     * answer to the element. The rules for the transport are described at {@link ExternalRequestGuard}. Use
+     * {@link #runExternalCall} for a client that follows them itself but blocks until the answer arrives. Requests that only
+     * prepare the call, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch} or a client that
+     * uses it. This stores no element data.
      *
      * <p>Elements that run within the transaction cannot store anything early, so this only starts the call for them.
      */
@@ -138,6 +143,48 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
         var started = new AtomicReference<T>();
         externalCallStarter.start(nodeData, () -> started.set(call.get()));
         return Objects.requireNonNull(started.get());
+    }
+
+    /**
+     * Runs an external call whose client blocks until the answer arrives. The call starts like with
+     * {@link #startExternalCall}, but on a thread of its own, so this thread waits without holding the instance lock.
+     * The exceptions of the call are passed on unchanged.
+     *
+     * <p>Put requests that belong together, e.g. a transfer and the query of its status, into one call. Otherwise staff
+     * can end the task between them.
+     *
+     * @param step  what staff see while the call runs
+     * @param limit how long the call may take. It must exceed the limits of the client, because it only covers what they
+     *              leave out. Waiting for the instance lock before a request does not count, reporting the step neither
+     *              shortens nor extends it
+     * @throws TimeoutException     if the limit has expired. The client is interrupted and cannot send further requests. The
+     *                              target system can still complete the last one, so the message must ask staff to check
+     *                              this before a repetition.
+     *                              {@link ProcessHistoryExecutionNotices#DETAILS} keeps it visible after a restart
+     * @throws InterruptedException if this thread was interrupted, e.g. at shutdown. The same applies to the call
+     */
+    @Nullable
+    public <T, E extends Exception> T runExternalCall(@Nonnull Map<String, Object> nodeData,
+                                                      @Nonnull ProcessTaskExecutionStep step,
+                                                      @Nonnull Duration limit,
+                                                      @Nonnull ExternalRequestGuard.Request<T, E> call)
+            throws E, ProcessNodeExecutionException, InterruptedException, TimeoutException {
+        var answer = ExternalRequestGuard.task(call, limit);
+        startExternalCall(nodeData, () -> Thread.ofVirtual().name("external-call").start(answer));
+        reportStep(step);
+        try {
+            return answer.get();
+        } catch (CancellationException exception) {
+            throw new TimeoutException();
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof Error error) throw error;
+            @SuppressWarnings("unchecked") // The call throws nothing else.
+            var failure = (E) exception.getCause();
+            throw failure;
+        } finally {
+            // Interrupts the client if it is still waiting.
+            answer.cancel(true);
+        }
     }
 
     /**
