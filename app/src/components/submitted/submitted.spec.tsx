@@ -449,6 +449,54 @@ describe('Submitted', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    it.each([
+        {receipt: true, outcome: 'fails'}, {receipt: true, outcome: 'takes too long'},
+        {receipt: false, outcome: 'fails'}, {receipt: false, outcome: 'takes too long'},
+    ])('keeps asking not to pay again if the next check $outcome (earlier receipt: $receipt)', async ({receipt, outcome}) => {
+        vi.useFakeTimers();
+        const status = createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment);
+        status.tasks![0]!.paymentReconciliationRequired = true;
+        if (receipt) {
+            status.tasks!.push({
+                accessKey: 'paid-task-access-key',
+                status: ProcessTaskStatus.Restarted,
+                statusOverride: '',
+                paymentConfirmationAvailable: true,
+            });
+        }
+        const getStatus = vi.spyOn(CustomerTaskViewApiService.prototype, 'getInstanceStatus').mockResolvedValueOnce(status);
+        render(<Submitted startedProcessAccessKey="process-key" caseNumber="2026-0042" paymentRequired
+            formElement={{children: []} as unknown as FormLayoutElement} processSlug="process" formSlug="form" processVersion={1}/>);
+        const check = async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Status erneut prüfen'}));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        };
+        const expectNoPayment = () => {
+            expect(screen.getByText('Bitte bezahlen Sie nicht erneut')).toBeVisible();
+            expect(screen.queryByText('Die Zahlung wurde bestätigt.')).not.toBeInTheDocument();
+            expect(screen.queryByText(/zur Zahlung wechseln|ob für diese Übermittlung eine Zahlung/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('link', {name: 'Zur Zahlung'})).not.toBeInTheDocument();
+            expect(screen.queryAllByRole('button', {name: /Zahlungsbestätigung/})).toHaveLength(receipt ? 1 : 0);
+        };
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expectNoPayment();
+
+        if (outcome === 'fails') getStatus.mockRejectedValueOnce({status: 503, message: 'Unavailable', displayableToUser: false});
+        else getStatus.mockReturnValueOnce(new Promise(() => {}));
+        await check();
+        expectNoPayment();
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        expect(screen.getByText(outcome === 'fails' ? 'Status nicht verfügbar' : 'Die Vorbereitung dauert länger')).toBeVisible();
+        expectNoPayment();
+
+        status.tasks![0]!.paymentReconciliationRequired = false;
+        status.tasks![0]!.status = ProcessTaskStatus.Completed;
+        getStatus.mockResolvedValueOnce(status);
+        await check();
+        expect(screen.queryByText('Bitte bezahlen Sie nicht erneut')).not.toBeInTheDocument();
+        expect(screen.getByText(receipt ? 'Die Zahlung wurde bestätigt.' : 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.')).toBeVisible();
+    });
+
     it.each([true, false])('finds the replacement of a failed attempt with paymentRequired=%s', async (paymentRequired) => {
         const replacement = createStatusResponse(ProcessInstanceStatus.Running, ProcessTaskStatus.AwaitingPayment);
         replacement.tasks![0]!.accessKey = 'new-task';
