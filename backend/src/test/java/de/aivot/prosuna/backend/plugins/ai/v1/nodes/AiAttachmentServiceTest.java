@@ -161,6 +161,28 @@ class AiAttachmentServiceTest {
     }
 
     @Test
+    void reportsEachAttachmentTheWaitingTimeAndTheProcessingOfTheAnswer() throws Exception {
+        select(file("a.txt", "A".getBytes(UTF_8)), file("b.txt", "B".getBytes(UTF_8)));
+        f.reply("OK");
+        node.init(f.context(config));
+        assertEquals(List.of("PreparingAttachments 1/2", "PreparingAttachments 2/2", "WaitingForAiProvider", "ProcessingResponse"), f.steps);
+    }
+
+    /** Reporting a step waits for the instance lock, so staff may terminate the instance meanwhile. */
+    @Test
+    void sendsNothingIfTheTaskEndsWhileAStepIsReported() throws Exception {
+        select(file("a.txt", "A".getBytes(UTF_8)));
+        f.reply("OK");
+        var ended = new ProcessNodeExecutionExceptionTaskConflict("Aufgabe beendet", "Aufgabe beendet");
+        assertSame(ended, assertThrows(ProcessNodeExecutionExceptionTaskConflict.class, () -> node.init(f.context(config, (nodeData, call) -> {
+            if (!f.steps.isEmpty()) throw ended;
+            call.run();
+        }))));
+        assertEquals(List.of("PreparingAttachments 1/1"), f.steps);
+        verify(f.http, never()).sendAsync(any(), any());
+    }
+
+    @Test
     void numbersSetsWithTheSameKeyInCreationOrderAndPreservesFileOrderWithinEachSet() throws Exception {
         when(f.sets.findAllByProcessInstanceIdAndDataKey(99L, "docs")).thenReturn(List.of(
                 new ProcessInstanceAttachmentSetEntity().setId(33), new ProcessInstanceAttachmentSetEntity().setId(17)));

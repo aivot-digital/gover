@@ -74,6 +74,11 @@ public class AiProcessDataTransformationActionNodeV1 implements ProcessNodeDefin
         return new ProcessNodeExecutionType[]{ProcessNodeExecutionType.Automatic};
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public String getName() {
@@ -214,7 +219,6 @@ public class AiProcessDataTransformationActionNodeV1 implements ProcessNodeDefin
         data.put(OUTPUT_RESULT, result);
         data.put(OUTPUT_TOP_LEVEL_KEYS, List.copyOf(result.keySet()));
         return ProcessNodeExecutionResultTaskCompleted.of(SUCCESS_PORT)
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData())
                 .setNodeData(data);
     }
 

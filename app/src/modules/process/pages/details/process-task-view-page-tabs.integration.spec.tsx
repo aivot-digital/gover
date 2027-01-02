@@ -15,14 +15,14 @@ import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {ProcessInstanceTaskApiService} from '../../services/process-instance-task-api-service';
 import {ProcessTaskViewPage, type ProcessTaskDetailsPageItem} from './process-task-view-page';
 
-const staff = vi.hoisted(() => ({refresh: () => {}}));
+const staff = vi.hoisted(() => ({refresh: () => {}, recheck: {enabled: false, onRecheck: () => {}}}));
 vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
     useStaffEvent: ({onEvent}: {onEvent: () => void}) => { staff.refresh = onEvent; },
+    useStaffRecheck: (options: typeof staff.recheck) => { staff.recheck = options; },
 }));
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
 }));
-vi.mock('../../../../components/generic-page-header/generic-page-header', () => ({GenericPageHeader: () => null}));
 vi.mock('../../../search/hooks/use-record-recent-search-item', () => ({useRecordRecentSearchItem: () => {}}));
 vi.mock('../../../../hooks/use-api', () => {
     const api = {};
@@ -109,6 +109,55 @@ describe('Task edit tab availability', () => {
         getDetails.mockResolvedValue({...details, instance: {...instance, status: ProcessInstanceStatus.Running}});
         await act(async () => staff.refresh());
         expect(getEditTab()).toHaveAttribute('aria-disabled', 'false');
+    });
+
+    /** The event about the end of an execution can get lost together with the backend that ran it. */
+    it('rechecks the task while it is executing and stops once it has ended', async () => {
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        expect(staff.recheck.enabled).toBe(true);
+        await act(async () => staff.recheck.onRecheck());
+        expect(getDetails).toHaveBeenCalledTimes(2);
+        expect(staff.recheck.enabled).toBe(true);
+
+        getDetails.mockResolvedValue({...details, task: {...details.task, status: ProcessTaskStatus.Failed}});
+        await act(async () => staff.recheck.onRecheck());
+        expect(getDetails).toHaveBeenCalledTimes(3);
+        expect(staff.recheck.enabled).toBe(false);
+    });
+
+    it('stops rechecking and shows no outdated status once the task no longer exists', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+        getDetails.mockRejectedValueOnce({status: 404, message: 'Missing', displayableToUser: false});
+
+        await act(async () => staff.recheck.onRecheck());
+
+        expect(screen.getByRole('heading', {name: 'Aufgabe nicht gefunden'})).toBeInTheDocument();
+        expect(screen.queryByText('Wird ausgeführt')).not.toBeInTheDocument();
+        expect(staff.recheck.enabled).toBe(false);
+
+        getDetails.mockResolvedValue(details);
+        await act(async () => staff.refresh());
+        expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+        expect(staff.recheck.enabled).toBe(true);
+    });
+
+    it('keeps the task and rechecks it after a temporary failure', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        getDetails.mockRejectedValue({status: 503, message: 'Unavailable', displayableToUser: false});
+        vi.useFakeTimers();
+        try {
+            await act(async () => staff.recheck.onRecheck());
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(getDetails).toHaveBeenCalledTimes(5);
+            expect(screen.getByRole('alert')).toHaveTextContent('Aktualisierung fehlgeschlagen');
+            expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+            expect(staff.recheck.enabled).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('honors denied access even if the parallel permission request failed first', async () => {

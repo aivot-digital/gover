@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.services.instanceexport;
 
 import com.fasterxml.jackson.annotation.JsonGetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
@@ -30,7 +31,7 @@ record ExportSnapshot(@Nonnull Instance instance, @Nonnull List<Step> history, @
 
     record Event(long id, @Nullable Long taskId, @Nullable Long restartForTaskId, @Nonnull Instant timestamp,
                  @Nonnull ProcessNodeExecutionLogLevel level, boolean technical, boolean audit, boolean historyRelevant,
-                 boolean manual, @Nonnull String title, @Nullable String message,
+                 boolean manual, @JsonIgnore boolean executionNotice, @Nonnull String title, @Nullable String message,
                  @Nullable String actorId, @Nullable String actor, @Nullable String representedUserId,
                  @Nullable String representedUser, @Nullable String concernedUserId, @Nullable String concernedIdentityId) {}
 

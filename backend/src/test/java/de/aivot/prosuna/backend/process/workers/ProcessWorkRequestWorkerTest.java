@@ -4,9 +4,11 @@ import de.aivot.prosuna.backend.core.services.BusinessTime;
 import de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessWorkRequestEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
+import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.ProcessTaskHandoffInvitation;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
@@ -23,6 +25,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionListener;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.amqp.autoconfigure.RabbitAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.LifecycleAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.support.DefaultLifecycleProcessor;
 import org.hibernate.exception.JDBCConnectionException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
@@ -39,6 +51,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -104,7 +118,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
 
         assertEquals(1, workRuns("Transition", "success"));
@@ -117,7 +131,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).delete(any());
     }
 
@@ -143,7 +157,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -156,7 +170,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).delete(any());
     }
 
@@ -168,7 +182,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -193,7 +207,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -223,7 +237,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -246,7 +260,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests, never()).deleteById(any());
     }
 
@@ -373,7 +387,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
         assertEquals(1, workRuns("HandoffInvitation", "discarded"));
     }
@@ -387,7 +401,7 @@ class ProcessWorkRequestWorkerTest {
 
         worker.consume(10L);
 
-        verifyNoInteractions(processWorker);
+        verify(processWorker, never()).workOnNodeLocked(any());
         verify(requests).delete(request);
     }
 
@@ -610,6 +624,53 @@ class ProcessWorkRequestWorkerTest {
     }
 
     @Test
+    void elementsOutsideTransactionsAreHandedToTheirOwnConsumers() {
+        var request = stored(ProcessWorkRequestEntity.start(1L, now));
+        when(processWorker.runsOutsideTransaction(request)).thenReturn(true);
+        when(requestService.publishExecution(10L)).thenReturn(true);
+
+        worker.consume(10L);
+
+        verify(processWorker, never()).workOnNodeLocked(any());
+        verify(requests, never()).delete(any());
+        verify(requests, never()).releaseDispatch(anyLong());
+        assertEquals(1, workRuns("Start", "forwarded"));
+
+        worker.consumeExecution(10L);
+        verify(processWorker).workOnNodeLocked(any());
+    }
+
+    @Test
+    void requestThatCannotBeHandedOverIsPublishedAgainByTheNextDispatch() {
+        var request = stored(ProcessWorkRequestEntity.start(1L, now));
+        when(processWorker.runsOutsideTransaction(request)).thenReturn(true);
+
+        worker.consume(10L);
+
+        verify(requests).releaseDispatch(10L);
+        assertEquals(1, workRuns("Start", "retry"));
+    }
+
+    @Test
+    void failedReportOfRunningElementsDoesNotEndTheirTasks() {
+        var task = new ProcessInstanceTaskEntity().setId(7L);
+        var pending = new ProcessWorker.PendingExecution<>(instance, task, mock(ProcessNodeEntity.class), mock(ProcessNodeDefinition.class));
+        stored(ProcessWorkRequestEntity.start(1L, now));
+        doReturn(pending).when(processWorker).workOnNodeLocked(any());
+        doThrow(new QueryTimeoutException("database busy")).when(tasks).renewExecutionHeartbeats(List.of(7L), now);
+        doAnswer(call -> {
+            assertThrows(QueryTimeoutException.class, worker::checkExecutions);
+            return null;
+        }).when(processWorker).runExecution(pending);
+
+        worker.consumeExecution(10L);
+
+        verify(processWorker).runExecution(pending);
+        verify(tasks, never()).findInterruptedExecutionIds(any());
+        verify(processWorker, never()).failInterruptedExecution(any(), any());
+    }
+
+    @Test
     void requestsOfPausedTasksAreHeld() {
         assertEquals(List.of(ProcessTaskStatus.Paused), ProcessWorkRequestWorker.HELD_TASK_STATUSES);
     }
@@ -647,6 +708,44 @@ class ProcessWorkRequestWorkerTest {
             return null;
         }).when(requests).delete(request);
         return request;
+    }
+
+    /** Spring would otherwise close the database connections while a running element still has to store its outcome. */
+    @Test
+    void shutdownWaitsForTheListenersLongerThanForOtherParts() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(LifecycleAutoConfiguration.class, RabbitAutoConfiguration.class))
+                .withUserConfiguration(SlowListener.class)
+                .withPropertyValues("spring.lifecycle.timeout-per-shutdown-phase=50ms")
+                .run(context -> {
+                    var listener = context.getBean(SlowListener.class);
+                    context.close();
+                    assertTrue(listener.stopped.get());
+                });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class SlowListener implements SmartLifecycle {
+        private final AtomicBoolean stopped = new AtomicBoolean();
+
+        @Bean
+        static SmartInitializingSingleton shutdownPhase(DefaultLifecycleProcessor lifecycle, RabbitListenerEndpointRegistry listeners) {
+            return ProcessWorkRequestWorker.processExecutionShutdownPhase(lifecycle, listeners, Duration.ZERO);
+        }
+
+        @Override
+        public void stop(Runnable callback) {
+            Thread.ofVirtual().start(() -> {
+                LockSupport.parkNanos(Duration.ofMillis(500).toNanos());
+                stopped.set(true);
+                callback.run();
+            });
+        }
+
+        @Override public void start() {}
+        @Override public void stop() {}
+        @Override public boolean isRunning() { return !stopped.get(); }
+        @Override public int getPhase() { return new RabbitListenerEndpointRegistry().getPhase(); }
     }
 
     private ProcessTaskHandoffInvitation invitation() {

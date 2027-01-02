@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedOkHttpInterceptor;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
@@ -48,6 +50,9 @@ final class S3Client {
     /**
      * Creates the HTTP client for the MinIO client of a storage provider. It hands a failed connection on in a form
      * the MinIO client passes through unchanged, so that this client can report the whole failure.
+     * <p>
+     * One call of the MinIO client can send several requests, for example to look up the region of the bucket first, and
+     * it sends them on threads of its own. The last interceptor checks each of them, also each repetition.
      */
     @Nonnull
     static OkHttpClient newHttpClient() {
@@ -59,8 +64,12 @@ final class S3Client {
                         return chain.proceed(chain.request());
                     } catch (IOException e) {
                         throw new FailedExchange(e);
+                    } catch (RuntimeException e) {
+                        // The HTTP client only hands an IOException on to the caller. Others end its thread.
+                        throw new FailedExchange(new IOException(e));
                     }
                 })
+                .addInterceptor(new GuardedOkHttpInterceptor())
                 .build();
     }
 
@@ -126,6 +135,8 @@ final class S3Client {
     /** Returns the failed connection an exception of the MinIO client stands for, or {@code null} if it is none. */
     @Nullable
     private static ConnectionFailedException asConnectionFailure(@Nonnull IllegalStateException exception) {
+        // A request that was not sent because its task has ended is no failure of the connection.
+        ExternalRequestGuard.requireNoneRefused();
         if (exception.getCause() instanceof FailedExchange exchange) {
             return new ConnectionFailedException(exchange.failure);
         }

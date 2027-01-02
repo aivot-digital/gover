@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -932,11 +933,12 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
         WebDavClient(@Nonnull String username,
                      @Nonnull String password,
                      @Nonnull HttpServiceProperties httpServiceProperties) {
-            this.httpClient = HttpClient
+            var connectTimeout = Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds());
+            this.httpClient = new GuardedHttpClient(() -> HttpClient
                     .newBuilder()
-                    .connectTimeout(Duration.ofSeconds(httpServiceProperties.getConnectionTimeoutSeconds()))
+                    .connectTimeout(connectTimeout)
                     .version(HttpClient.Version.HTTP_1_1)
-                    .build();
+                    .build(), false);
             this.authorizationHeader = createBasicAuthorizationHeader(username, password);
             this.readTimeout = Duration.ofSeconds(httpServiceProperties.getReadTimeoutSeconds());
         }

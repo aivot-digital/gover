@@ -187,8 +187,9 @@ class UserPurgeServiceTest {
         return hadAccess;
     }
 
+    /** Automatic executions are left out, because they never have an assignee. */
     @ParameterizedTest
-    @EnumSource(ProcessTaskStatus.class)
+    @EnumSource(value = ProcessTaskStatus.class, mode = EnumSource.Mode.EXCLUDE, names = "Executing")
     void onlyUnfinishedTasksCountAsOpen(ProcessTaskStatus status) {
         sql("insert into process_instance_tasks values (1, 'gone', " + status.getDatabaseValue() + ")");
 

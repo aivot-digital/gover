@@ -30,6 +30,7 @@ import de.aivot.prosuna.backend.exceptions.ValidationException;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.enums.IdentityType;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptResult;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
@@ -534,7 +535,9 @@ public class ElementDerivationService {
             }
         } catch (Exception e) {
             logger.error(currentElement, e);
-            elementState.setError(e.getMessage()).setDerivationFailed(true);
+            elementState
+                    .setError(ScriptChangeRejectedException.isCauseOf(e) ? ScriptChangeRejectedException.MESSAGE : e.getMessage())
+                    .setDerivationFailed(true);
         }
     }
 

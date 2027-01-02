@@ -138,7 +138,9 @@ public class ProcessTaskExecutionService {
                         "Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen. Eine Bearbeitung ist nicht mehr möglich.",
                         Map.of("reason", TASK_DEADLINE_EXCEEDED_REASON)));
             }
-            if (task.getStatus().isTerminal() || processing && (instance.getStatus() != ProcessInstanceStatus.Running
+            // Automatic executions have no assignee yet and only accept their own outcome, so nothing may change them.
+            if (task.getStatus().isTerminal() || task.getStatus() == ProcessTaskStatus.Executing
+                    || processing && (instance.getStatus() != ProcessInstanceStatus.Running
                     || task.getStatus() == ProcessTaskStatus.Paused)) {
                 return new Outcome<>(null, ResponseException.conflict("Diese Aufgabe kann derzeit nicht bearbeitet werden."));
             }

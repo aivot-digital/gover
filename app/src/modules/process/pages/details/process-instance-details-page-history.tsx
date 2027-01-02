@@ -4,7 +4,7 @@ import Task from '@aivot/mui-material-symbols-400-n25-outlined/Task';
 import OpenInNew from '@aivot/mui-material-symbols-400-n25-outlined/OpenInNew';
 import {activeHistoryTaskStatuses, resolveHistoryTaskTarget} from '../../utils/process-history-navigation';
 import {getTaskProcessData} from '../../utils/process-data-comparison';
-import {isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
+import {isExecutionNotice, isManualHistoryIntervention, type TaskHistoryEvent} from '../../utils/process-history-events';
 import {ProcessHistoryEventSection} from '../../components/process-history-event-section';
 import {ProcessHistoryPagination} from '../../components/process-history-pagination';
 import {ProcessHistoryEventScope} from '../../enums/process-history-event-scope';
@@ -26,6 +26,7 @@ import KeyboardArrowDown from '@aivot/mui-material-symbols-400-n25-outlined/Keyb
 import Schedule from '@aivot/mui-material-symbols-400-n25-outlined/Schedule';
 import {Accordion, AccordionDetails, AccordionSummary} from '../../../../components/accordion/accordion';
 import {ProcessExecutionSummary} from '../../components/process-execution-summary';
+import {useStaffRecheck} from '../../../staff-events/hooks/use-staff-event';
 import {useGenericDetailsPageContext} from '../../../../components/generic-details-page/generic-details-page-context';
 import {useGenericDetailsPageEvent} from '../../../../components/generic-details-page/use-generic-details-page-event';
 import {Permission} from '../../../../data/permissions/permission';
@@ -54,7 +55,7 @@ import {formatDateTimeWithRelative} from "../../components/process-detail-values
 import {humanizeMillisecondsDuration} from "../../../../utils/duration-utils";
 import {ProcessDefinitionEdgeApiService} from '../../services/process-definition-edge-api-service';
 import {isProcessTaskEditableByStaff, ProcessTaskStatus} from '../../enums/process-task-status';
-import {getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
+import {getExecutionStepLabel, getProcessTaskStatusDisplay} from '../../utils/process-task-status-label';
 import {type IdentityDataMap} from '../../../identity/models/identity-data';
 import {isProcessInstanceFinished, isProcessInstanceBlocked, ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {
@@ -189,10 +190,38 @@ function InstanceHistory(props: InstanceHistoryProps) {
     const [expandedTaskIds, setExpandedTaskIds] = useState<Set<number>>(() => new Set());
 
     const [eventTarget, setEventTarget] = useState<{taskId: number | null} | null>(null);
-    const [dataTarget, setDataTarget] = useState<{taskId: number; kind: ProcessInstanceTaskDataKind} | null>(null);
+    const [dataTarget, setDataTarget] = useState<{
+        /** The displayed task. A replaced attempt has none if its restart has not created a new task. */
+        taskId?: number;
+        kind: ProcessInstanceTaskDataKind;
+        replacedAttempt?: ProcessInstanceTaskEntity;
+        nodeName?: string | null;
+    } | null>(null);
+    const dataSelection = useRef(0);
+    const selectData = (target: typeof dataTarget) => {
+        dataSelection.current++;
+        setDataTarget(target);
+    };
+    const showReplacedAttempt = async (attemptId: number, displayed: {taskId: number} | {nodeName?: string | null}) => {
+        // A late response must not replace a newer selection or reopen the dialog.
+        const selection = ++dataSelection.current;
+        try {
+            const replacedAttempt = await new ProcessInstanceTaskApiService().retrieve(attemptId);
+            if (selection === dataSelection.current) setDataTarget({...displayed, kind: 'element-data', replacedAttempt});
+        } catch (error) {
+            if (selection === dataSelection.current) dispatch(showApiErrorSnackbar(error, 'Die Elementdaten des vorherigen Ausführungsversuchs konnten nicht geladen werden.'));
+        }
+    };
 
     useGenericDetailsPageEvent('refresh', () => {
         setRefreshCounter(counter => counter + 1);
+    });
+
+    // Losing the backend that runs the task can also lose the event about its end.
+    const {refresh} = useGenericDetailsPageContext<ProcessInstanceDetails, undefined>();
+    useStaffRecheck({
+        enabled: result?.tasks.some(task => task.status === ProcessTaskStatus.Executing) ?? false,
+        onRecheck: () => refresh({background: true}),
     });
 
     useEffect(() => {
@@ -291,6 +320,9 @@ function InstanceHistory(props: InstanceHistoryProps) {
     }
 
     const dataTask = result.tasks.find(task => task.id === dataTarget?.taskId);
+    const shownDataTask = dataTarget?.replacedAttempt ?? dataTask;
+    const dataTaskName = dataTask == null ? dataTarget?.nodeName
+        : `${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}`;
 
     return (
         <Stack spacing={3}>
@@ -345,6 +377,9 @@ function InstanceHistory(props: InstanceHistoryProps) {
                 <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.PaymentWarnings} refreshCounter={refreshCounter}/>
             )}
 
+            <ProcessHistoryEventSection instanceId={processInstanceId} scope={ProcessHistoryEventScope.ExecutionNotices} refreshCounter={refreshCounter}
+                                        onShowAttempt={event => { if (event.processInstanceTaskId != null) void showReplacedAttempt(event.processInstanceTaskId, {nodeName: event.processNodeName}); }}/>
+
             {result.tasks.length === 0 ? (
                 <Box sx={{border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 3, textAlign: 'center'}}>
                     <Typography color="text.secondary">
@@ -368,7 +403,8 @@ function InstanceHistory(props: InstanceHistoryProps) {
                             nodeDefinition={task.nodeDefinition}
                             onRestarted={() => setRefreshCounter(counter => counter + 1)}
                             onShowEvents={() => setEventTarget({taskId: task.id})}
-                            onShowData={(kind) => setDataTarget({taskId: task.id, kind})}
+                            onShowData={(kind) => selectData({taskId: task.id, kind})}
+                            onShowReplacedAttempt={(attemptId) => showReplacedAttempt(attemptId, {taskId: task.id})}
                             expanded={expandedTaskIds.has(task.id)}
                             onExpandedChange={(expanded) => setExpandedTaskIds(previous => {
                                 const next = new Set(previous);
@@ -446,13 +482,13 @@ function InstanceHistory(props: InstanceHistoryProps) {
                     onClose={() => setEventTarget(null)}
                 />
             )}
-            {dataTarget != null && dataTask != null && (
+            {dataTarget != null && shownDataTask != null && (
                 <ProcessInstanceTaskDataDialog
-                    task={dataTask}
-                    taskLabel={`${result.page.number * result.page.size + result.tasks.indexOf(dataTask) + 1}. ${getTimelineNodeName(dataTask.node, dataTask.nodeDefinition)}`}
-                    previousProcessData={dataTask.previousProcessData}
+                    task={shownDataTask}
+                    taskLabel={[dataTaskName, dataTarget.replacedAttempt != null && `Aufgabe #${dataTarget.replacedAttempt.id}`].filter(Boolean).join(' · ')}
+                    previousProcessData={dataTask?.previousProcessData ?? null}
                     kind={dataTarget.kind}
-                    onClose={() => setDataTarget(null)}
+                    onClose={() => selectData(null)}
                 />
             )}
         </Stack>
@@ -642,6 +678,7 @@ const activeTaskNotices: Partial<Record<ProcessTaskStatus, string>> = {
     [ProcessTaskStatus.Paused]: 'Die Ausführung dieses Prozesselements ist pausiert.',
     [ProcessTaskStatus.AwaitingCustomer]: 'Dieses Prozesselement wartet auf eine Rückmeldung der zugewiesenen Person.',
     [ProcessTaskStatus.AwaitingPayment]: 'Dieses Prozesselement wartet auf die Zahlungsbestätigung.',
+    [ProcessTaskStatus.Executing]: 'Dieses Prozesselement wird derzeit automatisch ausgeführt.',
 };
 
 interface TimelineItemProps extends TimelineLabelProps {
@@ -655,6 +692,7 @@ interface TimelineItemProps extends TimelineLabelProps {
     onRestarted: () => void;
     onShowEvents: () => void;
     onShowData: (kind: ProcessInstanceTaskDataKind) => void;
+    onShowReplacedAttempt: (attemptId: number) => void;
 }
 
 function TimelineItem({
@@ -671,6 +709,7 @@ function TimelineItem({
                           onRestarted,
                           onShowEvents,
                           onShowData,
+                          onShowReplacedAttempt,
                       }: TimelineItemProps) {
     const id = useId();
     const dispatch = useAppDispatch();
@@ -695,9 +734,10 @@ function TimelineItem({
     const deadlineChipProps = getTaskDeadlineChipProps(task, now);
     const hasSummary = Boolean(task.executionSummaryMarkdown?.trim());
     const status = getProcessTaskStatusDisplay(task, identities);
+    const executionStep = getExecutionStepLabel(task);
     const activeNotice = status.identityLabel
         ? `Dieses Prozesselement wartet auf eine Rückmeldung der Identität „${status.identityLabel}“.`
-        : activeTaskNotices[task.status];
+        : executionStep == null ? activeTaskNotices[task.status] : `${activeTaskNotices[task.status]} Aktueller Schritt: ${executionStep}.`;
     const emptyNotice = eventsComplete
         ? 'Für diese Aufgabe liegen keine Zusammenfassung und keine verlaufsrelevanten Ereignisse vor.'
         : 'Für diese Aufgabe ist keine Zusammenfassung verfügbar. Ihre Ereignisse sind möglicherweise nicht vollständig geladen.';
@@ -733,6 +773,7 @@ function TimelineItem({
                     status={task.status}
                     statusOverride={task.statusOverride}
                     assignedCustomerIdentityLabel={status.identityLabel}
+                    runtimeData={task.runtimeData}
                 />
                 <TimelineLabel index={index} node={node} nodeDefinition={nodeDefinition}/>
                 {deadlineChipProps != null && (
@@ -783,6 +824,7 @@ function TimelineItem({
                                     {task.taskEvents.map(event => (
                                         <Box key={event.id} component="li" sx={{p: 1.5, '& + li': {borderTop: '1px solid', borderColor: 'divider'}}}>
                                             {isManualHistoryIntervention(event) && <Typography variant="caption" sx={{color: 'text.secondary'}}>{event.fromPreviousAttempt ? 'Manueller Eingriff · vorheriger Ausführungsversuch' : 'Manueller Eingriff'}</Typography>}
+                                            {isExecutionNotice(event) && event.fromPreviousAttempt && <Typography variant="caption" sx={{color: 'text.secondary'}}>Vorheriger Ausführungsversuch · Aufgabe #{event.processInstanceTaskId}</Typography>}
                                             <Stack direction="row" spacing={2} sx={{alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap'}}>
                                                 <Typography variant="body2" sx={{fontWeight: 600, minWidth: 0, overflowWrap: 'anywhere'}}>{event.title}</Typography>
                                                 <Typography component="time" dateTime={event.timestamp} variant="caption" color="text.secondary" sx={{flexShrink: 0}}>
@@ -790,6 +832,11 @@ function TimelineItem({
                                                 </Typography>
                                             </Stack>
                                             <Typography variant="body2" sx={{mt: 0.5, overflowWrap: 'anywhere'}}>{event.message}</Typography>
+                                            {isExecutionNotice(event) && event.fromPreviousAttempt && event.processInstanceTaskId != null && (
+                                                <Button size="small" startIcon={<DataObject/>} sx={{mt: 0.5}} onClick={() => onShowReplacedAttempt(event.processInstanceTaskId!)}>
+                                                    Elementdaten dieses Versuchs anzeigen
+                                                </Button>
+                                            )}
                                         </Box>
                                     ))}
                                 </Paper>

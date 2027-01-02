@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import com.sun.net.httpserver.HttpServer;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.GetObjectArgs;
@@ -20,19 +22,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -213,6 +221,75 @@ class S3ClientTest {
                     () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build())));
 
             assertInstanceOf(SocketTimeoutException.class, exception.getCause());
+        }
+    }
+
+    /** The library asks for the region of the bucket first and repeats a request the storage could not handle. */
+    @ParameterizedTest
+    @ValueSource(ints = {200, 503})
+    void sendsNoFurtherRequestOfACallAfterTheTaskHasEnded(int firstStatus) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var ended = new AtomicBoolean();
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.createContext("/", exchange -> {
+            received.add(exchange.getRequestURI().toString());
+            ended.set(true);
+            var body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">eu-central-1</LocationConstraint>".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(firstStatus, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        storage.start();
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (ended.get()) return false;
+            request.run();
+            return true;
+        })) {
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getAddress().getPort())
+                    .credentials("access-key", "secret-key").httpClient(S3Client.newHttpClient()).build());
+
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> client.getObject(GetObjectArgs.builder().bucket(BUCKET).object("object").build()));
+
+            assertEquals(List.of("/bucket?location="), received);
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> client.listObjects(ListObjectsArgs.builder().bucket(BUCKET).build()).iterator().hasNext());
+            assertEquals(1, received.size());
+        } finally {
+            storage.stop(0);
+        }
+    }
+
+    @Test
+    void reportsWhyTheTaskCouldNotBeChecked() throws Exception {
+        var failure = new IllegalArgumentException("The database is not available");
+        try (var storage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> { throw failure; })) {
+            var client = new S3Client(clientFor("http://127.0.0.1:" + storage.getLocalPort()));
+
+            var exception = assertThrows(S3Client.ConnectionFailedException.class,
+                    () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build()));
+
+            assertSame(failure, exception.getCause().getCause());
+        }
+    }
+
+    /** The client must behave the same within an element, although another client sends its requests there. */
+    @Test
+    void reportsConnectionsThatFailWithinAnElement() throws Exception {
+        try (var silentStorage = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> {
+                 request.run();
+                 return true;
+             })) {
+            for (var expected : Map.of(unusedPort(), ConnectException.class, silentStorage.getLocalPort(), SocketTimeoutException.class).entrySet()) {
+                var client = new S3Client(clientFor("http://127.0.0.1:" + expected.getKey()));
+
+                var exception = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(S3Client.ConnectionFailedException.class,
+                        () -> client.bucketExists(BucketExistsArgs.builder().bucket(BUCKET).build())));
+
+                assertInstanceOf(expected.getValue(), exception.getCause());
+            }
         }
     }
 

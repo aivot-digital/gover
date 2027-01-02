@@ -5,8 +5,10 @@ import de.aivot.prosuna.backend.core.models.HttpServiceHeaders;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.AuthoredTargetHttpService;
 import de.aivot.prosuna.backend.javascript.exceptions.JavascriptException;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.javascript.services.JavascriptEngine;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class HttpJavascriptPluginTest {
@@ -58,6 +62,22 @@ class HttpJavascriptPluginTest {
         } catch (Exception e) {
             fail(e);
         }
+    }
+
+    /** A POST request can change data in another system, so an element without a transaction must not repeat it. */
+    @Test
+    void rejectsOnlyPostRequestsWhileAnElementRunsOutsideATransaction() throws Exception {
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.body()).thenReturn("{}");
+        when(httpService.get(any(URI.class), any(HttpServiceHeaders.class))).thenReturn(response);
+
+        try (var jsService = new JavascriptEngine(new HttpJavascriptV1(httpService)); var ignored = ScriptChangeGuard.readOnly()) {
+            assertEquals("{}", jsService.evaluateCode(new JavascriptCode().setCode("_http_v1.get('https://example.org', {}).body;")).asString());
+            var error = assertThrows(JavascriptException.class,
+                    () -> jsService.evaluateCode(new JavascriptCode().setCode("_http_v1.post('https://example.org', '', {}).body;")));
+            assertTrue(ScriptChangeRejectedException.isCauseOf(error));
+        }
+        verify(httpService, never()).post(any(URI.class), any(), any(HttpServiceHeaders.class));
     }
 
     @ParameterizedTest

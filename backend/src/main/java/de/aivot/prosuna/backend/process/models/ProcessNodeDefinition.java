@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.enums.AssignmentPurpose;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -15,6 +16,7 @@ import de.aivot.prosuna.backend.plugin.models.PluginComponent;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.models.executionResult.*;
 import de.aivot.prosuna.backend.process.models.processContext.*;
@@ -55,6 +57,28 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      */
     @Nonnull
     ProcessNodeType getType();
+
+    /**
+     * Whether {@link #init} runs without a database transaction and without the lock on the process instance. Use this
+     * for elements that wait for external services; the default runs init in the transaction that stores its result.
+     *
+     * <p>While such an element runs, its task has the status {@link ProcessTaskStatus#Executing} and staff can lock or
+     * terminate the instance. The element therefore must
+     * <ul>
+     *     <li>be automatic and complete with a {@link ProcessNodeExecutionResultTaskCompleted},</li>
+     *     <li>limit the duration of its external calls,</li>
+     *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
+     *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
+     *     <li>change the instance only through its result; anything it stores itself, e.g. attachments, is committed at
+     *     once and remains if the execution is interrupted,</li>
+     *     <li>start every external call with {@link ProcessNodeExecutionInitContext#startExternalCall}. Requests that
+     *     only prepare it, e.g. to convert an attachment, go through {@link ExternalRequestGuard#dispatch} instead.</li>
+     * </ul>
+     * An interrupted execution is never repeated automatically, because its external effects are unknown.
+     */
+    default boolean runsOutsideTransaction() {
+        return false;
+    }
 
     /**
      * Get the fixed execution types of the process node. The returned array must not be empty or contain duplicate values. Implementations must return a new array so callers cannot

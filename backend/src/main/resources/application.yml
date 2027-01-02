@@ -254,6 +254,15 @@ prosuna:
     batch-size: "${PROSUNA_PROCESS_WORK_BATCH_SIZE:100}"
     # Consumers lock the process instance, so work on the same instance never runs concurrently.
     concurrency: "${PROSUNA_PROCESS_WORK_CONCURRENCY:4}"
+  # Automatic elements that wait for external services, e.g. AI requests, run on their own consumers without a database
+  # transaction. At shutdown they get this time to finish and to store their outcome. Elements that still run are then
+  # interrupted, and the shutdown continues without waiting for them again. If they can no longer store their failure,
+  # their tasks end like those of a crashed backend, about five minutes later. Spring limits this phase of the shutdown to
+  # five seconds more than this time, whatever spring.lifecycle.timeout-per-shutdown-phase says. These seconds are an
+  # upper bound, not time reserved for interrupted elements. The container platform must allow more time than both.
+  process-execution:
+    concurrency: "${PROSUNA_PROCESS_EXECUTION_CONCURRENCY:4}"
+    shutdown-timeout: "${PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT:PT25S}"
   # Synchronization requests of code lists and storage providers are stored in the database.
   # Requests still pending after the sweep interval are published again. A synchronization that
   # started more than the stale threshold ago is considered interrupted, e.g. by a restart, and is

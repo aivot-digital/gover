@@ -31,6 +31,7 @@ export function ProcessInstanceTaskStatusIcon(props: ProcessInstanceTaskStatusIc
                 icon = <TimerOff color="error"/>;
                 break;
             case ProcessTaskStatus.Running:
+            case ProcessTaskStatus.Executing:
                 icon = <PlayCircle color="info"/>;
                 break;
             case ProcessTaskStatus.InProgress:
