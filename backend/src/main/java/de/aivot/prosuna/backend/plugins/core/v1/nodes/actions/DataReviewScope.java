@@ -81,6 +81,13 @@ final class DataReviewScope {
         return List.copyOf(located);
     }
 
+    /** After how many steps the path of a data key reaches an array. */
+    @Nonnull
+    List<Integer> arraysIn(@Nonnull String dataKey) {
+        var segments = ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true);
+        return IntStream.range(0, segments.size()).filter(index -> segments.get(index).matches("\\*|\\d+")).map(index -> path.size() + index).boxed().toList();
+    }
+
     /**
      * The path with the index that a data key names instead of the record there, for example {@code people, [2], name}. It
      * finds the input again after another record got this index. {@link #ALL_RECORDS} stands for the rows in such a record.
@@ -172,20 +179,19 @@ final class DataReviewScope {
     }
 
     /**
-     * The arrays that the rows of a list write, and whether their records are single values. A list without its own array
-     * writes those that the fields in its rows address.
+     * The arrays that the rows of a list write. A list without its own array writes those that the fields in its rows address.
      */
     @Nonnull
-    Map<List<Object>, Boolean> arrays(@Nonnull ReplicatingContainerLayoutElement list) {
+    Map<List<Object>, Array> arrays(@Nonnull ReplicatingContainerLayoutElement list) {
         return knownRows(list).arrays();
     }
 
     @Nonnull
-    private Map<List<Object>, Boolean> findArrays(@Nonnull ReplicatingContainerLayoutElement list,
-                                                  @Nonnull Function<ReplicatingContainerLayoutElement, List<BaseFormElement>> childrenOf) {
-        var arrays = new LinkedHashMap<List<Object>, Boolean>();
+    private Map<List<Object>, Array> findArrays(@Nonnull ReplicatingContainerLayoutElement list,
+                                                @Nonnull Function<ReplicatingContainerLayoutElement, List<BaseFormElement>> childrenOf) {
+        var arrays = new LinkedHashMap<List<Object>, Array>();
         if (StringUtils.isNotNullOrEmpty(list.getDestinationKey())) {
-            arrays.put(locate(list.getDestinationKey()), false);
+            arrays.put(locate(list.getDestinationKey()), new Array(false, arraysIn(list.getDestinationKey())));
         } else {
             collectArrays(childrenOf.apply(list), childrenOf, arrays);
         }
@@ -193,13 +199,14 @@ final class DataReviewScope {
     }
 
     private void collectArrays(@Nonnull List<BaseFormElement> children, @Nonnull Function<ReplicatingContainerLayoutElement, List<BaseFormElement>> childrenOf,
-                               @Nonnull Map<List<Object>, Boolean> arrays) {
+                               @Nonnull Map<List<Object>, Array> arrays) {
         for (var child : children) {
             if (child instanceof BaseInputElement<?> input && StringUtils.isNotNullOrEmpty(input.getDestinationKey())) {
                 var located = locate(input.getDestinationKey());
                 var index = located.indexOf(ALL_RECORDS);
                 if (index >= 0) {
-                    arrays.merge(located.subList(0, index), index == located.size() - 1, Boolean::logicalAnd);
+                    var arraysAround = arraysIn(input.getDestinationKey()).stream().filter(step -> step < index).toList();
+                    arrays.merge(located.subList(0, index), new Array(index == located.size() - 1, arraysAround), Array::merge);
                 }
             } else if (child instanceof ReplicatingContainerLayoutElement list) {
                 collectArrays(childrenOf.apply(list), childrenOf, arrays);
@@ -393,7 +400,18 @@ final class DataReviewScope {
         return id != null && id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     }
 
-    private record KnownRows(@Nonnull Map<List<Object>, Boolean> arrays, @Nonnull List<Row> rows) {
+    /**
+     * @param isScalar whether the records are single values
+     * @param arrays   after how many steps the path reaches another array around this one
+     */
+    record Array(boolean isScalar, @Nonnull List<Integer> arrays) {
+        @Nonnull
+        Array merge(@Nonnull Array other) {
+            return new Array(isScalar && other.isScalar, arrays);
+        }
+    }
+
+    private record KnownRows(@Nonnull Map<List<Object>, Array> arrays, @Nonnull List<Row> rows) {
     }
 
     /**

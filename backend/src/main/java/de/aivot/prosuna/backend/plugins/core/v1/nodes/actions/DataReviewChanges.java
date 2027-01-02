@@ -13,7 +13,6 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.utils.ComparableElementValue;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
-import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -250,10 +249,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 }
             }
             for (var destination : collected.destinations()) {
-                var place = place(destination);
-                if (place != null && DataReviewScope.valueAt(data, place.subList(0, place.size() - 1)) instanceof Object container
-                        && (!(container instanceof Map<?, ?> values) || values.containsKey(place.getLast().toString()))) {
-                    selected = with(selected, place, DataReviewScope.valueAt(data, place));
+                if (contains(destination)) {
+                    selected = with(selected, Objects.requireNonNull(place(destination)), valueAt(destination));
                 }
             }
             return asMap(selected);
@@ -310,7 +307,11 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         return (Map<String, Object>) data;
     }
 
-    /** A copy with the value at this place. Missing containers and records are added. */
+    /**
+     * A copy with the value at this place. Missing containers and records are added.
+     *
+     * @throws IllegalStateException if the place is not in a record of an array, because the array would get lost
+     */
     @Nullable
     private static Object with(@Nullable Object container, @Nonnull List<Object> place, @Nullable Object value) {
         if (place.isEmpty()) {
@@ -325,6 +326,9 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             }
             items.set(index, with(items.get(index), inner, value));
             return items;
+        }
+        if (container instanceof List) {
+            throw new IllegalStateException("An array has no entry \"" + step + "\".");
         }
         var values = container instanceof Map<?, ?> map ? new LinkedHashMap<Object, Object>(map) : new LinkedHashMap<>();
         values.put(step.toString(), with(values.get(step.toString()), inner, value));
@@ -405,7 +409,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
     /**
      * What an input shows for one value.
      *
-     * @param arrays     after how many steps the path reaches an array
+     * @param arrays     see {@link DataReviewScope#arraysIn}
      * @param shown      what the input shows without an edit
      * @param isStored   whether the data contained the value when the turn started
      * @param isComputed whether nobody entered the value
@@ -419,12 +423,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
     /**
      * The rows that a list or table shows of an array.
      *
+     * @param arrays   see {@link DataReviewScope.Array}
      * @param start    the records when the turn started
      * @param isScalar whether the records are single values
      * @param indexInput see {@link Collector#addIndexInput}
      */
-    private record Rows(@Nonnull List<Object> array, @Nonnull String label, @Nonnull List<Object> records, @Nonnull List<Object> start, boolean isScalar, boolean isComputed, boolean internal,
-                        @Nullable List<Object> indexInput) {
+    private record Rows(@Nonnull List<Object> array, @Nonnull List<Integer> arrays, @Nonnull String label, @Nonnull List<Object> records, @Nonnull List<Object> start,
+                        boolean isScalar, boolean isComputed, boolean internal, @Nullable List<Object> indexInput) {
         private boolean isChanged() {
             return !records.equals(start);
         }
@@ -471,8 +476,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         private final Work start;
         private final Part all = new Part();
         private final List<ComputedRows> computedRows = new ArrayList<>();
-        /** What the reviewed computed lists and tables show that are not saved. */
-        private final List<ComputedRows> unsaved = new ArrayList<>();
+        /** What the reviewed computed lists and tables show that are not saved. Nobody entered it, but it must not change unnoticed. */
+        private final Part unsaved = new Part();
         /** The reviewed computed rows that the decision saves, as long as they still follow their source. */
         private final List<Rows> pending = new ArrayList<>();
         /** What the inputs with an index in their data key show now, see {@link #addIndexInput}. The internal information is separate. */
@@ -516,7 +521,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 } else if (input instanceof TableInputElement table) {
                     addTable(part, field, table, scope);
                 } else {
-                    part.cells().add(cell(field, scope.locate(input.getDestinationKey()), arraysIn(input.getDestinationKey(), scope), scope.locateByIndex(input.getDestinationKey())));
+                    addCell(part, field, input.getDestinationKey(), scope);
                 }
             }
         }
@@ -538,16 +543,9 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             return state != null && state.getValueSource() != null && state.getValueSource() != EffectiveValueSource.Authored;
         }
 
-        /** After how many steps the path for this data key reaches an array. */
-        @Nonnull
-        private static List<Integer> arraysIn(@Nonnull String dataKey, @Nonnull DataReviewScope scope) {
-            var segments = ProcessDataValueUtils.parseDestinationKeySegments(dataKey, true);
-            return IntStream.range(0, segments.size()).filter(index -> segments.get(index).matches("\\*|\\d+")).map(index -> scope.path().size() + index).boxed().toList();
-        }
-
         /**
          * Remembers what an input with an index in its data key shows. After its record moved, it shows another one, but its changes
-         * still belong to the first one.
+         * still belong to the first one. The same applies to the arrays around it, to which it can add the record.
          *
          * @param path      what it shows, which is the value or the array
          * @param indexPath see {@link DataReviewScope#locateByIndex}
@@ -558,15 +556,15 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             if (indexPath == null) {
                 return null;
             }
-            var name = append(indexPath, input.getId());
-            indexInputs.get(internal).put(name, IntStream.range(0, path.size())
-                    .mapToObj(index -> indexPath.get(index).equals(DataReviewScope.ALL_RECORDS) ? DataReviewScope.ALL_RECORDS : path.get(index)).toList());
-            return name;
+            var shown = IntStream.range(0, path.size()).mapToObj(index -> indexPath.get(index).equals(DataReviewScope.ALL_RECORDS) ? DataReviewScope.ALL_RECORDS : path.get(index)).toList();
+            IntStream.rangeClosed(1, path.size()).forEach(size -> indexInputs.get(internal).put(append(indexPath.subList(0, size), input.getId()), shown.subList(0, size)));
+            return append(indexPath, input.getId());
         }
 
-        @Nonnull
-        private Cell cell(@Nonnull Field field, @Nonnull List<Object> path, @Nonnull List<Integer> arrays, @Nullable List<Object> indexPath) {
+        private void addCell(@Nonnull Part part, @Nonnull Field field, @Nonnull String dataKey, @Nonnull DataReviewScope scope) throws ResponseException {
             var start = start(field.internal());
+            var path = scope.locate(dataKey);
+            var arrays = scope.arraysIn(dataKey);
             var stored = start.find(path) instanceof List<Object> found ? start.valueAt(found) : null;
             var shown = stored == null ? null : DataReviewState.toJsonValue(field.input().formatValue(stored));
             var value = DataReviewState.toJsonValue(field.value());
@@ -574,10 +572,12 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             var isCleared = stored == null && value == null && !field.isDerived() && field.uneditedInput() != null && !field.isUnedited();
             var isComputed = field.isDerived() || stored == null && field.isUnedited();
             var isChanged = isCleared || (field.isDerived() && stored == null ? value != null : !isSame(value, shown) && (isComputed || !field.isUnedited()));
-            // A value can add the records around it.
-            arrays.forEach(step -> addIndexInput(field.internal(), field.input(), path.subList(0, step), indexPath == null ? null : indexPath.subList(0, step)));
-            return new Cell(path, arrays, field.label(), withHiddenEntries(stored, shown, value), shown, stored != null, isChanged, isComputed, field.isDerived(), field.internal(),
-                    addIndexInput(field.internal(), field.input(), path, indexPath));
+            if (isOfSameKind(start, path, arrays, scope)) {
+                part.cells().add(new Cell(path, arrays, field.label(), withHiddenEntries(stored, shown, value), shown, stored != null, isChanged, isComputed, field.isDerived(), field.internal(),
+                        addIndexInput(field.internal(), field.input(), path, scope.locateByIndex(dataKey))));
+            } else if (isChanged && !isComputed) {
+                throw incompleteField(field);
+            }
         }
 
         /** Keeps the entries of an object that the input does not know. */
@@ -602,15 +602,15 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             var before = field.uneditedInput() instanceof ReplicatingContainerLayoutElement uneditedList ? uneditedList : null;
             // The fields in the rows can address other arrays than before. Without rows, only the definition of these fields is known.
             var knownLists = before == null ? List.of(list) : DataReviewForm.rows(field.value()).isEmpty() ? List.of(before) : List.of(list, before);
-            var arrays = new LinkedHashMap<List<Object>, Boolean>();
+            var arrays = new LinkedHashMap<List<Object>, DataReviewScope.Array>();
             var shownByIndex = new LinkedHashMap<List<Object>, List<Object>>();
             for (var known : knownLists) {
-                scope.arrays(known).forEach((array, isScalar) -> arrays.merge(array, isScalar, Boolean::logicalAnd));
+                scope.arrays(known).forEach((array, definition) -> arrays.merge(array, definition, DataReviewScope.Array::merge));
                 collectShown(field.internal(), known.writableChildren(), scope.row(known, null, null, 0), shownByIndex);
             }
             var shown = shownByIndex.keySet().stream().map(Collector::forAllRows).toList();
             var shownCount = scope.arrays(knownLists.getFirst()).keySet().stream().mapToInt(array -> start.records(array).size()).max().orElse(0);
-            if (!canBeSaved(field, arrays.keySet())) {
+            if (!canBeSaved(field, arrays, scope)) {
                 return;
             }
             var isComputed = field.isDerived() || field.isUnedited() && arrays.keySet().stream().allMatch(array -> start.records(array).isEmpty());
@@ -632,14 +632,14 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
 
             Predicate<Row> isEmptyNewRow = row -> row.scope().isNewRow() && row.changes().findAny().isEmpty();
             var listRows = new ArrayList<Rows>();
-            arrays.forEach((array, isScalar) -> {
+            arrays.forEach((array, definition) -> {
                 var stored = start.records(array);
                 var records = rows.stream().map(row -> row.scope().record(array)).collect(Collectors.toCollection(ArrayList::new));
                 // The fields in the rows can belong to arrays of different lengths. A row without a value does not extend the shorter one.
                 while (!hasOwnArray && !records.isEmpty() && !stored.contains(records.getLast())) {
                     var row = rows.get(records.size() - 1);
                     var record = append(array, records.getLast());
-                    if (row.changes().anyMatch(change -> isInside(change, record)) || !isScalar && isEmptyNewRow.test(row)) {
+                    if (row.changes().anyMatch(change -> isInside(change, record)) || !definition.isScalar() && isEmptyNewRow.test(row)) {
                         break;
                     }
                     records.removeLast();
@@ -648,7 +648,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 stored.stream().skip(shownCount).filter(record -> !records.contains(record)).forEach(records::add);
                 var indexPath = hasOwnArray ? scope.locateByIndex(list.getDestinationKey()) : shownByIndex.entrySet().stream()
                         .filter(entry -> entry.getValue() != null && isInside(entry.getKey(), array)).map(entry -> entry.getValue().subList(0, array.size())).findFirst().orElse(null);
-                listRows.add(new Rows(array, field.label(), records, stored, isScalar, isComputed, field.internal(), addIndexInput(field.internal(), list, array, indexPath)));
+                listRows.add(new Rows(array, definition.arrays(), field.label(), records, stored, definition.isScalar(), isComputed, field.internal(),
+                        addIndexInput(field.internal(), list, array, indexPath)));
             });
             addRows(part, field, listRows, isComputed, shown, content);
             if (!isComputed && arrays.size() > 1) {
@@ -707,13 +708,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
          * Whether the rows of a list or table belong to records.
          *
          * shortcut: a field for the records in all records of an array, or for data of another kind, does not show what an edit would replace, so the
-         * edit stops. The configuration check can reject such a field once somebody builds one.
+         * edit stops, see also {@link #isOfSameKind}. The configuration check can reject such a field once somebody builds one.
          *
          * @throws ResponseException if somebody edited rows that do not
          */
-        private boolean canBeSaved(@Nonnull Field field, @Nonnull Set<List<Object>> arrays) throws ResponseException {
+        private boolean canBeSaved(@Nonnull Field field, @Nonnull Map<List<Object>, DataReviewScope.Array> arrays, @Nonnull DataReviewScope scope) throws ResponseException {
             var start = start(field.internal());
-            if (arrays.stream().noneMatch(array -> array.contains(DataReviewScope.ALL_RECORDS) || switch (start.valueAt(array)) {
+            if (arrays.keySet().stream().noneMatch(array -> array.contains(DataReviewScope.ALL_RECORDS) || !isOfSameKind(start, array, arrays.get(array).arrays(), scope) || switch (start.valueAt(array)) {
                 case null -> false;
                 // A table does not show a single value, while a list has an empty row for it.
                 case List<?> items -> field.input() instanceof TableInputElement && !items.stream().allMatch(Map.class::isInstance);
@@ -724,14 +725,26 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             if (field.isDerived() || field.isUnedited()) {
                 return false;
             }
-            throw ResponseException.badRequest("Änderungen an " + StringUtils.quote(field.label()) + " lassen sich nicht speichern, weil das Feld die gespeicherten Daten nicht vollständig zeigt. "
+            throw incompleteField(field);
+        }
+
+        @Nonnull
+        private static ResponseException incompleteField(@Nonnull Field field) {
+            return ResponseException.badRequest("Änderungen an " + StringUtils.quote(field.label()) + " lassen sich nicht speichern, weil das Feld die gespeicherten Daten nicht vollständig zeigt. "
                     + "Es wurde nichts gespeichert. Nehmen Sie die Änderungen an diesem Feld zurück.");
+        }
+
+        /** Whether the data have no object where the data key expects an array, and the other way around. A value for {@code people.name} would replace an array of people. */
+        private static boolean isOfSameKind(@Nonnull Work start, @Nonnull List<Object> path, @Nonnull List<Integer> arrays, @Nonnull DataReviewScope scope) {
+            return IntStream.range(scope.path().size(), path.size())
+                    .noneMatch(step -> (arrays.contains(step) ? Map.class : List.class).isInstance(start.valueAt(path.subList(0, step))));
         }
 
         private void addTable(@Nonnull Part part, @Nonnull Field field, @Nonnull TableInputElement table, @Nonnull DataReviewScope scope) throws ResponseException {
             var start = start(field.internal());
             var array = scope.locate(table.getDestinationKey());
-            if (!canBeSaved(field, Set.of(array))) {
+            var arrays = scope.arraysIn(table.getDestinationKey());
+            if (!canBeSaved(field, Map.of(array, new DataReviewScope.Array(false, arrays)), scope)) {
                 part.cells().add(new Cell(array, List.of(), field.label(), null, null, true, false, false, false, field.internal(), null));
                 return;
             }
@@ -760,7 +773,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                             addIndexInput(field.internal(), table, columnPath, columnIndexPath)));
                 });
             }
-            addRows(part, field, List.of(new Rows(array, field.label(), records, stored, false, isComputed, field.internal(), addIndexInput(field.internal(), table, array, indexPath))), isComputed,
+            addRows(part, field, List.of(new Rows(array, arrays, field.label(), records, stored, false, isComputed, field.internal(), addIndexInput(field.internal(), table, array, indexPath))), isComputed,
                     List.copyOf(columns.keySet()), content);
         }
 
@@ -777,8 +790,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             // The reviewed fields name the new records, so that the internal information does not change these names.
             all.rows().sort(Comparator.comparing(Rows::internal));
             var reviewed = all.reviewed();
-            var reviewedPlan = new Plan(reviewedStart, reviewed, isDecision);
-            var plan = hasInternal ? new Plan(start, all, isDecision) : reviewedPlan;
+            var reviewedPlan = new Plan(reviewedStart, reviewed, unsaved, isDecision);
+            var plan = hasInternal ? new Plan(start, all, unsaved, isDecision) : reviewedPlan;
             var changes = reviewedPlan.changes(false);
             var known = changes.stream().map(Change::effect).collect(Collectors.toSet());
             var internalChanges = plan.changes(true).stream().filter(change -> !known.contains(change.effect())).toList();
@@ -792,9 +805,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             // A later new record can get the ID of a removed one, but not its values.
             composed.removeIf(change -> (change.internal() ? work : reviewedWork).place(change.path()) == null);
             return new Collected(new DataReviewChanges(isDecision ? withoutAddedNulls(composed) : composed), new DataReviewChanges(kept),
-                    Stream.concat(reviewed.cells().stream().map(Cell::path), unsaved.stream().flatMap(computed -> computed.shown().stream()))
-                            .flatMap(path -> plan.expand(path).stream()).distinct().toList(),
-                    Stream.concat(reviewed.rows().stream(), unsaved.stream().flatMap(computed -> computed.arrays().stream()))
+                    Stream.concat(reviewed.cells().stream(), unsaved.cells().stream()).flatMap(cell -> plan.expand(cell.path()).stream()).distinct().toList(),
+                    Stream.concat(reviewed.rows().stream(), unsaved.rows().stream())
                             .map(rows -> plan.canonical(rows.array())).distinct().sorted(Comparator.comparing(List::size)).toList(), plan.recordIds(), rowNames(plan, false), rowNames(plan, true), skipped);
         }
 
@@ -875,7 +887,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                     var shownHere = computed.shown().stream().filter(path -> path.size() > array.size() && isInside(path, array)).toList();
                     if (saved.contains(array) || !stored.isEmpty() && computed.isOriginal() || isShownByAnotherField(rows, kept)) {
                         if (!rows.internal()) {
-                            unsaved.add(new ComputedRows(List.of(rows), true, true, shownHere, computed.content()));
+                            unsaved.rows().add(rows);
+                            shownHere.forEach(path -> unsaved.cells().add(new Cell(path, List.of(), rows.label(), null, null, false, false, true, true, false, null)));
                         }
                         continue;
                     }
@@ -904,12 +917,16 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
 
         /**
          * Whether another field decides about the array, or did so in an earlier turn. The internal information does not count for
-         * reviewed data, which {@link #requireSameReviewedData} then protects.
+         * reviewed data, which {@link #requireSameReviewedData} then protects. It gives way to everything that the reviewed data show.
          *
          * @param kept the changes of the earlier turns that still apply
          */
         private boolean isShownByAnotherField(@Nonnull Rows computed, @Nonnull List<Change> kept) {
             var array = computed.array();
+            if (computed.internal() && (Stream.concat(all.cells().stream(), unsaved.cells().stream()).anyMatch(cell -> !cell.internal() && DataReviewScope.overlaps(cell.path(), array))
+                    || Stream.concat(all.rows().stream(), unsaved.rows().stream()).anyMatch(rows -> !rows.internal() && isInside(rows.array(), array)))) {
+                return true;
+            }
             if (kept.stream().anyMatch(change -> (computed.internal() || !change.internal())
                     && (isInside(change.path(), array) || change.records() == null && isInside(array, change.path())))) {
                 return true;
@@ -936,11 +953,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             };
         }
 
-        /** A data key with an index, for example {@code people[2].name}, adds the records up to this index. */
+        /** A data key with an index, for example {@code people[2].name} or {@code people[2].jobs}, adds the records up to this index. */
         private void addFurtherRecords() {
-            var known = all.rows().stream().flatMap(rows -> rows.records().stream().map(record -> append(rows.array(), record))).collect(Collectors.toCollection(HashSet::new));
+            var known = all.rows().stream().flatMap(rows -> rows.records().stream().map(record -> append(rows.array(), record))).collect(Collectors.toSet());
+            var changedRows = all.rows().stream().filter(Rows::isChanged).map(rows -> new Cell(append(rows.array(), DataReviewScope.RECORDS), rows.arrays(), rows.label(), null, null,
+                    false, true, rows.isComputed(), false, rows.internal(), rows.indexInput()));
             var further = new ArrayList<Rows>();
-            for (var cell : all.cells()) {
+            for (var cell : Stream.concat(all.cells().stream(), changedRows).toList()) {
                 var start = start(cell.internal());
                 // Until the decision, a computed value adds nothing.
                 for (var step : cell.isChanged() && (isDecision || !cell.isComputed()) ? cell.arrays() : List.<Integer>of()) {
@@ -948,7 +967,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                     var record = cell.path().get(step);
                     var stored = start.records(array);
                     if (array.contains(DataReviewScope.ALL_RECORDS) || record.equals(DataReviewScope.ALL_RECORDS) || stored.contains(record)
-                            || start.valueAt(array) instanceof Map || !known.add(cell.path().subList(0, step + 1))) {
+                            || known.contains(cell.path().subList(0, step + 1))) {
                         continue;
                     }
                     var records = new ArrayList<>(stored);
@@ -956,7 +975,8 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                         records.add(start.recordAt(array, records.size()));
                     }
                     records.add(record);
-                    further.add(new Rows(array, cell.label(), records, stored, step == cell.path().size() - 1, cell.isComputed(), cell.internal(),
+                    // Each input adds them, because the form can hide the others later.
+                    further.add(new Rows(array, List.of(), cell.label(), records, stored, step == cell.path().size() - 1, cell.isComputed(), cell.internal(),
                             cell.indexInput() == null ? null : append(cell.indexInput().subList(0, step), cell.indexInput().getLast())));
                 }
             }
@@ -966,13 +986,13 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
 
         /** People must see everything that the decision changes in reviewed data, and nobody shows them the internal information. */
         private void requireSameReviewedData(@Nonnull Plan plan, @Nonnull Part reviewed, @Nonnull Work reviewedWork, @Nonnull Work work) throws ResponseException {
-            for (var rows : Stream.concat(reviewed.rows().stream(), pending.stream()).toList()) {
+            for (var rows : Stream.of(reviewed.rows(), unsaved.rows(), pending).flatMap(List::stream).toList()) {
                 var array = plan.canonical(rows.array());
                 if (!reviewedWork.records(array).equals(work.records(array))) {
                     throw contradiction(Stream.concat(Stream.of(rows.label()), plan.internalLabels(array)));
                 }
             }
-            for (var cell : reviewed.cells()) {
+            for (var cell : Stream.concat(reviewed.cells().stream(), unsaved.cells().stream()).toList()) {
                 var shownPath = plan.canonical(cell.path());
                 for (var path : Stream.of(reviewedWork, work).flatMap(data -> DataReviewChanges.expand(data, shownPath, data.orders()).stream()).distinct().toList()) {
                     if (!Objects.equals(reviewedWork.place(path), work.place(path)) || !isSame(reviewedWork.valueAt(path), work.valueAt(path))) {
@@ -1035,6 +1055,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
     private static final class Plan {
         private final Work start;
         private final Part part;
+        private final Part unsaved;
         private final boolean isDecision;
         /** The k-th new record of every field is the same one, which has the ID from the first field. */
         private final Map<List<Object>, Map<Object, Object>> newRecords = new HashMap<>();
@@ -1043,9 +1064,11 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         /** See {@link Change#inputs}, by the path of the change. */
         private final Map<List<Object>, List<List<Object>>> indexInputs = new HashMap<>();
 
-        private Plan(@Nonnull Work start, @Nonnull Part part, boolean isDecision) throws ResponseException {
+        /** @param unsaved see {@link Collector#unsaved} */
+        private Plan(@Nonnull Work start, @Nonnull Part part, @Nonnull Part unsaved, boolean isDecision) throws ResponseException {
             this.start = start;
             this.part = part;
+            this.unsaved = unsaved;
             this.isDecision = isDecision;
             // The path of an inner array contains the final ID of the record around it.
             for (var level : part.rows().stream().collect(Collectors.groupingBy(rows -> rows.array().size(), TreeMap::new, Collectors.toList())).values()) {
@@ -1085,9 +1108,12 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
             var ids = new ArrayList<>();
             var known = new HashMap<Object, Object>();
             newRecords.put(array, known);
+            var isReviewed = Stream.concat(part.rows().stream(), unsaved.rows().stream()).anyMatch(rows -> !rows.internal() && canonical(rows.array()).equals(array));
             for (var rows : changed) {
                 var added = rows.newRecords();
-                for (var index = 0; index < added.size(); index++) {
+                // A computed value of the internal information can only fill a new record that the reviewed data have as well.
+                var count = isReviewed && rows.internal() && rows.isComputed() ? Math.min(added.size(), ids.size()) : added.size();
+                for (var index = 0; index < count; index++) {
                     if (index == ids.size()) {
                         ids.add(added.get(index));
                     }
@@ -1168,18 +1194,20 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         }
 
         private void mergeValues() throws ResponseException {
-            // What a computed value must not overwrite: for the internal information everything that another field shows, but for reviewed data no unedited internal field.
+            // What a computed value must not overwrite. One of the internal information gives way to everything that the reviewed data show or that somebody
+            // entered, but a reviewed one only to what somebody entered, without the unedited internal fields.
             var shown = new HashMap<List<Object>, Boolean>();
             var aroundShown = new HashMap<List<Object>, Boolean>();
-            for (var cell : part.cells()) {
-                if (cell.isComputed() || !cell.isChanged() && !cell.isStored()) {
+            for (var cell : Stream.concat(part.cells().stream(), unsaved.cells().stream()).toList()) {
+                var isEntered = !cell.isComputed() && (cell.isChanged() || cell.isStored());
+                if (cell.internal() && !isEntered) {
                     continue;
                 }
                 for (var path : expand(cell.path())) {
-                    var countsForReviewed = cell.isChanged() || !cell.internal();
+                    var countsForReviewed = isEntered && (cell.isChanged() || !cell.internal());
                     shown.merge(path, countsForReviewed, Boolean::logicalOr);
                     around(path).forEach(outer -> aroundShown.merge(outer, countsForReviewed, Boolean::logicalOr));
-                    if (!cell.isChanged()) {
+                    if (!isEntered || !cell.isChanged()) {
                         continue;
                     }
                     requireRecords(path, List.of(cell.label()));
@@ -1194,6 +1222,7 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
                 var array = canonical(rows.array());
                 Stream.concat(around(array), Stream.of(array)).forEach(outer -> aroundShown.merge(outer, rows.isChanged() || !rows.internal(), Boolean::logicalOr));
             }
+            unsaved.rows().stream().map(rows -> canonical(rows.array())).flatMap(array -> Stream.concat(around(array), Stream.of(array))).forEach(outer -> aroundShown.putIfAbsent(outer, false));
             for (var entry : values.entrySet()) {
                 for (var outer : around(entry.getKey()).filter(values::containsKey).toList()) {
                     requireAgreement(outer, values.get(outer), entry.getKey(), entry.getValue());
@@ -1273,7 +1302,12 @@ record DataReviewChanges(@Nonnull List<Change> changes) {
         @Nonnull
         private List<Change> changes(boolean internal) {
             var changes = new ArrayList<Change>();
-            orders.forEach((array, records) -> changes.add(new Change(array, null, records, internal, indexInputs.get(array))));
+            orders.forEach((array, records) -> {
+                // Without a record before and after, there is not even an array.
+                if (!records.isEmpty() || !start.records(array).isEmpty()) {
+                    changes.add(new Change(array, null, records, internal, indexInputs.get(array)));
+                }
+            });
             values.forEach((path, cell) -> {
                 if (isDecision || !cell.isComputed() || !cell.isDerived() && isInNewRecord(path)) {
                     changes.add(new Change(path, cell.value(), null, internal, indexInputs.get(path)));

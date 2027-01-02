@@ -3203,6 +3203,253 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** The record around the rows can be a further one, for example the second person in {@code people[1].jobs}. */
+    @Test
+    void aListOrTableAddsTheRecordAroundIt() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var kim = Map.<String, Object>of("name", "Kim", "ref", 1, "jobs", List.of(Map.of("title", "Koch", "ref", 2)));
+        for (var data : List.of(Map.<String, Object>of("city", "Musterstadt"), Map.<String, Object>of("people", List.of()), Map.<String, Object>of("people", List.of(kim)))) {
+            var people = data.get("people") instanceof List<?> stored ? stored : List.of();
+            for (var index = people.size(); index < 3; index++) {
+                var key = "people[" + index + "].jobs";
+                for (var jobs : List.<BaseFormElement>of(list("jobs", key, text("title", "Titel")), list("jobs", null, text("title", "Titel", key + "[*].title")), withKey(table("jobs", "title"), key))) {
+                    for (var isEmptyRow : List.of(false, true)) {
+                        var job = isEmptyRow ? Map.<String, Object>of() : Map.<String, Object>of("title", "Ärztin");
+                        ReviewEdit add = update -> addJob(update, jobs, job);
+                        var expected = withPerson(data, people, index, Map.of("jobs", List.of(job)));
+                        if (!isEmptyRow) {
+                            // An ordinary form saves the job at the same place.
+                            var ordinary = new ElementDataTransformService().buildPayload(group("data", jobs), Map.of("jobs", jobs instanceof TableInputElement ? List.of(job) : List.of(Map.of("values", job))));
+                            assertEquals(json(Map.of("jobs", List.of(job))), json((Map<String, Object>) ((List<?>) ordinary.get("people")).get(index)));
+                        }
+                        assertSavedAfterRounds(data, expected, List.of(jobs), add);
+                        assertSavedAfterRounds(data, expected, List.of(jobs), add, nothing, nothing);
+                        assertSavedAfterRounds(data, expected, List.of(jobs), nothing, add, nothing);
+                    }
+                }
+                // The same person can get a name and a job in the same round or in different ones.
+                var age = index;
+                var jobs = list("jobs", key, text("title", "Titel"));
+                for (var fields : inBothOrders(jobs, text("name", "Name", "people[" + index + "].name"), list("people", "people", text("age", "Alter")))) {
+                    ReviewEdit add = update -> addJob(update, jobs, Map.of("title", "Ärztin"));
+                    ReviewEdit name = update -> correct(update, "name", "Tom" + age);
+                    var expected = withPerson(data, people, index, Map.of("name", "Tom" + age, "jobs", List.of(Map.of("title", "Ärztin"))));
+                    assertSavedAfterRounds(data, expected, fields, update -> {
+                        add.apply(update);
+                        name.apply(update);
+                    });
+                    assertSavedAfterRounds(data, expected, fields, add, name, nothing);
+                    assertSavedAfterRounds(data, expected, fields, name, add, nothing);
+                }
+                // Nobody has to edit a locked table.
+                var locked = computed(withKey(table("jobs", "title"), key), "[{title: 'Ärztin'}]");
+                assertSavedAfterRounds(data, withPerson(data, people, index, Map.of("jobs", List.of(Map.of("title", "Ärztin")))), List.of(locked), nothing);
+            }
+        }
+        // The record around the rows can be an array itself.
+        for (var row : List.<BaseFormElement>of(list("jobs", "matrix[1]", text("title", "Titel")), withKey(table("jobs", "title"), "matrix[1]"))) {
+            var first = List.of(Map.of("title", "Koch", "ref", 1));
+            assertSavedAfterRounds(Map.of("matrix", List.of(first)), Map.of("matrix", List.of(first, List.of(Map.of("title", "Ärztin")))), List.of(row),
+                    update -> addJob(update, row, Map.of("title", "Ärztin")), nothing, nothing);
+        }
+    }
+
+    private static Map<String, Object> withPerson(Map<String, Object> data, List<?> people, int index, Map<String, Object> person) {
+        var nextPeople = new ArrayList<Object>(people);
+        while (nextPeople.size() < index) {
+            nextPeople.add(Map.of());
+        }
+        nextPeople.add(person);
+        var result = new HashMap<>(data);
+        result.put("people", nextPeople);
+        return result;
+    }
+
+    private static void addJob(AuthoredElementValues update, BaseFormElement jobs, Map<String, Object> job) {
+        if (jobs instanceof TableInputElement) {
+            addTableRow(update, "jobs", job);
+        } else {
+            editedRows(update, "jobs").add(job.isEmpty() ? newRow() : newRow("title", job.get("title").toString()));
+        }
+    }
+
+    private static void addTableRow(AuthoredElementValues update, String id, Map<String, Object> row) {
+        if (update.getLiteral(id) == null) {
+            update.putLiteral(id, List.of());
+        }
+        tableRows(update, id).add(new HashMap<>(row));
+        correct(update, id, update.getLiteral(id));
+    }
+
+    private static TableInputElement withKey(TableInputElement table, String destinationKey) {
+        table.setDestinationKey(destinationKey);
+        table.getFields().forEach(column -> column.setOptional(true));
+        return table;
+    }
+
+    /** Locked, so that nobody can change what the JavaScript expression returns. */
+    private static <T extends BaseInputElement<?>> T computed(T element, String code) {
+        element.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(code)));
+        element.setDisabled(true);
+        return element;
+    }
+
+    /** Two fields add the same record. It moves with the one around it, so the fields show another one afterwards. */
+    @Test
+    void anAddedRecordStaysWhenOneOfItsFieldsIsHidden() throws Exception {
+        var data = Map.<String, Object>of("kind", "a", "people", List.of(Map.of("name", "Kim"), Map.of("name", "Robin")));
+        var title = text("title", "Titel", "people[0].jobs[1].title");
+        var tasks = list("tasks", "people[0].jobs[1].tasks", text("task", "Aufgabe"));
+        for (var hidden : List.of("title", "tasks")) {
+            title.setVisibility(null);
+            tasks.setVisibility(null);
+            visibleFor(hidden.equals("title") ? title : tasks, "kind", "a");
+            for (var fields : inBothOrders(text("kind", "Art"), list("people", "people", text("name", "Name")), title, tasks)) {
+                var job = hidden.equals("title") ? Map.of("tasks", List.of(Map.of("task", "Kochen"))) : Map.of("title", "Koch");
+                assertSavedAfterRounds(data, Map.of("kind", "b", "people", List.of(Map.of("name", "Robin"), Map.of("name", "Kim", "jobs", List.of(Map.of(), job)))), fields, update -> {
+                    correct(update, "title", "Koch");
+                    editedRows(update, "tasks").add(newRow("task", "Kochen"));
+                }, update -> Collections.reverse(editedRows(update, "people")), update -> correct(update, "kind", "b"));
+            }
+        }
+    }
+
+    /** An array has no entry "name", and an object has no first record. An edit would replace data that the field does not show. */
+    @Test
+    void aFieldForDataOfAnotherKindReplacesNothing() throws Exception {
+        for (var data : List.of(Map.<String, Object>of("people", List.of(Map.of("name", "Kim", "ref", 1))), Map.<String, Object>of("people", Map.of("name", "Kim", "ref", 1)))) {
+            var isArray = data.get("people") instanceof List;
+            var key = isArray ? "people" : "people[0]";
+            for (var field : List.<BaseInputElement<?>>of(text("field", "Feld", key + ".name"), list("field", key + ".jobs", text("title", "Titel")), withKey(table("field", "title"), key + ".jobs"))) {
+                var fields = isArray ? inBothOrders(field, list("people", "people", text("name", "Name"))) : List.of(List.<BaseFormElement>of(field), List.<BaseFormElement>of(text("name", "Name", "people.name"), field));
+                for (var ordered : fields) {
+                    startRounds(data, ordered);
+                    var message = assertThrows(ResponseException.class, () -> staffRound(EVENT_ACCEPT, update -> {
+                        switch (field) {
+                            case TextInputElement text -> correct(update, "field", "Tom");
+                            case TableInputElement table -> addTableRow(update, "field", Map.of("title", "Koch"));
+                            default -> editedRows(update, "field").add(newRow("title", "Koch"));
+                        }
+                    })).getMessage();
+                    assertTrue(message.startsWith("Änderungen an „" + field.getLabel() + "“ lassen sich nicht speichern"), message);
+                    assertEquals(data, task.getProcessData());
+                    assertSavedAfterRounds(data, data, ordered, update -> { });
+                    if (ordered.size() > 1) {
+                        var shown = Map.of("name", "Kim");
+                        assertEquals(json(Map.of("people", isArray ? List.of(shown) : shown)), json((Map<String, Object>) task.getNodeData().get("data")));
+                    }
+                }
+            }
+            // A locked field saves what it shows without an edit.
+            assertSavedAfterRounds(data, data, List.of(computed(text("field", "Feld", key + ".name"), "'Ada'")), update -> { });
+        }
+    }
+
+    /** An empty list or table of the reviewed data shows that there are no records, no matter when somebody removed them. */
+    @Test
+    void theInternalInformationCannotAddRecordsToAReviewedArrayThatIsEmptyByNow() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var data = Map.<String, Object>of("people", List.of(Map.of("name", "Kim", "ref", 1)));
+        for (var reviewed : List.<BaseInputElement<?>>of(list("people", "people", text("name", "Name")), table("people", "name"))) {
+            for (var internal : List.<BaseInputElement<?>>of(list("internalPeople", "people", text("internalName", "Interner Name", "name")), withKey(table("internalPeople", "name"), "people"),
+                    text("internalPeople", "internalPeople", "people[0].name"))) {
+                configuration.internalInformation = group("internal", internal);
+                ReviewEdit add = update -> {
+                    switch (internal) {
+                        case TextInputElement text -> update.putLiteral("internalPeople", "Tom");
+                        case TableInputElement table -> addTableRow(update, "internalPeople", Map.of("name", "Tom"));
+                        default -> listRows(update, "internalPeople").add(newRow("internalName", "Tom"));
+                    }
+                };
+                ReviewEdit remove = update -> correct(update, "people", List.of());
+                for (var isParticipant : List.of(false, true)) {
+                    startRounds(data, List.of(reviewed));
+                    staffRound(EVENT_REQUEST_CORRECTION, isParticipant ? nothing : remove);
+                    participantRound(isParticipant ? remove : nothing);
+                    for (var event : List.of(EVENT_REQUEST_CORRECTION, EVENT_ACCEPT, EVENT_REJECT)) {
+                        assertStaffStopped(event, add, "people", "Interne Zusatzinformationen › internalPeople");
+                    }
+                    staffRound(EVENT_ACCEPT, nothing);
+                    assertEquals(Map.of("people", List.of()), task.getProcessData());
+                }
+            }
+        }
+    }
+
+    /** A locked list or table that is not saved shows reviewed data as well. */
+    @Test
+    void theInternalInformationCannotChangeWhatALockedReviewedTableShows() throws Exception {
+        var data = Map.<String, Object>of("people", List.of(Map.of("name", "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2)));
+        configuration.internalInformation = group("internal", list("internalList", "people", text("internalName", "Interner Name", "name"), text("remark", "Vermerk")));
+        var edits = Map.<String, ReviewEdit>of(
+                "add", update -> listRows(update, "internalList").add(newRow("internalName", "Tom")),
+                "remove", update -> listRows(update, "internalList").removeLast(),
+                "move", update -> Collections.reverse(listRows(update, "internalList")),
+                "rename", update -> listRows(update, "internalList").getFirst().getValues().putLiteral("internalName", "Kimberly"));
+        var first = text("first", "Erste Person", "people[0].name");
+        for (var people : List.<BaseFormElement>of(computed(table("people", "name"), "$.people.map(person => ({name: person.name}))"), computed(table("people", "name"), "[{name: 'Kim'}]"))) {
+            // A correction in another field for the same records changes nothing about it.
+            for (var isCorrected : List.of(false, true)) {
+                startRounds(data, isCorrected ? List.of(first, people) : List.of(people));
+                staffRound(EVENT_REQUEST_CORRECTION, update -> {
+                    if (isCorrected) {
+                        correct(update, "first", "Kimmy");
+                    }
+                });
+                participantRound(answer -> { });
+                for (var edit : edits.entrySet()) {
+                    for (var event : List.of(EVENT_REQUEST_CORRECTION, EVENT_ACCEPT)) {
+                        assertStaffStopped(event, edit.getValue(), edit.getKey().equals("rename") && isCorrected ? "Erste Person" : "people",
+                                "Interne Zusatzinformationen › internalList" + (edit.getKey().equals("rename") ? " › Interner Name" : ""));
+                    }
+                }
+                staffRound(EVENT_ACCEPT, update -> listRows(update, "internalList").getLast().getValues().putLiteral("remark", "Wichtig"));
+                assertEquals(json(Map.of("people", List.of(Map.of("name", isCorrected ? "Kimmy" : "Kim", "ref", 1), Map.of("name", "Robin", "ref", 2, "remark", "Wichtig")))), json(task.getProcessData()));
+            }
+        }
+    }
+
+    /** Nobody can edit a computed value, so it must not block the decision. */
+    @Test
+    void aComputedValueOfTheInternalInformationGivesWayToTheReviewedData() throws Exception {
+        ReviewEdit nothing = update -> { };
+        var kim = Map.<String, Object>of("name", "Kim", "ref", 1);
+        for (var people : List.of(List.of(), List.of(kim))) {
+            var data = Map.<String, Object>of("city", "Musterstadt", "people", people);
+            for (var reviewed : List.<BaseInputElement<?>>of(list("people", "people", text("name", "Name")), withKey(table("people", "name"), "people"))) {
+                for (var column : List.of("name", "code")) {
+                    configuration.internalInformation = group("internal", computed(text("computed", "Berechnet", "people[" + people.size() + "]." + column), "'X'"));
+                    // It adds no person, but it can belong to one that the reviewed data add.
+                    assertSavedAfterRounds(data, data, List.of(reviewed), nothing);
+                    var tom = column.equals("name") ? Map.of("name", "Tom") : Map.of("name", "Tom", "code", "X");
+                    ReviewEdit add = update -> {
+                        if (reviewed instanceof TableInputElement) {
+                            addTableRow(update, "people", Map.of("name", "Tom"));
+                        } else {
+                            editedRows(update, "people").add(newRow("name", "Tom"));
+                        }
+                    };
+                    var expected = withPerson(data, people, people.size(), new HashMap<>(tom));
+                    assertSavedAfterRounds(data, expected, List.of(reviewed), add);
+                    assertSavedAfterRounds(data, expected, List.of(reviewed), add, nothing, nothing);
+                }
+                if (!people.isEmpty()) {
+                    configuration.internalInformation = group("internal", computed(text("computed", "Berechnet", "people[0].name"), "'X'"));
+                    assertSavedAfterRounds(data, Map.of("city", "Musterstadt", "people", List.of()), List.of(reviewed), update -> correct(update, "people", List.of()), nothing, nothing);
+                }
+            }
+            for (var internal : List.<BaseInputElement<?>>of(computed(text("computed", "Berechnet", "people[0].name"), "'X'"), computed(withKey(table("computed", "name"), "people"), "[{name: 'X'}]"))) {
+                configuration.internalInformation = group("internal", internal);
+                var locked = computed(table("people", "name"), "[{name: 'Kim'}]");
+                assertSavedAfterRounds(data, people.isEmpty() ? Map.of("city", "Musterstadt", "people", List.of(Map.of("name", "Kim"))) : data, List.of(locked), nothing);
+            }
+        }
+        // The reviewed field shows that there is no value.
+        configuration.internalInformation = group("internal", computed(text("computed", "Berechnet", "note"), "'X'"));
+        assertSavedAfterRounds(Map.of("city", "Musterstadt"), Map.of("city", "Musterstadt"), List.of(text("note", "Notiz")), nothing);
+        assertSavedAfterRounds(Map.of("city", "Musterstadt"), Map.of("city", "Musterstadt", "note", "Neu"), List.of(text("note", "Notiz")), update -> correct(update, "note", "Neu"));
+    }
+
     /** An empty list or table of the reviewed data shows that there are no records. */
     @Test
     void theInternalInformationCannotAddRecordsToAnEmptyReviewedArray() throws Exception {
