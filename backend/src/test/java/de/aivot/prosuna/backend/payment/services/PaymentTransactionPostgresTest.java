@@ -63,8 +63,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -235,6 +238,27 @@ class PaymentTransactionPostgresTest {
         assertEquals(Set.of(unanswered), keysWithStatus(XBezahldienstStatus.INITIAL));
         assertEquals(Set.of(initial), keysWithStatus(XBezahldienstStatus.CANCELED));
         assertNull(repository.findById(unanswered).orElseThrow().getPaymentError());
+    }
+
+    /** The work of the listener and the end of the pending notification only count together. */
+    @Test
+    void aFailedNotificationStaysPendingUntilTheListenerHasProcessedIt() throws Exception {
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> answer(XBezahldienstStatus.PAYED));
+        doThrow(new IllegalStateException("Fehler")).when(listener).onChange(any());
+        var key = storedPayment().getKey();
+        assertThrows(PaymentException.class, () -> service.initiate(provider, repository.findById(key).orElseThrow()));
+        service.poll();
+        assertEquals(XBezahldienstStatus.PAYED, repository.findById(key).orElseThrow().getStatus());
+        assertEquals(List.of(key), repository.findAllByNotificationPendingTrue().stream().map(PaymentTransactionEntity::getKey).toList());
+
+        doNothing().when(listener).onChange(any());
+        service.poll();
+        service.poll();
+
+        assertEquals(List.of(), repository.findAllByNotificationPendingTrue());
+        verify(listener, times(3)).onChange(any());
+        verify(definition, never()).onPaymentResultPull(any(), any(), any());
+        verify(definition).initiatePayment(any(), any(), any());
     }
 
     private Set<String> keysWithStatus(XBezahldienstStatus status) {

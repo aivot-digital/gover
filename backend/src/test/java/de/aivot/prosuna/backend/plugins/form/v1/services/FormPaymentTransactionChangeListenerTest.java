@@ -103,6 +103,16 @@ class FormPaymentTransactionChangeListenerTest {
         verifyNoInteractions(loggerFactory, events);
     }
 
+    /** A notification is repeated later if it failed, so staff can have rerun the task meanwhile. */
+    @Test
+    void onChange_RecordsNothingIfAnotherAttemptHasAlreadyUsedThePayment() throws Exception {
+        whenTasksAre(task(ProcessTaskStatus.Restarted), task(ProcessTaskStatus.Completed).setId(457L));
+
+        listener.onChange(transaction(XBezahldienstStatus.PAYED));
+
+        verifyNoInteractions(loggerFactory, events, workRequests);
+    }
+
     @Test
     void onDelete_OnlyRequestsResumingWaitingTasks() throws Exception {
         whenTasksAre(task(ProcessTaskStatus.AwaitingPayment), task(ProcessTaskStatus.Restarted).setId(457L));
@@ -137,7 +147,7 @@ class FormPaymentTransactionChangeListenerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "AwaitingPayment", "Aborted", "Restarted"})
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "AwaitingPayment", "Aborted", "Restarted", "Completed"})
     void manualTerminationTakesPrecedenceOverTaskStatusForLatePayments(ProcessTaskStatus status) throws Exception {
         whenTasksAre(task(status));
         when(instances.existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted)).thenReturn(true);

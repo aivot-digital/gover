@@ -81,6 +81,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -257,11 +258,14 @@ class PaymentTransactionServiceTest {
         var transaction = service.initiate(provider, preparedTransaction());
 
         assertEquals(status, transaction.getStatus());
-        verify(listener, times(2)).onChange(transaction);
+        assertFalse(row.get().isNotificationPending());
+        verify(listener, times(2)).onChange(any());
     }
 
-    @Test
-    void keepsTheAnswerOfTheProviderIfAListenerFails() throws Exception {
+    /** The status query only covers open payments, so nothing else would repeat the notification. */
+    @ParameterizedTest
+    @ValueSource(strings = {"push", "pull", "poll"})
+    void keepsTheAnswerOfTheProviderIfAListenerFailsAndNotifiesItOnceAfterItHasRecovered(String repeatedBy) throws Exception {
         var row = mockRow(preparedTransaction());
         when(definition.initiatePayment(any(), any(), any())).thenReturn(providerResponse(XBezahldienstStatus.PAYED));
         doThrow(ResponseException.internalServerError("Fehler")).when(listener).onChange(any());
@@ -269,7 +273,34 @@ class PaymentTransactionServiceTest {
         assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
 
         assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertTrue(row.get().isNotificationPending());
+        var data = mockCallback(repeatedBy.equals("push"), XBezahldienstStatus.PAYED);
+        doNothing().when(listener).onChange(any());
+
+        for (int i = 0; i < 2; i++) {
+            if (repeatedBy.equals("poll")) service.poll();
+            else service.processCallback(row.get(), data);
+        }
+
+        verify(listener, times(2)).onChange(any());
+        assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertFalse(row.get().isNotificationPending());
+        verify(definition).initiatePayment(any(), any(), any());
     }
+
+    @Test
+    void aNotificationThatStillFailsDoesNotKeepTheOtherPaymentsFromBeingProcessed() throws Exception {
+        mockRow(storedTransaction(XBezahldienstStatus.PAYED).setNotificationPending(true));
+        when(repository.findAll(any(Specification.class))).thenReturn(List.of(storedTransaction(XBezahldienstStatus.INITIAL)));
+        mockCallback(false, XBezahldienstStatus.INITIAL);
+        doThrow(new IllegalStateException("Fehler")).when(listener).onChange(any());
+
+        assertDoesNotThrow(() -> service.poll());
+
+        verify(listener).onChange(any());
+        verify(definition).onPaymentResultPull(any(), any(), any());
+    }
+
     /** The provider may have created the payment, so staff have to look for it with its request ID. */
     @ParameterizedTest
     @ValueSource(strings = {"status", "information", "answer"})
@@ -625,7 +656,7 @@ class PaymentTransactionServiceTest {
         assertEquals(TransactionSynchronization.STATUS_ROLLED_BACK, completion.get());
     }
 
-    /** Hands out copies like the database, so a test notices when a stale copy replaces the stored row. */
+    /** Hands out copies and rolls back like the database, so a test notices when a stale copy replaces the stored row. */
     private AtomicReference<PaymentTransactionEntity> mockRow(PaymentTransactionEntity transaction) {
         var row = new AtomicReference<>(transaction);
         when(repository.findForUpdateByKey("transaction")).thenAnswer(call -> Optional.of(new PaymentTransactionEntity()
@@ -633,9 +664,18 @@ class PaymentTransactionServiceTest {
                 .setPaymentProviderKey(row.get().getPaymentProviderKey())
                 .setPaymentRequest(row.get().getPaymentRequest())
                 .setPaymentInformation(row.get().getPaymentInformation())
-                .setPaymentError(row.get().getPaymentError())));
+                .setPaymentError(row.get().getPaymentError())
+                .setNotificationPending(row.get().isNotificationPending())));
+        when(repository.findAllByNotificationPendingTrue()).thenAnswer(call ->
+                row.get().isNotificationPending() ? List.of(row.get()) : List.of());
         when(repository.save(any())).thenAnswer(call -> {
-            row.set(call.getArgument(0));
+            var previous = row.getAndSet(call.getArgument(0));
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) row.set(previous);
+                }
+            });
             return row.get();
         });
         return row;

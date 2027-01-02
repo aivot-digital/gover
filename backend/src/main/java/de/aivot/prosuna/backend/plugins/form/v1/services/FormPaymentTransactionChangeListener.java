@@ -46,13 +46,15 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
             resume(tasks);
             return;
         }
+        // A repeated notification can arrive after another attempt has already used the payment.
+        var used = tasks.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.Completed);
         for (var task : tasks) {
             // Serialize with termination. Either it sees this payment, or this callback records
             // the refund warning. PaymentTransactionService retries serialization failures in a fresh transaction.
             var id = task.getProcessInstanceId();
             if (instances.lockAccessById(id).isEmpty()) continue;
             var ended = instances.existsByIdAndStatus(id, ProcessInstanceStatus.Aborted);
-            recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
+            if (ended || !used) recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
             if (!ended) resume(List.of(task));
         }
     }

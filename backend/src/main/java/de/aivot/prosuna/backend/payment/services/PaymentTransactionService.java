@@ -208,21 +208,18 @@ public class PaymentTransactionService implements
         var transaction = updateStored(prepared.getKey(), stored -> {
             // Anything stored meanwhile is newer than the answer to the first request.
             if (stored.getPaymentInformation() == null) {
-                stored.setPaymentInformation(paymentInformation);
+                // The provider sends no other notification for a payment that it reports as ended at once, so this one
+                // must not get lost if the listeners fail.
+                stored.setPaymentInformation(paymentInformation)
+                        .setNotificationPending(paymentInformation.getStatus() != XBezahldienstStatus.INITIAL);
             }
         }).orElseThrow(() -> new PaymentException(
                 "Die Zahlung %s wurde gelöscht, während sie beim Zahlungsdienstleister angelegt wurde.",
                 prepared.getKey()
         ));
-        // The provider sends no other notification for a payment that it reports as ended at once. The answer is already
-        // committed, so an action that ends the task from now on sees the payment. If the task has ended before, the
-        // listener tells staff about it.
-        if (paymentInformation.getStatus() != XBezahldienstStatus.INITIAL) {
-            inListenerTransaction(transaction.getKey(), () -> {
-                notifyListeners(transaction);
-                return true;
-            });
-        }
+        // The answer is already committed, so an action that ends the task from now on sees the payment. If the task has
+        // ended before, the listener tells staff about it.
+        deliverPendingNotification(transaction);
         return transaction;
     }
 
@@ -355,7 +352,6 @@ public class PaymentTransactionService implements
             storeError(transaction, e);
             throw e;
         }
-
         // The next query or notification may contain the status, and an error on the payment would end its queries.
         requireStatus(xBezahldiensteTransactionUpdated);
 
@@ -375,8 +371,11 @@ public class PaymentTransactionService implements
                 transaction.setPaymentInformation(paymentInformation);
                 meterRegistry.counter("prosuna.payments", "status", String.valueOf(updatedPaymentStatus)).increment();
             }
+        } else {
+            deliverPendingNotification(transaction);
         }
     }
+
     /** Without a status, neither the task nor the status query would know that the payment is still open. */
     private static void requireStatus(@Nullable XBezahldienstePaymentTransaction answer) throws PaymentException {
         if (answer == null || answer.getPaymentInformation() == null || answer.getPaymentInformation().getStatus() == null) {
@@ -412,7 +411,18 @@ public class PaymentTransactionService implements
                     || (stored.getStatus() != previous && information.getStatus() != XBezahldienstStatus.PAYED)) {
                 return false;
             }
-            notifyListeners(paymentTransactionRepository.save(stored.setPaymentInformation(information)));
+            notifyListeners(paymentTransactionRepository.save(stored.setPaymentInformation(information).setNotificationPending(false)));
+            return true;
+        });
+    }
+
+    /** Commits together with the work of the listeners, so a repetition cannot process the same status twice. */
+    private void deliverPendingNotification(@Nonnull PaymentTransactionEntity transaction) throws PaymentException {
+        if (!transaction.isNotificationPending()) return;
+        inListenerTransaction(transaction.getKey(), () -> {
+            var stored = paymentTransactionRepository.findForUpdateByKey(transaction.getKey()).orElse(null);
+            if (stored == null || !stored.isNotificationPending()) return false;
+            notifyListeners(paymentTransactionRepository.save(stored.setNotificationPending(false)));
             return true;
         });
     }
@@ -447,6 +457,21 @@ public class PaymentTransactionService implements
 
     @Scheduled(fixedRate = 15, timeUnit = TimeUnit.MINUTES)
     public void poll() {
+        for (var transaction : paymentTransactionRepository.findAllByNotificationPendingTrue()) {
+            try {
+                deliverPendingNotification(transaction);
+            } catch (PaymentException | RuntimeException e) {
+                // It stays pending, so the next run repeats it.
+                auditService.create()
+                        .setTriggerType("Exception")
+                        .setMessage("Die Zahlungstransaktion mit dem Schlüssel " + transaction.getKey() + " konnte noch nicht weiterverarbeitet werden.")
+                        .setMetadata(Map.of(
+                                "transactionKey", transaction.getKey(),
+                                "exceptionType", e.getClass().getName()
+                        )).log();
+            }
+        }
+
         var spec = PaymentTransactionFilter
                 .create()
                 .setStatus(XBezahldienstStatus.INITIAL)

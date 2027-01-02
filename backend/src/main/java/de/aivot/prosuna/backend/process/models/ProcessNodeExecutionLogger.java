@@ -125,6 +125,9 @@ public class ProcessNodeExecutionLogger {
 
     /** A terminated instance has no worker left to report this payment. Persist the notice with the confirmation. */
     public void recordPaymentAfterTermination(@Nonnull ProcessInstanceTaskEntity task, @Nonnull PaymentTransactionEntity transaction) {
+        // The notification can be late, so whoever ended the instance may already have reviewed this payment.
+        if (repository.findAllByProcessInstanceIdAndEventType(processInstanceId, ProcessInstanceEventType.PaymentReviewRequired).stream()
+                .anyMatch(event -> transaction.getKey().equals(event.getDetails().get("transactionKey")))) return;
         repository.save(new ProcessInstanceEventEntity().setProcessInstanceId(processInstanceId)
                 .setProcessInstanceTaskId(processInstanceTaskId).setEventType(ProcessInstanceEventType.PaymentReviewRequired)
                 .setLevel(ProcessNodeExecutionLogLevel.Warn).setAudit(true).setHistoryRelevant(true)

@@ -407,6 +407,9 @@ class ProcessExecutionPostgresTest {
             + "Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private volatile Runnable onUpload = () -> {};
     private StaffProcessInstanceTaskViewController staffView;
+    /** The service behind the last {@link #requestPayment}. */
+    private PaymentTransactionService paymentService;
+    private boolean failFirstNotification;
     /** How {@link #storeAttachment} stores its file: together with its set, separately, or with the PDF element. */
     private String storedAs = "together";
     private ProcessNodeDefinition<Object> pdfElement;
@@ -2868,9 +2871,6 @@ class ProcessExecutionPostgresTest {
         assertEquals(0, resumeRequests(id));
     }
 
-    @Test
-    void paymentKeyIsStoredBeforeTheCallAndSurvivesReportedSteps() throws Exception {
-        slow.paymentKey = "zahlung-1";
     /** The recipient may have got the message before the error, so every further attempt only stores the failure. */
     @ParameterizedTest
     @CsvSource({"0,0", "1,0", "2,0", "3,0", "0,1", "0,3"})
@@ -2914,6 +2914,9 @@ class ProcessExecutionPostgresTest {
         assertNotice(id, "Prozessausführungsfehler", CHECK_EXTERNAL_ACTION);
     }
 
+    @Test
+    void paymentKeyIsStoredBeforeTheCallAndSurvivesReportedSteps() throws Exception {
+        slow.paymentKey = "zahlung-1";
         slow.onCall = () -> assertEquals("zahlung-1", storedPaymentKey(slow.lastInstanceId));
         slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Zahlungsanbieter ist nicht erreichbar.");
         var id = startSlowCall();
@@ -3065,10 +3068,10 @@ class ProcessExecutionPostgresTest {
         when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
             slow.entered.release();
             awaitLatch(slow.answer);
+            if (failure.endsWith("without status")) return paymentAnswer(null);
             if (!outcomeKnown) throw new PaymentException("Der Zahlungsanbieter ist nicht erreichbar.");
             return paymentAnswer(XBezahldienstStatus.INITIAL);
         });
-            if (failure.endsWith("without status")) return paymentAnswer(null);
         var requestPayment = requestPayment(paymentProvider(), definition);
         var message = paymentRequested().getCommunicationRequest();
         slow.staffCall = context -> {
@@ -3349,10 +3352,18 @@ class ProcessExecutionPostgresTest {
         when(configurations.deriveConfiguration(provider, definition)).thenReturn(configuration);
         var definitions = mock(PaymentProviderDefinitionsService.class);
         when(definitions.getProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
-        var listener = new FormPaymentTransactionChangeListener(tasks, requestService, new ProcessNodeExecutionLoggerFactory(events, null), instances);
-        var attempts = new PaymentTaskAttemptService(tasks, new PaymentTransactionService(List.of(listener), mock(ProsunaConfig.class), storedPayments,
+        var listener = spy(new FormPaymentTransactionChangeListener(tasks, requestService, new ProcessNodeExecutionLoggerFactory(events, null), instances));
+        if (failFirstNotification) {
+            // The notice is part of the transaction that fails.
+            doAnswer(call -> {
+                call.callRealMethod();
+                throw new IllegalStateException("Notification failed");
+            }).doCallRealMethod().when(listener).onChange(any());
+        }
+        paymentService = new PaymentTransactionService(List.of(listener), mock(ProsunaConfig.class), storedPayments,
                 mock(AuditService.class, RETURNS_DEEP_STUBS), definitions, mock(PaymentProviderRepository.class),
-                configurations, transactions, new SimpleMeterRegistry()));
+                configurations, transactions, new SimpleMeterRegistry());
+        var attempts = new PaymentTaskAttemptService(tasks, paymentService);
         return context -> {
             var payload = new PaymentPayload();
             var payment = attempts.requestPayment(context, provider, payload, "https://prosuna.example/zahlung", prepared -> Map.of(), "Fehlgeschlagen.");
@@ -3465,6 +3476,51 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.Aborted), taskStatuses(id));
         assertEquals(List.of("Vorgang manuell beendet", "Zahlung für beendete Aufgabe eingegangen", "Ergebnis nicht übernommen", "Zahlung prüfen"), historyTitles(id));
         assertEquals(0, resumeRequests(id));
+    }
+
+    /** Nothing but the stored mark asks for another notification, and the termination can also come before it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedNotificationOfADirectConfirmationLeavesTheRefundNoticeExactlyOnce(boolean terminatedBefore) throws Exception {
+        failFirstNotification = true;
+        var definition = mock(PaymentProviderDefinition.class);
+        var request = new XBezahldienstePaymentRequest();
+        request.setRandomRequestId();
+        when(definition.createPaymentRequest(any(), any(), any(), anyString())).thenReturn(request);
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            slow.entered.release();
+            awaitLatch(slow.answer);
+            return paymentAnswer(XBezahldienstStatus.PAYED);
+        });
+        slow.staffCall = requestPayment(paymentProvider(), definition);
+        var id = staffTask();
+        var sending = send(id);
+        assertTrue(slow.entered.tryAcquire(5, TimeUnit.SECONDS));
+        if (terminatedBefore) intervene(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running);
+        slow.answer.countDown();
+        failureOf(sending);
+        var payment = storedPayments.findById(storedPaymentKey(id)).orElseThrow();
+        assertEquals(XBezahldienstStatus.PAYED, payment.getStatus());
+        assertTrue(payment.isNotificationPending());
+        assertEquals(0, refundNotices(id));
+        if (!terminatedBefore) {
+            startIntervention(id, ProcessInstanceIntervention.InstanceTerminated, ProcessInstanceStatus.Running, List.of(taskId(id)), List.of()).get(5, TimeUnit.SECONDS);
+            assertEquals(1, refundNotices(id));
+        }
+
+        paymentService.poll();
+        paymentService.poll();
+
+        assertFalse(storedPayments.findById(payment.getKey()).orElseThrow().isNotificationPending());
+        assertEquals(1, refundNotices(id));
+        assertTrue(historyTitles(id).contains(terminatedBefore ? "Zahlung für beendete Aufgabe eingegangen" : "Bestätigte Zahlung bei manueller Beendigung"));
+        assertEquals(0, resumeRequests(id));
+        verify(definition, times(1)).initiatePayment(any(), any(), any());
+    }
+
+    private int refundNotices(long instanceId) {
+        return sql.queryForObject("select count(*) from process_instance_events where process_instance_id = ? and event_type = 'PaymentReviewRequired'",
+                Integer.class, instanceId);
     }
 
     /** The confirmation finds a running instance, and ending the instance removes the request to resume the task. */
@@ -3811,6 +3867,7 @@ class ProcessExecutionPostgresTest {
         private volatile Runnable afterCommit;
         private final AtomicInteger failing = new AtomicInteger();
         private volatile Runnable afterRollback;
+        private final AtomicReference<Thread> rollbackFailure = new AtomicReference<>();
 
         private UnacknowledgedCommits(PlatformTransactionManager delegate) {
             this.delegate = delegate;
@@ -3864,11 +3921,15 @@ class ProcessExecutionPostgresTest {
             }
         }
 
+        private void failNextRollback(Thread thread) {
+            rollbackFailure.set(thread);
+        }
+
         @Override
         public void rollback(@Nonnull TransactionStatus status) {
             delegate.rollback(status);
+            if (rollbackFailure.compareAndSet(Thread.currentThread(), null)) throw new TransactionSystemException("Rollback failed");
         }
-        private final AtomicReference<Thread> rollbackFailure = new AtomicReference<>();
     }
 
     /** An automatic element. The slow variant waits for an external answer. */
@@ -3922,14 +3983,9 @@ class ProcessExecutionPostgresTest {
                     onCall.run();
                     return calls.incrementAndGet();
                 });
-        private void failNextRollback(Thread thread) {
-            rollbackFailure.set(thread);
-        }
-
                 context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
                 entered.release();
                 try {
-            if (rollbackFailure.compareAndSet(Thread.currentThread(), null)) throw new TransactionSystemException("Rollback failed");
                     answer.await();
                 } catch (InterruptedException exception) {
                     throw new IllegalStateException(exception);

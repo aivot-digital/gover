@@ -38,6 +38,9 @@ public class PaymentTransactionEntity {
 
     private String paymentError;
 
+    /** The current status is stored, but the change listeners have not processed it yet. */
+    private boolean notificationPending;
+
     @NotNull
     private String redirectUrl;
 
@@ -138,6 +141,15 @@ public class PaymentTransactionEntity {
 
     public PaymentTransactionEntity setPaymentError(String paymentError) {
         this.paymentError = paymentError;
+        return this;
+    }
+
+    public boolean isNotificationPending() {
+        return notificationPending;
+    }
+
+    public PaymentTransactionEntity setNotificationPending(boolean notificationPending) {
+        this.notificationPending = notificationPending;
         return this;
     }
 }
