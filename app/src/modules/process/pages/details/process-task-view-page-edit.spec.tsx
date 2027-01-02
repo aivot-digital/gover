@@ -1,4 +1,4 @@
-import React, {type ComponentProps} from 'react';
+import React, {type ComponentProps, useState} from 'react';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createMemoryRouter, Link, RouterProvider} from 'react-router-dom';
@@ -14,6 +14,7 @@ import {
     type TaskView,
 } from '../../services/process-instance-task-api-service';
 import {ProcessTaskViewPageEdit} from './process-task-view-page-edit';
+import {ProcessInstanceStatus} from '../../enums/process-instance-status';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {BaseApiService} from '../../../../services/base-api-service';
 import type {ProcessInstanceAttachmentEntity} from '../../entities/process-instance-attachment-entity';
@@ -105,12 +106,19 @@ async function renderPage(initialValues: AuthoredElementValues, targetLoader?: (
         .mockResolvedValue({...createTaskView(initialValues), events});
     const putTaskView = vi.spyOn(ProcessInstanceTaskApiService.prototype, 'putStaffTaskView')
         .mockResolvedValue(createTaskView(initialValues));
+    let rerender: () => void = () => undefined;
+    function Page() {
+        const [, setRenders] = useState(0);
+        rerender = () => act(() => setRenders((renders) => renders + 1));
+        return <ProcessTaskViewPageEdit/>;
+    }
+
     const router = createMemoryRouter([
         {
             path: '/tasks/10/20/edit',
             element: (
                 <>
-                    <ProcessTaskViewPageEdit/>
+                    <Page/>
                     <Link to="/target">Aufgabe verlassen</Link>
                 </>
             ),
@@ -128,7 +136,7 @@ async function renderPage(initialValues: AuthoredElementValues, targetLoader?: (
     await screen.findByRole('button', {name: 'Werte ändern'});
 
     expect(getTaskView).toHaveBeenCalledWith(10, 20);
-    return {putTaskView};
+    return {putTaskView, rerender: () => rerender()};
 }
 
 describe('ProcessTaskViewPageEdit autosave', () => {
@@ -402,6 +410,47 @@ describe('ProcessTaskViewPageEdit events', () => {
         vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockResolvedValue(testState.item.task as never);
         send();
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    });
+
+    it.each(['after', 'before'])('keeps this warning if the instance is locked and unlocked %s the answer', async (order) => {
+        vi.restoreAllMocks();
+        testState.item.task.status = ProcessTaskStatus.AwaitingStaff;
+        testState.item.task.id = 20;
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+        const warning = 'Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen.';
+        const view = await renderPage({}, undefined, [{event: 'send', label: 'E-Mail versenden'}]);
+        let fail: (error: unknown) => void = () => undefined;
+        view.putTaskView.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+        const answer = () => act(async () => fail({status: 409, message: warning, displayableToUser: true, details: {reason: 'check_before_repetition'}}));
+        const setInstanceStatus = (status: ProcessInstanceStatus) => {
+            testState.item.instance = {id: 10, status} as never;
+            view.rerender();
+        };
+        try {
+            setInstanceStatus(ProcessInstanceStatus.Running);
+            fireEvent.click(await screen.findByRole('button', {name: 'E-Mail versenden'}));
+            await waitFor(() => expect(view.putTaskView).toHaveBeenCalled());
+            if (order === 'after') {
+                await answer();
+                expect(screen.getByRole('alert')).toHaveTextContent(warning);
+            }
+            setInstanceStatus(ProcessInstanceStatus.Locked);
+            expect(screen.queryByRole('button', {name: 'E-Mail versenden'})).not.toBeInTheDocument();
+            if (order === 'before') await answer();
+            setInstanceStatus(ProcessInstanceStatus.Running);
+
+            expect(await screen.findByRole('button', {name: 'E-Mail versenden'})).toBeEnabled();
+            expect(screen.getByRole('alert')).toHaveTextContent(warning);
+
+            // The warning is about this task only.
+            testState.item.task.id = 21;
+            view.rerender();
+            expect(await screen.findByRole('button', {name: 'E-Mail versenden'})).toBeEnabled();
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        } finally {
+            testState.item.task.id = 20;
+            testState.item.instance = null;
+        }
     });
 });
 
