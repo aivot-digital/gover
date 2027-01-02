@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.submission.services;
 
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
@@ -109,9 +110,10 @@ class DestinationKeyPayloadServiceTest {
         currentProcessData.put("optional", null);
 
         var updatedProcessData = service.buildUpdatedProcessData(
-                createRoot(name),
+                List.of(createRoot(name)),
                 derivedRuntimeData,
-                currentProcessData
+                currentProcessData,
+                new AuthoredElementValues()
         );
 
         var expectedPerson = new LinkedHashMap<String, Object>();

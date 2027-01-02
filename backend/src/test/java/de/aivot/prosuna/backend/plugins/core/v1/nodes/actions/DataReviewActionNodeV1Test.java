@@ -2152,6 +2152,33 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** Functions in a review read changed rows by position, so they can combine the data of two rows. */
+    @Test
+    void aComputedInternalListDoesNotStoreDataOfMovedRows() throws Exception {
+        useChildren();
+        var kim = Map.of("firstName", "Kim", "age", 7);
+        var robin = Map.of("firstName", "Robin", "age", 9);
+        var details = new ReplicatingContainerLayoutElement();
+        details.setId("details");
+        details.setLabel("Alter");
+        details.setDestinationKey("children");
+        details.setDisabled(true);
+        details.setChildren(List.of(text("detailName", "Vorname", "firstName"), text("age", "Alter")));
+        details.setValue(new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(
+                "$.children.map(child => ({detailName: child.firstName, age: String(child.age)}))")));
+        configuration.internalInformation = group("internal", details);
+        for (var positions : List.of(List.of(0, 1), List.of(1), List.of(1, 0), List.of(0))) {
+            task.setNodeData(new HashMap<>()).getProcessData().put("children", List.of(kim, robin));
+            var update = othersCorrect(staffView().data().putLiteral(choice("children"), positions.equals(List.of(0, 1)) ? "correct" : "corrected").putLiteral(note("children"), "Laut Akte"));
+            var shown = rows(update);
+            update.putLiteral("children", positions.stream().map(shown::get).toList());
+            rows(update).forEach(row -> row.getValues().putLiteral(choice("firstName"), "correct"));
+            staffEvent(EVENT_ACCEPT, update);
+            assertEquals(positions.stream().map(position -> List.of("Kim 7", "Robin 9").get(position)).toList(),
+                    ((List<?>) task.getProcessData().get("children")).stream().map(row -> ((Map<?, ?>) row).get("firstName") + " " + ((Map<?, ?>) row).get("age")).toList(), positions.toString());
+        }
+    }
+
     @Test
     void aRowThatOnlyTheListOfALongerArrayAddsIsSaved() throws Exception {
         useChildren();
@@ -7063,6 +7090,82 @@ class DataReviewActionNodeV1Test {
         }
     }
 
+    /** Without an edit, nothing changes, although the function returns the rows in another order. */
+    @Test
+    void computedListsKeepTheOtherDataOfTheRowsThatTheyRead() throws Exception {
+        useChildren();
+        var children = element(configuration.dataDefinition, "children", ReplicatingContainerLayoutElement.class);
+        children.setDisabled(true);
+        children.setValue(javascript("[...$.children].reverse().map(child => ({firstName: child.firstName}))"));
+        var stored = List.of(child("Kim", 1), child("Robin", 2));
+        task.getProcessData().put("children", stored);
+
+        staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+
+        assertEquals(stored, task.getProcessData().get("children"));
+    }
+
+    @Test
+    void computedListsDoNotLoseItemsOfAnArrayThatTheyDoNotRead() throws Exception {
+        var children = list("children", null, text("firstName", "Vorname", "children[*].firstName"), text("group", "Gruppe", "profiles[*].group"));
+        children.setLabel("Kinder");
+        children.setDisabled(true);
+        var kim = Map.of("id", "k", "firstName", "Kim", "age", 5);
+        var robin = Map.of("id", "r", "firstName", "Robin", "age", 9);
+        var profileOfKim = Map.of("id", "k", "group", "A", "ref", 1);
+        var profileOfRobin = Map.of("id", "r", "group", "B", "ref", 2);
+        var row = ".map(child => ({firstName: child.firstName, group: ({k: 'A', r: 'B'})[child.id]}))";
+
+        for (var isInternal : List.of(false, true)) {
+            configuration.dataDefinition = isInternal ? group("data", text("name", "Name")) : group("data", text("name", "Name"), children);
+            configuration.internalInformation = isInternal ? group("internal", children) : null;
+            for (var change : List.of(".filter(child => child.age > 6)", ".slice().reverse()")) {
+                for (var profiles : List.of(List.of(profileOfKim, profileOfRobin), List.of(profileOfRobin, profileOfKim))) {
+                    var data = Map.<String, Object>of("name", "Ida", "children", List.of(kim, robin), "profiles", profiles);
+                    var message = isInternal + change + profiles;
+                    children.setValue(javascript("$.children" + change + row));
+                    startReview(data);
+                    staffEvent(EVENT_ACCEPT, othersCorrect(staffView().data()));
+                    assertEquals(json(data), json(task.getProcessData()), message);
+
+                    // Only the correction of the name changes the rows.
+                    children.setValue(javascript("($.name === 'Ada' ? $.children" + change + " : $.children)" + row));
+                    startReview(data);
+                    var update = correct(staffView().data(), "name", "Ada");
+                    rateOthersCorrect(configuration.dataDefinition.getChildren(), update);
+                    if (isInternal) {
+                        // Nobody sees this list during the review, so it stops nothing and is left out.
+                        staffEvent(EVENT_ACCEPT, update);
+                        assertEquals(json(Map.of("name", "Ada", "children", List.of(kim, robin), "profiles", profiles)), json(task.getProcessData()), message);
+                    } else {
+                        var problem = assertThrows(ResponseException.class, () -> staffEvent(EVENT_ACCEPT, update), message).getMessage();
+                        assertTrue(problem.contains("„Kinder“ ergibt nach Ihren Änderungen andere Datensätze"), problem);
+                        assertEquals(json(data), json(task.getProcessData()), message);
+                    }
+                }
+            }
+        }
+    }
+
+    /** An internal list that nobody edited shows the old values of the same records, but does not object. */
+    @Test
+    void aReviewedComputedListIsSavedDespiteAnUntouchedInternalListForTheSameRecords() throws Exception {
+        var children = list("children", "children", text("firstName", "Vorname"));
+        children.setDisabled(true);
+        configuration.dataDefinition = group("data", text("name", "Name"), children);
+        var data = Map.<String, Object>of("name", "Ida", "children", people("Kim", "Robin"));
+        for (var internalList : List.of(
+                list("internalList", "children", text("otherName", "Interner Vorname", "firstName"), text("remark", "Vermerk", "remark")),
+                list("internalList", null, text("otherName", "Interner Vorname", "children[*].firstName")))) {
+            configuration.internalInformation = group("internal", internalList);
+            children.setValue(javascript("$.children.map(child => ({firstName: $.name === 'Ada' ? child.firstName.toUpperCase() : child.firstName}))"));
+            assertAccepted(data, Map.of("name", "Ada", "children", people("KIM", "ROBIN")), update -> correct(update, "name", "Ada"), "corrected source");
+            // As long as nobody changes its source, a computed list keeps the stored values, as without an internal list.
+            children.setValue(javascript("$.children.map(child => ({firstName: child.firstName.toUpperCase()}))"));
+            assertAccepted(data, data, update -> { }, "unedited");
+        }
+    }
+
     @Test
     void reviewedListsWithTheSameDataKeyDoNotMixTheirRows() throws Exception {
         useChildren();
@@ -7501,6 +7604,10 @@ class DataReviewActionNodeV1Test {
         task.getProcessData().put("street", "Weg 1");
         var fields = configuration.dataDefinition.getChildren();
         configuration.dataDefinition = group("data", fields.getFirst(), dynamic("family", "element.children", text("street", "Straße"), fields.getLast()));
+    }
+
+    private static ElementValueFunctions javascript(String code) {
+        return new ElementValueFunctions().setType(ValueFunctionType.Javascript).setJavascriptCode(JavascriptCode.of(code));
     }
 
     private static List<Map<String, Object>> people(String... names) {

@@ -92,6 +92,7 @@ import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.submission.services.ElementDataTransformService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.BeforeEach;
@@ -756,6 +757,35 @@ class ApprovalActionNodeV1Test {
         var completed = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, result);
         assertEquals(processData, completed.getProcessData());
         assertFalse(completed.getProcessData().containsKey("approvalRemark"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approve", "reject"})
+    void listRowsKeepTheirOtherDataWhenARowIsRemoved(String event) throws Exception {
+        var configuration = dataModeConfiguration("list-root", ListRowTestSupport.membersList());
+        var processData = ListRowTestSupport.PROCESS_DATA;
+        var context = new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(), processData), null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));
+
+        var result = node.onEventFromStaffTaskView(context,
+                ListRowTestSupport.withoutFirstRow(node.getStaffTaskView(context).data()), event).orElseThrow();
+
+        assertEquals(ListRowTestSupport.MEMBERS_WITHOUT_ADA, result.getProcessData().get("members"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approve", "reject"})
+    void conflictingRowsOfTwoListsForTheSameDataAreRejected(String event) throws Exception {
+        var lists = new GroupLayoutElement();
+        lists.setId("lists");
+        lists.setChildren(List.of(ListRowTestSupport.membersList(), ListRowTestSupport.rolesList()));
+        var configuration = dataModeConfiguration("list-root", lists);
+        var processData = ListRowTestSupport.PROCESS_DATA;
+        var context = new ProcessNodeExecutionContextUIStaff<>(logger(), processNode(configuration), processInstance("process-owner"),
+                task(77L, Map.of(), processData), null, user("staff-1"), nodeConfiguration(configuration), currentProcessData(processData));
+        var inputs = ListRowTestSupport.withAnotherRole(node.getStaffTaskView(context).data());
+
+        assertThrows(ResponseException.class, () -> node.onEventFromStaffTaskView(context, inputs, event));
     }
 
     private static AuthoredElementValues dataModeConfiguration() {

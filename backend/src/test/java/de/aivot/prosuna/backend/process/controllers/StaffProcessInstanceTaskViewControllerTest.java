@@ -8,21 +8,27 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
+import de.aivot.prosuna.backend.elements.models.ComputedElementSubState;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationOptions;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
+import de.aivot.prosuna.backend.elements.models.elements.ElementOverrideFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
 import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
+import de.aivot.prosuna.backend.lib.models.LockVersioned;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
 import de.aivot.prosuna.backend.nocode.models.NoCodeExpression;
 import de.aivot.prosuna.backend.nocode.models.NoCodeProcessDataReference;
@@ -74,6 +80,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -366,6 +373,95 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void update_RejectsUnmatchedRowsBeforeStoringFiles() throws ResponseException {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues()),
+                new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues())));
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+        var row = "{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}";
+        var inputs = "{\"list\":{\"type\":\"Literal\",\"value\":[" + row + "]}}";
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, "complete", null));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        var details = assertInstanceOf(DerivedRuntimeElementData.class, exception.getDetails());
+        assertTrue(details.getElementStates().get("list").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden."));
+        assertFalse(provider.eventInvoked);
+        assertFalse(fixture.fileUploadMultipartInputService().validatedFiles);
+
+        // The page offers to reload it for this kind of conflict, and the saved draft stays as it was.
+        var conflict = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null, null, null, null));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals(LockVersioned.CONFLICT_DETAILS, conflict.getDetails());
+        assertFalse(fixture.fileUploadMultipartInputService().validatedFiles);
+        assertFalse(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
+
+        // As long as no row was removed, the rows still match and the draft is saved, also with invalid inputs.
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                inputs.replace(row, row + "," + row.replace("7a01", "7a02")), null, null, null, null);
+        var draft = assertInstanceOf(AuthoredElementValues.class, fixture.task().getRuntimeData().get(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
+        assertEquals(List.of("first", "second"), ReplicatingContainerLayoutElement._formatValue(draft.getLiteral("list")).stream()
+                .map(ReplicatingContainerLayoutElementValue::getId).toList());
+    }
+
+    @Test
+    void update_ReportsAnUnmatchedNestedListInTheRowOfThePage() {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.nestedList = new ReplicatingContainerLayoutElement();
+        provider.nestedList.setId("nested");
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues()),
+                new ReplicatingContainerLayoutElementValue().setId("second").setValues(new AuthoredElementValues().putLiteral("nested", List.of(
+                        new ReplicatingContainerLayoutElementValue().setId("second-1").setValues(new AuthoredElementValues()),
+                        new ReplicatingContainerLayoutElementValue().setId("second-2").setValues(new AuthoredElementValues()))))));
+        var elementDerivationService = new TestElementDerivationService();
+        var rows = new ComputedElementState().setSubStates(List.of(
+                ComputedElementSubState.of("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", new ComputedElementStates()),
+                ComputedElementSubState.of("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", new ComputedElementStates())));
+        elementDerivationService.result.getElementStates().put("list", rows);
+        var fixture = createFixture(provider, elementDerivationService);
+
+        var exception = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), """
+                        {"list": {"type": "Literal", "value": [
+                            {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01", "values": {}},
+                            {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", "values": {"nested": {"type": "Literal", "value": [
+                                {"id": "3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a03", "values": {}}]}}}]}}""", null, null, "complete", null));
+
+        assertInstanceOf(DerivedRuntimeElementData.class, exception.getDetails());
+        assertNull(rows.getError());
+        assertTrue(rows.getSubStates().getFirst().getStates().isEmpty());
+        assertTrue(rows.getSubStates().getLast().getStates().get("nested").getError().startsWith("Die Datensätze konnten nicht zugeordnet werden."));
+        // The page only finds the row by the ID that it sent.
+        var derivedRows = ReplicatingContainerLayoutElement._formatValue(elementDerivationService.lastRequest.authoredElementValues().getLiteral("list"));
+        assertEquals("3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a02", derivedRows.getLast().getId());
+        assertFalse(provider.eventInvoked);
+    }
+
+    @Test
+    void everyDerivationReadsThePrefilledValues() throws ResponseException {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues())));
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"list\":{\"type\":\"Literal\",\"value\":[{\"id\":\"first\",\"values\":{}}]}}", null, null, "complete", null);
+        fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), new AuthoredElementValues(), null);
+
+        assertTrue(provider.eventInvoked);
+        // Before and after the files are stored, for the removable attachments of the dynamic list, and for the preview.
+        assertEquals(4, elementDerivationService.requests.size());
+        elementDerivationService.requests.forEach(request ->
+                assertSame(provider.prefilledValues, request.derivationOptions().getPrefilledValues()));
+    }
+
+    @Test
     void update_ValidatesAnEventAgainWithTheNamesOfTheStoredFiles() {
         var provider = new EventValidatedStaffProcessNodeDefinition();
         var elementDerivationService = new TestElementDerivationService();
@@ -624,6 +720,23 @@ class StaffProcessInstanceTaskViewControllerTest {
                 "{\"obsolete\": {\"type\": \"Literal\", \"value\": \"x\"}}", null, null, "complete", null));
         assertEquals("Prüfen Sie die Angaben.", error.getTitle());
         assertEquals(Set.of("file", "obsolete", "same", "rows"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getReplacedInputs().keySet());
+    }
+
+    @Test
+    void update_ReturnsTheRowIdsThatItAdoptedWithARejectedEvent() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.prefilledValues = new AuthoredElementValues().putLiteral("list", List.of(
+                new ReplicatingContainerLayoutElementValue().setId("first").setValues(new AuthoredElementValues())));
+        provider.rejection = ResponseException.badRequest(new DerivedRuntimeElementData());
+        var fixture = createFixture(provider, new TestElementDerivationService());
+
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"list\":{\"type\":\"Literal\",\"value\":[{\"id\":\"3f0c1b52-7f0e-4a53-9a53-0d6a1f0f7a01\",\"values\":{}}]}}", null, null, "complete", null));
+
+        // The errors in the rows have these IDs, so the page only finds them after it took over the rows.
+        assertEquals(JsonMapperTestUtils.createMapper().readTree("""
+                {"list": {"type": "Literal", "value": [{"id": "first", "values": {}}]}}"""),
+                JsonMapperTestUtils.createMapper().valueToTree(error.getDetails()).get("replacedInputs"));
     }
 
     @Test
@@ -1016,6 +1129,7 @@ class StaffProcessInstanceTaskViewControllerTest {
 
     private static final class TestElementDerivationService extends ElementDerivationService {
         private ElementDerivationRequest lastRequest;
+        private final List<ElementDerivationRequest> requests = new ArrayList<>();
         private DerivedRuntimeElementData result = new DerivedRuntimeElementData(new EffectiveElementValues(), new ComputedElementStates());
         private final Map<AuthoredElementValues, DerivedRuntimeElementData> results = new HashMap<>();
 
@@ -1026,6 +1140,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         @Override
         public DerivedRuntimeElementData derive(ElementDerivationRequest request) {
             lastRequest = request;
+            requests.add(request);
             return results.getOrDefault(request.authoredElementValues(), result);
         }
 
@@ -1111,6 +1226,8 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean acceptsInvalidInputs;
         private ResponseException rejection;
         private boolean retiresReplacedFiles;
+        private AuthoredElementValues prefilledValues;
+        private ReplicatingContainerLayoutElement nestedList;
         private List<FileUploadInputElement> uploads = List.of();
         private final AuthoredElementValues data = new AuthoredElementValues();
         private final AuthoredElementValues trustedData = new AuthoredElementValues();
@@ -1211,6 +1328,16 @@ class StaffProcessInstanceTaskViewControllerTest {
             layout.setId("staff-root");
             layout.addChild(requiredField);
             uploads.forEach(layout::addChild);
+            if (prefilledValues != null) {
+                var list = new ReplicatingContainerLayoutElement();
+                list.setId("list");
+                list.setOverride(new ElementOverrideFunctions().setJavascriptCode(JavascriptCode.of("element")));
+                if (nestedList != null) {
+                    list.addChild(nestedList);
+                }
+                layout.addChild(list);
+                return ProcessNodeStaffView.ofPrefilled(context, layout, List.of(new TaskViewEvent("Complete", "complete")), prefilledValues);
+            }
             return ProcessNodeStaffView.of(
                     context,
                     layout,

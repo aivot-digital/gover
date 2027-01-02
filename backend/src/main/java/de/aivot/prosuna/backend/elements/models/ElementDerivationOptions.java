@@ -39,6 +39,14 @@ public class ElementDerivationOptions {
     @Nullable
     private AuthoredElementValues trustedAuthoredValues;
     /**
+     * The values that the form was prefilled with from the process data. With them, the process data that expressions
+     * read keep the other data of each list row with this row, like the process data that are stored on completion. Set
+     * only on the server.
+     */
+    @JsonIgnore
+    @Nullable
+    private AuthoredElementValues prefilledValues;
+    /**
      * Elements whose inputs cannot be edited at the moment, although their definition allows it, including everything
      * inside them. They take their values from {@link #trustedAuthoredValues} and are displayed as disabled. Set only
      * on the server.
@@ -115,6 +123,7 @@ public class ElementDerivationOptions {
 
         copy.ignoreAuthoredValuesOfNonEditableInputs = ignoreAuthoredValuesOfNonEditableInputs;
         copy.trustedAuthoredValues = trustedAuthoredValues;
+        copy.prefilledValues = prefilledValues;
         copy.lockedElementIds = containsLocked(parentId) ? Set.of(ALL_ELEMENTS) : lockedElementIds;
         copy.fixedRowContainerIds = fixedRowContainerIds;
         copy.replacedElements = replacedElements;
@@ -264,6 +273,18 @@ public class ElementDerivationOptions {
     @JsonIgnore
     public ElementDerivationOptions setTrustedAuthoredValues(@Nullable AuthoredElementValues trustedAuthoredValues) {
         this.trustedAuthoredValues = trustedAuthoredValues;
+        return this;
+    }
+
+    @JsonIgnore
+    @Nullable
+    public AuthoredElementValues getPrefilledValues() {
+        return prefilledValues;
+    }
+
+    @JsonIgnore
+    public ElementDerivationOptions setPrefilledValues(@Nullable AuthoredElementValues prefilledValues) {
+        this.prefilledValues = prefilledValues;
         return this;
     }
 

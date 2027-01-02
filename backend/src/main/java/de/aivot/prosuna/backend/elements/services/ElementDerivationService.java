@@ -207,10 +207,38 @@ public class ElementDerivationService {
 
         checkDeferredSelectDependencies(selectDependencies);
 
-        return new DerivedRuntimeElementData(
+        var derivedData = new DerivedRuntimeElementData(
                 effectiveElementValues,
                 computedElementStates
         );
+        checkRows(request, derivedData);
+        return derivedData;
+    }
+
+    /** Rows of the process data would otherwise silently lose data or changes. */
+    private void checkRows(@Nonnull ElementDerivationRequest request, @Nonnull DerivedRuntimeElementData derivedData) {
+        var options = request.derivationOptions();
+        if (options.getPrefilledValues() == null || options.containsSkipErrors(request.element().getId())) {
+            return;
+        }
+
+        elementDataTransformService.findRowConflicts(
+                List.of(request.element()),
+                derivedData,
+                request.processExecutionData().getProcessData(),
+                options.getPrefilledValues(),
+                List.of()
+        ).forEach(conflict -> {
+            if (conflict.state().getError() == null && !options.containsSkipErrors(conflict.list().getId())) {
+                conflict.state().setError(conflict.decidingList() == null
+                        ? "Die Datensätze dieser Liste lassen sich den vorhandenen Vorgangsdaten nicht eindeutig zuordnen. "
+                                + "Damit keine Angaben verloren gehen, kann die Aufgabe nicht abgeschlossen werden. Die Liste oder ihre Berechnung muss im Prozess angepasst werden."
+                        : "Diese Liste und " + (StringUtils.isNullOrEmpty(conflict.decidingList().getLabel())
+                                ? "eine andere Liste" : "die Liste " + StringUtils.quote(conflict.decidingList().getLabel()))
+                                + " enthalten Angaben zu denselben Datensätzen, wurden aber unterschiedlich geändert. Fügen Sie Datensätze in beiden Listen gleich hinzu "
+                                + "und löschen oder verschieben Sie sie auch in beiden gleich, damit keine Änderungen verloren gehen.");
+            }
+        });
     }
 
     /**
@@ -455,7 +483,8 @@ public class ElementDerivationService {
                             elementDataTransformService,
                             rootElement,
                             valuesOutsideRows,
-                            computedElementStates
+                            computedElementStates,
+                            options.getPrefilledValues()
                     );
 
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
@@ -610,7 +639,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(currentElement)
@@ -685,7 +715,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             for (var entry : override.getFieldNoCodeMap().entrySet()) {
@@ -770,7 +801,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(currentElement)
@@ -791,7 +823,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             return noCodeEvaluationService
@@ -1006,7 +1039,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(baseElement)
@@ -1035,7 +1069,8 @@ public class ElementDerivationService {
                         elementDataTransformService,
                         rootElement,
                         effectiveElementValues,
-                        computedElementStates
+                        computedElementStates,
+                        options.getPrefilledValues()
                 );
 
                 var derivedValue = noCodeEvaluationService
@@ -1532,7 +1567,8 @@ public class ElementDerivationService {
                                                 elementDataTransformService,
                                                 rootElement,
                                                 effectiveElementValues,
-                                                computedElementStates
+                                                computedElementStates,
+                                                options.getPrefilledValues()
                                         )
                         )
                         .registerElementObject(baseElement)
@@ -1556,7 +1592,8 @@ public class ElementDerivationService {
                     elementDataTransformService,
                     rootElement,
                     effectiveElementValues,
-                    computedElementStates
+                    computedElementStates,
+                    options.getPrefilledValues()
             );
 
             for (var validationExpression : validation.getNoCodeList()) {

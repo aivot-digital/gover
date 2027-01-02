@@ -716,7 +716,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
                 ),
                 data
         );
-        return withRevision(context, hasCurrentFormat(view.data()) ? view : new ProcessNodeStaffView(layout, view.events(), data));
+        return withRevision(context, hasCurrentFormat(view.data()) ? view : new ProcessNodeStaffView(layout, view.events(), data, null));
     }
 
     /** Only a task that failed can start again, so staff end a review that cannot continue. */
@@ -731,7 +731,7 @@ public class DataReviewActionNodeV1 implements ProcessNodeDefinition<DataReviewA
         var layout = new GroupLayoutElement();
         layout.setId(DataReviewForm.id("outdated-view"));
         layout.addChild(alert);
-        return withRevision(context, new ProcessNodeStaffView(layout, List.of(new TaskViewEvent("Begonnene Prüfung verwerfen", EVENT_DISCARD, "outlined", "error")), new AuthoredElementValues()));
+        return withRevision(context, new ProcessNodeStaffView(layout, List.of(new TaskViewEvent("Begonnene Prüfung verwerfen", EVENT_DISCARD, "outlined", "error")), new AuthoredElementValues(), null));
     }
 
     /** Frames a field outside rows and the fields in its rows. The derivation replaces the frames in the rows that the review knows. */

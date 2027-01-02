@@ -17,7 +17,7 @@ import {ProcessTaskViewPageEdit} from './process-task-view-page-edit';
 import {ProcessTaskStatus} from '../../enums/process-task-status';
 import {BaseApiService} from '../../../../services/base-api-service';
 import type {ProcessInstanceAttachmentEntity} from '../../entities/process-instance-attachment-entity';
-import {SnackbarSeverity} from '../../../../slices/shell-slice';
+import {SnackbarAction, SnackbarSeverity, SnackbarType} from '../../../../slices/shell-slice';
 import * as confirmDialog from '../../../../dialogs/confirm-dialog/confirm-dialog';
 
 const testState = vi.hoisted(() => ({
@@ -226,6 +226,36 @@ describe('ProcessTaskViewPageEdit autosave', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('Die Bearbeitungsfrist dieser Aufgabe ist abgelaufen.');
         expect(screen.queryByRole('button', {name: 'Werte ändern'})).not.toBeInTheDocument();
         expect(testState.refresh).toHaveBeenCalledOnce();
+        fireEvent(window, new Event('online'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+        expect(putTaskView).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the inputs and offers to reload the page when the save reports a conflict', async () => {
+        const {putTaskView} = await renderPage({});
+        putTaskView.mockRejectedValue({
+            status: 409,
+            message: 'Laden Sie die Seite neu.',
+            displayableToUser: true,
+            details: {reason: 'lock_version_conflict'},
+        });
+        vi.useFakeTimers();
+        testState.nextValues = {field: literalAuthoredValue('Input of an old page')};
+        fireEvent.click(screen.getByRole('button', {name: 'Werte ändern'}));
+        await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+
+        expect(testState.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            payload: expect.objectContaining({
+                message: expect.stringContaining('Laden Sie die Seite neu.'),
+                severity: SnackbarSeverity.Error,
+                type: SnackbarType.Dismissable,
+                action: SnackbarAction.ReloadPage,
+            }),
+        }));
+        expect(screen.getByTestId('authored-values')).toHaveTextContent('Input of an old page');
+        expect(screen.getByText('Zwischenspeichern fehlgeschlagen')).toBeInTheDocument();
+
+        // The same inputs would only fail again.
         fireEvent(window, new Event('online'));
         await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
         expect(putTaskView).toHaveBeenCalledOnce();
