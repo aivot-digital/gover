@@ -255,9 +255,12 @@ prosuna:
     # Consumers lock the process instance, so work on the same instance never runs concurrently.
     concurrency: "${PROSUNA_PROCESS_WORK_CONCURRENCY:4}"
   # Automatic elements that wait for external services, e.g. AI, HTTP and FIT-Connect elements, run on their own
-  # consumers without a database transaction. At shutdown they get this time to finish before their tasks fail. Spring
-  # waits five seconds longer for the message listeners, whatever spring.lifecycle.timeout-per-shutdown-phase says, so that
-  # the outcome can still be stored. The container platform must allow more time than both.
+  # consumers without a database transaction. At shutdown they get this time to finish and to store their outcome.
+  # Elements that still run are then interrupted, and the shutdown continues without waiting for them again. If they can
+  # no longer store their failure, their tasks end like those of a crashed backend, about five minutes later. Spring
+  # limits this phase of the shutdown to five seconds more than this time, whatever
+  # spring.lifecycle.timeout-per-shutdown-phase says. These seconds are an upper bound, not time reserved for
+  # interrupted elements. The container platform must allow more time than both.
   process-execution:
     concurrency: "${PROSUNA_PROCESS_EXECUTION_CONCURRENCY:4}"
     shutdown-timeout: "${PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT:PT25S}"
