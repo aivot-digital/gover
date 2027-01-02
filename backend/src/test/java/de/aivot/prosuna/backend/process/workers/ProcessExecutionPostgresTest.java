@@ -154,6 +154,7 @@ import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
@@ -1349,8 +1350,9 @@ class ProcessExecutionPostgresTest {
     }
 
     /** Every element stores its attachments the same way, so a storage that hangs must not keep the execution slot. */
-    @Test
-    void elementGivesUpAnAttachmentThatTheStorageDoesNotAccept() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void elementGivesUpAnAttachmentThatTheStorageDoesNotAccept(boolean alreadyUploaded) throws Exception {
         storeLimit = Duration.ofMillis(300);
         storedAs = "together";
         storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, files(), storageConfiguration("2"), instances,
@@ -1358,14 +1360,21 @@ class ProcessExecutionPostgresTest {
         when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
         when(definition.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
         var interrupted = new CountDownLatch(1);
-        when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(call -> {
+        Answer<?> hang = call -> {
             try {
-                return new CompletableFuture<StorageDocument>().get();
+                return new CompletableFuture<>().get();
             } catch (InterruptedException exception) {
                 interrupted.countDown();
                 throw new StorageException(exception, "interrupted");
             }
-        });
+        };
+        if (alreadyUploaded) {
+            // Its index entry needs another read, because the file has another path than expected.
+            when(definition.storeDocument(any(), anyString(), any(), any())).thenReturn(new StorageDocument("/renamed.pdf", "renamed.pdf", 1L, StorageItemMetadata.empty()));
+            when(definition.retrieveDocument(any(), anyString())).thenAnswer(hang);
+        } else {
+            when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(hang);
+        }
         slow.storing = this::storeAttachment;
         slow.answer.countDown();
         var id = instance(slowNodeId);
@@ -1376,7 +1385,12 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
         assertEquals(0, attachmentRows.count());
         // A part of the file could have arrived.
-        verify(definition).deleteDocument(any(), anyString());
+        verify(definition).deleteDocument(any(), alreadyUploaded ? eq("/renamed.pdf") : anyString());
+        // The same thread takes the next job.
+        slow.storing = context -> {};
+        var next = instance(slowNodeId);
+        consumer.consumeExecution(startRequest(next));
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(next));
     }
 
     /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
@@ -1989,7 +2003,8 @@ class ProcessExecutionPostgresTest {
         var index = new JdbcTemplate(pool);
         var storage = mock(StorageService.class);
         when(storage.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
-        when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
+        when(storage.storeDocument(any(), anyString(), any(byte[].class), any(), any())).thenAnswer(call -> {
+            call.<Consumer<StoredFile>>getArgument(4).accept(new StoredFile(new StorageProviderEntity().setId(1), call.getArgument(1)));
             // Like the clients of the storage providers.
             ExternalRequestGuard.dispatch(() -> null);
             onUpload.run();
@@ -1999,13 +2014,15 @@ class ProcessExecutionPostgresTest {
                     + "values (1, 0, ?, false, 'antwort.pdf', '{}')", path);
             return new StorageDocument(path, "antwort.pdf", 1L, StorageItemMetadata.empty());
         });
-        doAnswer(call -> {
+        Answer<?> deletion = call -> {
             ExternalRequestGuard.dispatch(() -> null);
-            String path = call.getArgument(1);
+            String path = call.getArgument(0) instanceof StoredFile file ? file.pathFromRoot() : call.getArgument(1);
             storedFiles.remove(path);
             index.update("delete from storage_index_items where path_from_root = ?", path);
             return null;
-        }).when(storage).deleteDocument(any(), anyString());
+        };
+        doAnswer(deletion).when(storage).deleteDocument(any(), anyString());
+        doAnswer(deletion).when(storage).deleteDocument(any());
         return storage;
     }
 

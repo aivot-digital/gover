@@ -143,13 +143,14 @@ class MediaAttachmentSetWriter {
     }
 
     private void deleteRolledBackFile(@Nonnull ProcessInstanceAttachmentEntity attachment) {
-        if (attachment.getStoragePathFromRoot() == null) {
+        var file = attachment.getStoredFile();
+        if (file == null) {
             return;
         }
         try {
             rollbackCleanup.executeWithoutResult(status -> {
                 try {
-                    storage.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                    storage.deleteDocument(file);
                 } catch (ResponseException e) {
                     throw new IllegalStateException(e);
                 }

@@ -88,11 +88,11 @@ public class ProcessInterventionAttachmentService {
     }
 
     private void removeFile(@Nonnull ProcessInstanceAttachmentEntity file) {
-        if (file.getStoragePathFromRoot() == null) return;
+        if (file.getStoredFile() == null) return;
         try {
             cleanup.executeWithoutResult(status -> {
                 try {
-                    storage.deleteDocument(file.getStorageProviderId(), file.getStoragePathFromRoot());
+                    storage.deleteDocument(file.getStoredFile());
                 } catch (ResponseException e) {
                     throw new IllegalStateException(e);
                 }
