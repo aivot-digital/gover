@@ -113,6 +113,13 @@ class DataReviewChangesTest {
         assertEquals(Map.of("people", List.of(PEOPLE.get(0), PEOPLE.get(1), Map.of(), Map.of("name", "Sam"))), saved.data());
     }
 
+    /** A change for a record that no other change adds must not replace the array by an object. */
+    @Test
+    void aChangeWithoutItsRecordNeverReplacesAnArray() {
+        var changes = new DataReviewChanges(List.of(new DataReviewChanges.Change(List.of("people", "+2", "name"), "Sam", null, false, null)));
+        assertThrows(IllegalStateException.class, () -> changes.apply(Map.of("people", PEOPLE), true));
+    }
+
     @Test
     void theReviewedDataAreAvailableWithoutTheInternalChanges() throws Exception {
         var data = Map.<String, Object>of("city", "Musterstadt", "note", "alt");

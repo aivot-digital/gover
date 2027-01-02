@@ -227,7 +227,8 @@ record DataReviewState(
 
     /**
      * The proposals with the fields that contain their values now. If the input that staff corrected is hidden or shows other
-     * data, another one that shows the corrected data decides, because these are still saved.
+     * data, another one that shows the corrected data decides, because these are still saved. The rules are those of
+     * {@link DataReviewChanges}, which drops the other changes.
      */
     @Nonnull
     private Map<String, Proposal> proposalsIn(@Nonnull GroupLayoutElement definition, @Nonnull ComputedElementStates states, @Nonnull DataReviewChanges.Work work,
@@ -239,10 +240,10 @@ record DataReviewState(
         var nextInputFields = DataReviewForm.inputFields(definition, states);
         var shownPaths = DataReviewScope.of(work).shownPaths(definition, states);
         proposals.forEach((key, proposal) -> {
-            var ownField = nextInputFields.get(inputOf(key));
+            var ownField = nextInputFields.get(ownInput(key, proposal, nextInputFields, shownPaths));
             var decidedBy = proposal.isShownByItsInput(key, shownPaths) || proposal.isOfRemovedRecord(work) ? null
-                    : shownPaths.entrySet().stream().filter(shown -> proposal.isShownBy(shown.getValue())).map(shown -> nextInputFields.get(inputOf(shown.getKey())))
-                    .filter(Objects::nonNull).findFirst().orElse(null);
+                    : proposal.pathsOutwards(work, shownPaths).flatMap(paths -> shownPaths.entrySet().stream().filter(shown -> isShownBy(paths, shown.getValue()))
+                            .map(shown -> nextInputFields.get(inputOf(shown.getKey()))).filter(Objects::nonNull)).findFirst().orElse(null);
             if (decidedBy == null && ownField != null && hasSameData.test(key)) {
                 decidedBy = ownField;
             }
@@ -251,6 +252,28 @@ record DataReviewState(
             }
         });
         return nextProposals;
+    }
+
+    /**
+     * The key of the input that staff corrected. A list like {@code people[0].jobs} can show those of another person by now, while
+     * the corrected one is still saved. Then it is the key of this list.
+     */
+    @Nullable
+    private String ownInput(@Nonnull String key, @Nonnull Proposal proposal, @Nonnull Map<String, String> nextInputFields, @Nonnull Map<String, List<List<Object>>> shownPaths) {
+        var input = inputOf(key);
+        var hasIndex = changes != null && changes.changes().stream().anyMatch(change -> change.inputs() != null && proposal.paths().contains(change.path()));
+        while (hasIndex && input.contains("/") && !nextInputFields.containsKey(input)) {
+            input = inputOf(input.substring(0, input.lastIndexOf('/')));
+            if (isShownBy(proposal.paths(), shownPaths.getOrDefault(input, List.of()).stream().map(path -> path.subList(0, path.size() - 1)).toList())) {
+                // The list still shows the record, so the form hides the input in this row.
+                return null;
+            }
+        }
+        return input;
+    }
+
+    private static boolean isShownBy(@Nonnull List<List<Object>> paths, @Nonnull List<List<Object>> shownPaths) {
+        return paths.stream().anyMatch(path -> shownPaths.stream().anyMatch(shown -> DataReviewScope.overlaps(path, shown)));
     }
 
     /** The key of an input, which for a row is the one of its list. */
@@ -361,8 +384,18 @@ record DataReviewState(
                     openParts.stream().map(part -> part.row() == null ? part : new DataReviewPart(part.kind(), part.entry(), names.records().getOrDefault(part.row(), part.row()), part.item())).toList(), paths);
         }
 
-        boolean isShownBy(@Nonnull List<List<Object>> shownPaths) {
-            return paths.stream().anyMatch(path -> shownPaths.stream().anyMatch(shown -> DataReviewScope.overlaps(path, shown)));
+        /**
+         * What a field has to show so that it can decide, from the corrected data outwards. The records of an array stay changed as
+         * long as the form shows anything in it, and the values of a new record stay with it if no list shows the record.
+         */
+        @Nonnull
+        private Stream<List<List<Object>>> pathsOutwards(@Nonnull DataReviewChanges.Work work, @Nonnull Map<String, List<List<Object>>> shownPaths) {
+            var records = Stream.concat(
+                    paths.stream().filter(path -> path.getLast().equals(DataReviewScope.RECORDS)).map(path -> path.subList(0, path.size() - 1)),
+                    paths.stream().flatMap(path -> work.arraysWithNewRecord(path)
+                            .filter(array -> shownPaths.values().stream().noneMatch(shown -> shown.contains(DataReviewChanges.append(array, DataReviewScope.RECORDS))))
+                            .map(array -> path.subList(0, array.size() + 1)))).toList();
+            return Stream.of(paths, records, records.stream().map(path -> path.subList(0, path.size() - 1)).filter(work.orders()::containsKey).toList());
         }
 
         /**
@@ -372,7 +405,7 @@ record DataReviewState(
          * @param shownPaths see {@link DataReviewScope#shownPaths}
          */
         boolean isShownByItsInput(@Nonnull String key, @Nonnull Map<String, List<List<Object>>> shownPaths) {
-            return paths.isEmpty() || isShownBy(shownPaths.getOrDefault(inputOf(key), List.of()));
+            return paths.isEmpty() || DataReviewState.isShownBy(paths, shownPaths.getOrDefault(inputOf(key), List.of()));
         }
 
         /** Whether the corrected value was in a record that somebody removed since. */
