@@ -67,6 +67,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -268,6 +269,35 @@ class PaymentTransactionServiceTest {
         assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
 
         assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+    }
+    /** The provider may have created the payment, so staff have to look for it with its request ID. */
+    @ParameterizedTest
+    @ValueSource(strings = {"status", "information", "answer"})
+    void treatsAnAnswerWithoutAStatusLikeAMissingOne(String missing) throws Exception {
+        var row = mockRow(preparedTransaction());
+        var response = providerResponse(null);
+        if (missing.equals("information")) response.setPaymentInformation(null);
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(missing.equals("answer") ? null : response);
+
+        assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+        assertNull(row.get().getPaymentInformation());
+        assertEquals("Die Antwort des Zahlungsdienstleisters enthält keinen Zahlungsstatus.", row.get().getPaymentError());
+        verifyNoInteractions(listener);
+    }
+
+    /** With an error or without a status, the payment would no longer be queried. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResultWithoutAStatusLeavesThePaymentOpen(boolean push) throws Exception {
+        var transaction = storedTransaction(XBezahldienstStatus.INITIAL);
+        var data = mockCallback(push, null);
+
+        assertThrows(PaymentException.class, () -> service.processCallback(transaction, data));
+
+        assertEquals(XBezahldienstStatus.INITIAL, transaction.getStatus());
+        assertFalse(transaction.hasError());
+        verifyNoInteractions(repository, listener);
     }
 
     @Test

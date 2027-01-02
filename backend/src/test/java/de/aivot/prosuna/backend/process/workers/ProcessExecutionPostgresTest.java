@@ -3053,7 +3053,7 @@ class ProcessExecutionPostgresTest {
 
     /** The provider can have created the payment in each case, so a repetition must not create another one on its own. */
     @ParameterizedTest
-    @ValueSource(strings = {"provider", "provider while locked", "message", "unexpected"})
+    @ValueSource(strings = {"provider", "provider while locked", "provider without status", "message", "unexpected"})
     void failedStaffActionReturnsTheTaskWithItsInputs(String failure) throws Exception {
         var outcomeKnown = !failure.startsWith("provider");
         var definition = mock(PaymentProviderDefinition.class);
@@ -3068,6 +3068,7 @@ class ProcessExecutionPostgresTest {
             if (!outcomeKnown) throw new PaymentException("Der Zahlungsanbieter ist nicht erreichbar.");
             return paymentAnswer(XBezahldienstStatus.INITIAL);
         });
+            if (failure.endsWith("without status")) return paymentAnswer(null);
         var requestPayment = requestPayment(paymentProvider(), definition);
         var message = paymentRequested().getCommunicationRequest();
         slow.staffCall = context -> {

@@ -179,6 +179,7 @@ public class PaymentTransactionService implements
                         derivedConfiguration,
                         paymentRequest
                 );
+                requireStatus(xBezahldienstePaymentTransaction);
             } catch (RestClientException | FilteredHostException e) {
                 // The HTTP client reports a missing answer like this. The provider may have created the payment anyway.
                 throw new PaymentException(e, "Die Verbindung zum Zahlungsdienstleister ist fehlgeschlagen oder er hat nicht rechtzeitig geantwortet.");
@@ -355,6 +356,9 @@ public class PaymentTransactionService implements
             throw e;
         }
 
+        // The next query or notification may contain the status, and an error on the payment would end its queries.
+        requireStatus(xBezahldiensteTransactionUpdated);
+
         // Check if the payment status has changed
         var originalPaymentStatus = transaction.getPaymentInformation().getStatus();
         var updatedPaymentStatus = xBezahldiensteTransactionUpdated.getPaymentInformation().getStatus();
@@ -371,6 +375,12 @@ public class PaymentTransactionService implements
                 transaction.setPaymentInformation(paymentInformation);
                 meterRegistry.counter("prosuna.payments", "status", String.valueOf(updatedPaymentStatus)).increment();
             }
+        }
+    }
+    /** Without a status, neither the task nor the status query would know that the payment is still open. */
+    private static void requireStatus(@Nullable XBezahldienstePaymentTransaction answer) throws PaymentException {
+        if (answer == null || answer.getPaymentInformation() == null || answer.getPaymentInformation().getStatus() == null) {
+            throw new PaymentException("Die Antwort des Zahlungsdienstleisters enthält keinen Zahlungsstatus.");
         }
     }
 
