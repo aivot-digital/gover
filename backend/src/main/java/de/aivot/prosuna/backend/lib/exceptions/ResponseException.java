@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.lib.exceptions;
 
+import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import org.springframework.http.HttpStatus;
 
@@ -92,6 +93,20 @@ public class ResponseException extends Exception {
     }
 
     // endregion
+
+    /**
+     * Tells the form of a rejected request which of its inputs the server replaced, see
+     * {@link DerivedRuntimeElementData#getReplacedInputs()}.
+     */
+    @Nonnull
+    public ResponseException withReplacedInputs(@Nonnull AuthoredElementValues sent, @Nonnull AuthoredElementValues current) {
+        if (details instanceof DerivedRuntimeElementData elementData) {
+            elementData.setReplacedInputs(sent, current);
+            return this;
+        }
+        var elementData = new DerivedRuntimeElementData().setReplacedInputs(sent, current);
+        return details != null || elementData.getReplacedInputs() == null ? this : new ResponseException(status, title, elementData);
+    }
 
     // region Builders
 

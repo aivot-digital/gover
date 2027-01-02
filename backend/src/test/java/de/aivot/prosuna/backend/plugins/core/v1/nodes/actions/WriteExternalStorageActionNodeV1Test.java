@@ -428,6 +428,71 @@ class WriteExternalStorageActionNodeV1Test {
     }
 
     @Test
+    void init_NumbersFilesThatWouldOverwriteEachOther() throws Exception {
+        arrangeAttachmentSet(
+                "documents",
+                321,
+                attachment("Nachweis.pdf", 1, 11, "/source/1.pdf").setGroup("person-1"),
+                attachment("Nachweis.pdf", 2, 11, "/source/2.pdf").setGroup("person-1"),
+                attachment("Nachweis.pdf", 3, 11, "/source/3.pdf").setGroup("person-2"),
+                attachment("Nachweis-2.pdf", 4, 11, "/source/4.pdf").setGroup("person-1"),
+                attachment("Nachweis", 5, 11, "/source/5").setGroup("person-1.a"),
+                attachment("Nachweis", 6, 11, "/source/6").setGroup("person-1.a")
+        );
+        arrangeAttachmentSet("proofs", 322, attachment("Nachweis.pdf", 1, 11, "/source/7.pdf"));
+
+        // The second entry addresses the folder of the first group, the third one the same path at another provider.
+        var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(context(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/case"),
+                attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, "/case/person-1/"),
+                attachmentSetConfig("proofs", SECOND_TARGET_STORAGE_PROVIDER_ID, "/case/person-1")
+        ))));
+
+        assertEquals(List.of(
+                "/case/person-1/Nachweis.pdf",
+                "/case/person-1/Nachweis-2.pdf",
+                "/case/person-2/Nachweis.pdf",
+                "/case/person-1/Nachweis-2-2.pdf",
+                "/case/person-1.a/Nachweis",
+                "/case/person-1.a/Nachweis-2",
+                "/case/person-1/Nachweis-3.pdf",
+                "/case/person-1/Nachweis.pdf"
+        ), storedDocuments.stream().map(StoredDocument::path).toList());
+        assertEquals(storedDocuments.stream().map(StoredDocument::path).toList(), result.getNodeData().get("storagePathsFromRoot"));
+    }
+
+    @Test
+    void init_NumbersCustomizedFileNamesOfEntriesWithTheSameFolder() throws Exception {
+        arrangeAttachmentSet("documents", 321, attachment("alpha.pdf", 1, 11, "/source/alpha.pdf"));
+        arrangeAttachmentSet("proofs", 322, attachment("beta.pdf", 1, 11, "/source/beta.pdf"));
+
+        node.init(context(configuration(
+                attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/case", true, "Nachweis"),
+                attachmentSetConfig("proofs", TARGET_STORAGE_PROVIDER_ID, "/case", true, "Nachweis")
+        )));
+
+        assertEquals(List.of(
+                new StoredDocument("/case/Nachweis-1.pdf", "alpha.pdf"),
+                new StoredDocument("/case/Nachweis-1-2.pdf", "beta.pdf")
+        ), storedDocuments);
+    }
+
+    @Test
+    void init_FailsBeforeStoringAFileWhoseNumberedNameIsTooLong() throws Exception {
+        var fileName = "a".repeat(251) + ".pdf";
+        arrangeAttachmentSet(
+                "documents",
+                321,
+                attachment(fileName, 1, 11, "/source/1.pdf"),
+                attachment(fileName, 2, 11, "/source/2.pdf")
+        );
+
+        assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
+                () -> node.init(context(configuration(attachmentSetConfig("documents", TARGET_STORAGE_PROVIDER_ID, "/case")))));
+        assertEquals(List.of(new StoredDocument("/case/" + fileName, fileName)), storedDocuments);
+    }
+
+    @Test
     void init_FailsWhenAttachmentGroupCannotBeUsedAsFolderPath() throws Exception {
         arrangeAttachmentSet(
                 "documents",

@@ -5,7 +5,7 @@ import {ProcessInstanceTaskEntity} from '../entities/process-instance-task-entit
 import {ProcessTaskStatus} from '../enums/process-task-status';
 import {GroupLayout} from '../../../models/elements/form/layout/group-layout';
 import {AuthoredElementValues, DerivedRuntimeElementData} from '../../../models/element-data';
-import {FileUploadElementItem} from '../../../models/elements/form/input/file-upload-element';
+import {appendSelectedFile, type FileUploadElementItem} from '../../../models/elements/form/input/file-upload-element';
 import type {CustomerTaskViewResponse} from '../models/customer-task-view';
 import {type ProcessTaskDetails} from '../entities/process-task-details';
 
@@ -24,7 +24,8 @@ export interface TaskView {
     layout: GroupLayout;
     data: AuthoredElementValues;
     events: TaskViewEvent[];
-    // The stored uploads of the task, which its upload fields may remove.
+    // The stored files that the upload fields may remove: the task's own uploads, and also files of earlier tasks if the
+    // task keeps the files that it replaces.
     removableAttachmentKeys: string[];
 }
 
@@ -45,8 +46,7 @@ export interface TaskViewEvent {
 async function appendTaskViewFiles(formData: FormData, files: FileUploadElementItem[]): Promise<void> {
     for (const file of files) {
         const blob = await fetch(file.uri).then((response) => response.blob());
-        formData.append('files', blob, file.name);
-        formData.append('fileUris', file.uri);
+        appendSelectedFile(formData, file, blob);
     }
 }
 

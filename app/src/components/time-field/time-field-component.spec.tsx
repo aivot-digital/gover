@@ -53,4 +53,29 @@ describe('TimeFieldComponent', () => {
 
         expect(onChange).toHaveBeenCalledWith(expectedValue);
     });
+
+    it('should commit a pending typed value when the field loses focus', () => {
+        vi.useFakeTimers();
+        const onChange = vi.fn();
+        render(
+            <TimeFieldComponent
+                label="Uhrzeit"
+                debounce={1000}
+                onChange={onChange}
+            />,
+        );
+
+        act(() => {
+            pickerState.props.slotProps.textField.onInput();
+            pickerState.props.onChange(DateTime.fromISO('1970-01-01T09:30:00Z', {zone: 'UTC'}));
+        });
+        expect(onChange).not.toHaveBeenCalled();
+
+        act(() => pickerState.props.slotProps.textField.onBlur());
+        expect(onChange).toHaveBeenCalledExactlyOnceWith('09:30');
+
+        act(() => vi.runAllTimers());
+        expect(onChange).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+    });
 });

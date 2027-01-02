@@ -39,11 +39,13 @@ import {showErrorSnackbar} from '../../../slices/snackbar-slice';
 import {isApiError} from '../../../models/api-error';
 import {
     applyElementErrorSuppressions,
+    applyReplacedInputs,
     collectChangedElementErrorSuppressionTargets,
     type ElementErrorSuppressionTarget,
     mergeElementErrorSuppressionTargets,
     normalizeReplicatingContainerValues,
     preserveDerivedErrors,
+    resolveFixedRows,
 } from '../../../utils/element-data-utils';
 import {ViewDispatcherComponent} from '../../../components/view-dispatcher/view-dispatcher.component';
 import {
@@ -84,6 +86,8 @@ interface ElementDerivationContextProps {
      * right before the event is handled.
      */
     onEvent?: (values: AuthoredElementValues, event: string, derivedData: DerivedRuntimeElementData) => Promise<boolean | void>;
+    /** Task actions lock the page before deriving the submitted values. */
+    onTaskEvent?: (values: AuthoredElementValues, event: string, validate: () => Promise<boolean>) => Promise<void>;
     mode?: ViewDispatcherMode;
     disableValidation?: boolean;
     disableVisibilities?: boolean;
@@ -97,7 +101,14 @@ interface ElementDerivationContextProps {
 }
 
 export interface ElementDerivationContextHandle {
+    /** The derived data that the form shows. */
+    derivedData: DerivedRuntimeElementData;
     replaceAuthoredElementValues: (newData: AuthoredElementValues) => Promise<DerivedRuntimeElementData>;
+    /**
+     * Takes over the inputs that the server replaced when it rejected an event and shows the fields that they belong to.
+     * If that fails, the form keeps its inputs, so that the server rejects the next event as well.
+     */
+    takeOverReplacedInputs: (replacedInputs: DerivedRuntimeElementData['replacedInputs']) => Promise<void>;
     validate: () => Promise<DerivedRuntimeElementData>;
 }
 
@@ -163,6 +174,7 @@ export const ElementDerivationContext = forwardRef<
         suppressErrors,
         onDerive,
         onEvent,
+        onTaskEvent,
         mode: renderMode = ViewDispatcherMode.Viewer,
         disableValidation = false,
         disableVisibilities = false,
@@ -307,6 +319,7 @@ export const ElementDerivationContext = forwardRef<
             element,
             latestData.authoredElementValues,
             normalizedNewData,
+            latestData.baseDerivedData,
         );
 
         if (changedErrorSuppressionTargets.length > 0) {
@@ -319,8 +332,9 @@ export const ElementDerivationContext = forwardRef<
         // Input-mode expressions have no referencedIds contract. Their own edits still require backend derivation,
         // which remains responsible for deciding whether to evaluate them or defer them in authoring contexts.
         const relevantIds: string[] = [...changedDynamicElementIds];
+        const knownElements = [...allElements, ...flattenDisplayedElements(element, patchedDerivedData.elementStates)];
         for (const id of triggeringElementIds) {
-            for (const element of allElements) {
+            for (const element of knownElements) {
                 if (checkElementReferencesId(element, id)) {
                     if (!relevantIds.includes(element.id)) {
                         relevantIds.push(element.id);
@@ -377,12 +391,24 @@ export const ElementDerivationContext = forwardRef<
                 skipOverridesForElementIds: [],
                 skipValuesForElementIds: [],
             }, abort);
+            const {replacedInputs} = derivedRuntimeElementData;
 
             if (preserveErrorsFrom != null) {
                 derivedRuntimeElementData = preserveDerivedErrors(preserveErrorsFrom, derivedRuntimeElementData);
             }
 
             if (requestId === deriveRequestIdRef.current) {
+                if (replacedInputs != null && !abort?.aborted) {
+                    const latestValues = latestDataRef.current.authoredElementValues;
+                    if (Object.keys(replacedInputs).some((id) => !deepEquals(latestValues[id], authoredElementValues[id]))) {
+                        // Someone edited a replaced input in the meantime, so the server has to decide again.
+                        return await derive(latestValues, skipErrorsForElements, abort, preserveErrorsFrom);
+                    }
+                    const currentValues = applyReplacedInputs(latestValues, replacedInputs);
+                    latestDataRef.current = {...latestDataRef.current, authoredElementValues: currentValues};
+                    onAuthoredElementValuesChange(currentValues);
+                }
+
                 setInternalDerivedData(derivedRuntimeElementData);
                 onDerivedDataChange?.(derivedRuntimeElementData);
 
@@ -403,10 +429,8 @@ export const ElementDerivationContext = forwardRef<
             }
         }
 
-        return {
-            effectiveValues: {},
-            elementStates: {},
-        };
+        // A failed request must not be interpreted as a successful inline task validation.
+        return undefined;
     };
 
     const deriveWithMinimumVisibleDuration = (
@@ -419,7 +443,8 @@ export const ElementDerivationContext = forwardRef<
             runtimeCallback: (isRunning) => {
                 setMode(isRunning ? 'deriving' : 'idle');
             },
-            main: () => derive(authoredElementValues, skipErrorsForElements, undefined, preserveErrorsFrom),
+            main: async () => await derive(authoredElementValues, skipErrorsForElements, undefined, preserveErrorsFrom)
+                ?? createDerivedRuntimeElementData(),
         });
     };
 
@@ -435,6 +460,17 @@ export const ElementDerivationContext = forwardRef<
         onAuthoredElementValuesChange(normalizedNewData);
 
         return await deriveWithMinimumVisibleDuration(normalizedNewData, ['ALL']);
+    };
+
+    const takeOverReplacedInputs = async (replacedInputs: DerivedRuntimeElementData['replacedInputs']) => {
+        const previousValues = latestDataRef.current.authoredElementValues;
+        const currentValues = applyReplacedInputs(previousValues, replacedInputs);
+        latestDataRef.current = {...latestDataRef.current, authoredElementValues: currentValues};
+        onAuthoredElementValuesChange(currentValues);
+
+        if (await derive(currentValues) == null) {
+            onAuthoredElementValuesChange(previousValues);
+        }
     };
 
     const resetErrorsBeforeValidation = () => {
@@ -454,7 +490,9 @@ export const ElementDerivationContext = forwardRef<
     };
 
     useImperativeHandle(ref, () => ({
+        derivedData,
         replaceAuthoredElementValues,
+        takeOverReplacedInputs,
         validate: () => handleValidationDerive(authoredElementValues, []),
     }));
 
@@ -493,6 +531,12 @@ export const ElementDerivationContext = forwardRef<
                     }
                     onEvent={(data, event) => {
                         const normalizedData = normalizeReplicatingContainerValues(element, data);
+                        if (onTaskEvent) {
+                            return onTaskEvent(normalizedData, event, async () => {
+                                const result = await derive(normalizedData);
+                                return result != null && !hasAnyErrorRecursively(result.elementStates);
+                            });
+                        }
 
                         return deriveWithMinimumVisibleDuration(normalizedData)
                             .then((derived) => {
@@ -525,6 +569,17 @@ export const ElementDerivationContext = forwardRef<
         </ElementDerivationContextProvider>
     );
 });
+
+/** The elements as displayed, because a dynamic structure can contain other elements than the definition. */
+function flattenDisplayedElements(definedElement: AnyElement, elementStates: ComputedElementStates): AnyElement[] {
+    const element = elementStates[definedElement.id]?.override ?? definedElement;
+    const childStates = isReplicatingContainerLayout(element)
+        // The server does not know a new row yet, so its elements have no states.
+        ? [...(elementStates[element.id]?.subStates ?? []).map((row) => resolveComputedElementSubStateStates(row)), {}]
+        : [elementStates];
+    const children: AnyElement[] = isAnyElementWithChildren(element) ? element.children ?? [] : [];
+    return [element, ...childStates.flatMap((states) => children.flatMap((child) => flattenDisplayedElements(child, states)))];
+}
 
 function checkElementReferencesId(element: AnyElement, id: string): boolean {
     if (element.visibility?.referencedIds?.includes(id)) {
@@ -569,13 +624,15 @@ function patchDerivedDataWithAuthoredValues(
 }
 
 function patchComputedElementStatesWithAuthoredValues(
-    currentElement: AnyElement,
+    definedElement: AnyElement,
     authoredElementValues: AuthoredElementValues,
     previousAuthoredElementValues: AuthoredElementValues,
     currentElementStates: ComputedElementStates,
     effectiveValues: EffectiveElementValues,
     changedDynamicElementIds: Set<string>,
 ): ComputedElementStates {
+    // A dynamic structure can enable or lock an element and contain other children.
+    const currentElement = currentElementStates[definedElement.id]?.override ?? definedElement;
     const hasAuthoredValue = Object.prototype.hasOwnProperty.call(authoredElementValues, currentElement.id);
     const authoredValue = authoredElementValues[currentElement.id];
     const previousAuthoredValue = previousAuthoredElementValues[currentElement.id];
@@ -617,8 +674,10 @@ function patchComputedElementStatesWithAuthoredValues(
             const previousAuthoredRows: ReplicatingContainerElementValue[] =
                 previousAuthoredValue?.type === InputMode.Literal && Array.isArray(previousAuthoredValue.value)
                     ? previousAuthoredValue.value : [];
-            const rows: ReplicatingContainerElementValue[] | null = Array.isArray(optimisticEffectiveValue)
+            const authoredRows: ReplicatingContainerElementValue[] | null = Array.isArray(optimisticEffectiveValue)
                 ? optimisticEffectiveValue : null;
+            const rows = currentElementState?.rowsFixed
+                ? resolveFixedRows(currentElement, previousEffectiveValue, authoredRows) : authoredRows;
             const projectedRows = rows?.map((row, index) => {
                 const rowId = row.id;
                 const previousRow = rowId != null

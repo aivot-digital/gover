@@ -244,12 +244,20 @@ public class ElementDerivationService {
         computedElementStates.put(currentElement.getId(), elementState);
 
         try {
+            var definedElement = options.findReplacedElement(currentElement.getId());
+            if (definedElement == null) {
+                definedElement = currentElement;
+            } else if (!Objects.equals(definedElement.getId(), currentElement.getId())
+                       || !Objects.equals(definedElement.getType(), currentElement.getType())) {
+                throw new DerivationException(currentElement, "Das ersetzende Element hat eine andere ID oder einen anderen Typ als das ursprüngliche Element.");
+            }
+
             BaseElement overrideElement;
             if (isParentVisible) {
                 overrideElement = deriveOverride(
                         javascriptEngine,
                         rootElement,
-                        currentElement,
+                        definedElement,
                         authoredElementValues,
                         effectiveElementValues,
                         computedElementStates,
@@ -264,7 +272,7 @@ public class ElementDerivationService {
 
             var actualElement = overrideElement != null
                     ? overrideElement
-                    : currentElement;
+                    : definedElement;
             // Overrides may alter presentation, but the dynamic-input policy is trusted backend configuration.
             if (actualElement instanceof BaseInputElement<?> actualInput && currentElement instanceof BaseInputElement<?> declaredInput) {
                 actualInput.setInputModePolicy(declaredInput.getInputModePolicy());
@@ -304,9 +312,11 @@ public class ElementDerivationService {
                 // inputs anyway are ignored. The input takes its value from trusted server data, such as the process data
                 // a task is prefilled with, or else the computed value or no value, as if the input was untouched.
                 // Rows a container computed on the server are no customer input, so their values are kept.
-                var protectedInput = options.isIgnoreAuthoredValuesOfNonEditableInputs()
-                        && !valuesAlreadyResolved
-                        && isNonEditableInput(inputElement);
+                // The same applies to inputs that the server has locked for the moment.
+                var locked = options.containsLocked(currentElement.getId());
+                elementState.setDisabled(locked);
+                var protectedInput = !valuesAlreadyResolved
+                        && (locked || options.isIgnoreAuthoredValuesOfNonEditableInputs() && isNonEditableInput(inputElement));
                 var valueSource = protectedInput
                         ? options.getTrustedAuthoredValues()
                         : authoredElementValues;
@@ -314,6 +324,19 @@ public class ElementDerivationService {
                         .containsKey(currentElement.getId());
                 var authoredValue = valueSource == null ? null : valueSource
                         .getOrDefault(currentElement.getId(), null);
+                if (!valuesAlreadyResolved && !protectedInput
+                        && inputElement instanceof ReplicatingContainerLayoutElement
+                        && options.containsFixedRows(currentElement.getId())) {
+                    elementState.setRowsFixed(true);
+                    var trustedValues = options.getTrustedAuthoredValues();
+                    // Without trusted rows, the container takes its computed rows or none, like a locked input.
+                    hasAuthoredValue = trustedValues != null && trustedValues.containsKey(currentElement.getId());
+                    authoredValue = !hasAuthoredValue ? null : new LiteralAuthoredInputValue(
+                            ReplicatingContainerLayoutElement.keepKnownRows(
+                                    trustedValues.getLiteral(currentElement.getId()),
+                                    authoredElementValues.getLiteral(currentElement.getId())
+                            ));
+                }
 
                 var resolvedValue = deriveEffectiveValue(
                         javascriptEngine,
@@ -437,6 +460,10 @@ public class ElementDerivationService {
 
                     var effectiveRows = new LinkedList<EffectiveReplicatingContainerLayoutElementValue>();
                     var claimedTrustedRowIds = new HashSet<String>();
+                    // Computed rows often lack an ID, but views and callers match rows by it in later requests.
+                    if (childRowValuesAlreadyResolved) {
+                        AuthoredInputValueService.assignComputedRowIds(replicatingContainer.getId(), effectiveChildDataSetList);
+                    }
                     // Iterate through the list of all child data sets.
                     for (var itemIndex = 0; itemIndex < effectiveChildDataSetList.size(); itemIndex++) {
                         var rawEffectiveChildDataSet = effectiveChildDataSetList.get(itemIndex);
@@ -454,15 +481,13 @@ public class ElementDerivationService {
                             // Row-local effective values must be rebuilt from visible descendants only.
                             var childEffectiveElementValues = new EffectiveElementValues();
 
-                            var rowOptions = childOptions;
+                            var rowOptions = childOptions.copyForUseInRow(replicatingContainer.getId(), effectiveChildDataSet.getId());
                             if (childOptions.getTrustedAuthoredValues() != null) {
-                                rowOptions = childOptions
-                                        .copyForUseInChild(replicatingContainer.getId())
-                                        .setTrustedAuthoredValues(findTrustedRowValues(
-                                                childOptions.getTrustedAuthoredValues().getLiteral(replicatingContainer.getId()),
-                                                effectiveChildDataSet.getId(),
-                                                claimedTrustedRowIds
-                                        ));
+                                rowOptions.setTrustedAuthoredValues(findTrustedRowValues(
+                                        childOptions.getTrustedAuthoredValues().getLiteral(replicatingContainer.getId()),
+                                        effectiveChildDataSet.getId(),
+                                        claimedTrustedRowIds
+                                ));
                             }
 
                             for (var currentChildElement : replicatingContainer.getChildren()) {

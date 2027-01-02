@@ -37,7 +37,9 @@ import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutEleme
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.layout.UiStructureReferenceElement;
 import de.aivot.prosuna.backend.elements.models.input.LowCodeAuthoredInputValue;
+import de.aivot.prosuna.backend.elements.enums.ElementDisplayContext;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.enums.InputVariableSource;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -90,6 +92,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.util.Pair;
 import org.springframework.http.HttpStatus;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -1638,6 +1641,136 @@ class ProcessNodeServiceTest {
     }
 
     @Test
+    void deriveUiDefinitionForAuthoring_ShouldResolveUiStructureReferences() throws Exception {
+        useUiStructureSource(createEdge(1, 1, 2));
+        var identities = new IdentityDataMap();
+
+        service.deriveUiDefinitionForAuthoring(
+                createNode(2, "target"),
+                new UiDefinitionTestNodeDefinition(),
+                null,
+                UiDefinitionTestNodeDefinition.FIELD_ID,
+                createUiDefinitionWithReference(),
+                new AuthoredElementValues(),
+                new ElementDerivationOptions(),
+                identities
+        );
+
+        var request = ArgumentCaptor.forClass(ElementDerivationRequest.class);
+        verify(elementDerivationService).derive(request.capture(), eq(identities), any(ElementDerivationLogger.class));
+        assertTrue(((GroupLayoutElement) request.getValue().element()).findChild("source_field").isPresent());
+    }
+
+    @Test
+    void deriveConfiguration_ShouldAlwaysUseTheCurrentStructureOfTheSource() throws Exception {
+        var source = useUiStructureSource(createEdge(1, 1, 2));
+        useDerivedUiDefinitionWithReference();
+
+        var result = deriveUiDefinitionTarget(false);
+        assertTrue(result.getSecond().findChild("source_field").isPresent());
+        assertFalse(result.getFirst().hasAnyError());
+
+        var changedField = new TextInputElement();
+        changedField.setId("changed_field");
+        var changedDefinition = new GroupLayoutElement();
+        changedDefinition.setId("source_root");
+        changedDefinition.setChildren(List.of(changedField));
+        source.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, changedDefinition);
+        useDerivedUiDefinitionWithReference();
+
+        result = deriveUiDefinitionTarget(false);
+        assertTrue(result.getSecond().findChild("changed_field").isPresent());
+        assertTrue(result.getSecond().findChild("source_field").isEmpty());
+    }
+
+    @Test
+    void deriveConfiguration_ShouldReportReferencesToNodesThatDoNotPrecedeTheNode() throws Exception {
+        useUiStructureSource(createEdge(1, 2, 1));
+        useDerivedUiDefinitionWithReference();
+
+        var error = deriveUiDefinitionTarget(false).getFirst()
+                .getElementStates().get(UiDefinitionTestNodeDefinition.FIELD_ID).getError();
+        assertTrue(error.contains("liegt im Ablauf nicht vor diesem Prozesselement"), error);
+
+        // Metadata of drafts must stay available without errors.
+        useDerivedUiDefinitionWithReference();
+        assertFalse(deriveUiDefinitionTarget(true).getFirst().hasAnyError());
+    }
+
+    @Test
+    void incomingMetadata_ShouldContainTheDisplayContextOfEveryReusableUiDefinition() throws Exception {
+        service = createService(new ProcessNodeDefinitionService(List.of(
+                new UiDefinitionTestNodeDefinition("customer-node", ElementDisplayContext.CustomerFacing),
+                new UiDefinitionTestNodeDefinition("staff-node", ElementDisplayContext.StaffFacing)
+        )), prosunaConfig);
+        var customer = createNode(1, "customer").setProcessNodeDefinitionKey("test.process.customer-node");
+        var staff = createNode(2, "staff").setProcessNodeDefinitionKey("test.process.staff-node");
+        for (var source : List.of(customer, staff)) {
+            var definition = new GroupLayoutElement();
+            definition.setChildren(List.of(new TextInputElement()));
+            source.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, definition);
+        }
+        var target = createNode(3, "target");
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(customer, staff, target));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(createEdge(1, 1, 2), createEdge(2, 2, 3)));
+
+        var displayContexts = service.getIncomingProcessNodeDefinitionMetadata(target).reusableUiDefinitions().stream()
+                .collect(Collectors.toMap(
+                        definition -> definition.origin().getDataKey(),
+                        ProcessNodeDefinitionMetadata.ReusableUiDefinition::displayContext
+                ));
+
+        assertEquals(Map.of("customer", ElementDisplayContext.CustomerFacing, "staff", ElementDisplayContext.StaffFacing), displayContexts);
+    }
+
+    private ProcessNodeEntity useUiStructureSource(ProcessEdgeEntity edge) {
+        service = createService(new ProcessNodeDefinitionService(List.of(new UiDefinitionTestNodeDefinition())), prosunaConfig);
+
+        var sourceField = new TextInputElement();
+        sourceField.setId("source_field");
+        var sourceDefinition = new GroupLayoutElement();
+        sourceDefinition.setId("source_root");
+        sourceDefinition.setChildren(List.of(sourceField));
+        var source = createNode(1, "source").setProcessNodeDefinitionKey("test.process.ui-definition-node");
+        source.getConfiguration().putLiteral(UiDefinitionTestNodeDefinition.FIELD_ID, sourceDefinition);
+
+        when(processNodeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(source, createNode(2, "target")));
+        when(processEdgeRepository.findAllByProcessIdAndProcessVersion(PROCESS_ID, PROCESS_VERSION))
+                .thenReturn(List.of(edge));
+        return source;
+    }
+
+    private GroupLayoutElement createUiDefinitionWithReference() {
+        var reference = new UiStructureReferenceElement()
+                .setSourceNodeDataKey("source")
+                .setSourceFieldId(UiDefinitionTestNodeDefinition.FIELD_ID);
+        reference.setId("reference");
+        var uiDefinition = new GroupLayoutElement();
+        uiDefinition.setId("target_root");
+        uiDefinition.setChildren(List.of(reference));
+        return uiDefinition;
+    }
+
+    private void useDerivedUiDefinitionWithReference() {
+        var derivedData = new DerivedRuntimeElementData();
+        derivedData.getEffectiveValues().put(UiDefinitionTestNodeDefinition.FIELD_ID, createUiDefinitionWithReference());
+        when(elementDerivationService.derive(any(), any(InputModeEvaluationContext.class))).thenReturn(derivedData);
+    }
+
+    private Pair<DerivedRuntimeElementData, GroupLayoutElement> deriveUiDefinitionTarget(boolean skipErrors) throws Exception {
+        var derivedData = service
+                .deriveConfiguration(createNode(2, "target"), new UiDefinitionTestNodeDefinition(), null, skipErrors)
+                .derivedRuntimeElementData();
+        return Pair.of(
+                derivedData,
+                (GroupLayoutElement) derivedData.getEffectiveValues().get(UiDefinitionTestNodeDefinition.FIELD_ID)
+        );
+    }
+
+    @Test
     void deriveUiDefinitionForAuthoring_ShouldRejectFieldsThatAreNoUiDefinitionFields() {
         var exception = assertThrows(ResponseException.class, () -> service.deriveUiDefinitionForAuthoring(
                 createNode(1, "a"),
@@ -2300,8 +2433,15 @@ class ProcessNodeServiceTest {
         private static final String FIELD_ID = "uiDefinition";
         private static final String OTHER_FIELD_ID = "other";
 
+        private final ElementDisplayContext displayContext;
+
         private UiDefinitionTestNodeDefinition() {
-            super("ui-definition-node", ProcessNodeType.Action);
+            this("ui-definition-node", null);
+        }
+
+        private UiDefinitionTestNodeDefinition(String componentKey, ElementDisplayContext displayContext) {
+            super(componentKey, ProcessNodeType.Action);
+            this.displayContext = displayContext;
         }
 
         @Nonnull
@@ -2313,7 +2453,8 @@ class ProcessNodeServiceTest {
             layout.setId(getKey() + "-config");
 
             var uiDefinitionField = new UiDefinitionInputElement()
-                    .setElementType(ElementType.GroupLayout);
+                    .setElementType(ElementType.GroupLayout)
+                    .setDisplayContext(displayContext);
             uiDefinitionField.setId(FIELD_ID);
             uiDefinitionField.setLabel("UI definition");
             layout.addChild(uiDefinitionField);
@@ -2324,6 +2465,17 @@ class ProcessNodeServiceTest {
             layout.addChild(otherField);
 
             return layout;
+        }
+
+        @Override
+        public ProcessNodeDefinitionMetadata getMetadata(@Nonnull ProcessNodeEntity processNodeEntity,
+                                                         @Nonnull TestNodeConfig configuration,
+                                                         @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
+            return previousMetadata.withLayout(
+                    (GroupLayoutElement) processNodeEntity.getConfiguration().getLiteral(FIELD_ID),
+                    processNodeEntity,
+                    FIELD_ID
+            );
         }
     }
 

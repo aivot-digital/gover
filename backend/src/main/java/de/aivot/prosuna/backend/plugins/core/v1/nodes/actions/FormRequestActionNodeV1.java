@@ -403,7 +403,7 @@ public class FormRequestActionNodeV1 implements ProcessNodeDefinition<FormReques
                                                      @Nonnull ProcessNodeDefinitionMetadata previousMetadata) {
         var metadata = ProcessNodeDefinitionMetadata
                 .reuse(previousMetadata)
-                .withLayout(configuration.uiDefinition, processNodeEntity);
+                .withLayout(configuration.uiDefinition, processNodeEntity, NodeConfig.UI_DEFINITION_FIELD_ID);
 
         if (!RECIPIENT_MODE_NEW.equals(configuration.recipientMode)
                 || configuration.newIdentities == null

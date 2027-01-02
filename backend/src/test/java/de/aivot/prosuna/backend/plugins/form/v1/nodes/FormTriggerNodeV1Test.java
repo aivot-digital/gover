@@ -734,7 +734,7 @@ class FormTriggerNodeV1Test {
         when(paymentTransactionService.retrieve("tx-1")).thenReturn(Optional.of(pendingTransaction));
         var pendingView = node.getCustomerTaskView(new ProcessNodeExecutionContextUICustomer<>(
                 mock(ProcessNodeExecutionLogger.class), processNode(), processInstance(initialPayload), pendingTask,
-                null, null, configuration, null
+                null, null, configuration, null, new ProcessExecutionData()
         ));
         assertNotNull(pendingView.layout());
 
@@ -841,7 +841,8 @@ class FormTriggerNodeV1Test {
                 null,
                 null,
                 nodeConfiguration,
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
         var richText = layout.findChild("rtx", RichTextContentElement.class).orElseThrow();
@@ -896,7 +897,8 @@ class FormTriggerNodeV1Test {
                 null,
                 null,
                 nodeConfiguration,
-                null
+                null,
+                new ProcessExecutionData()
         )).layout();
 
         var downloadButton = layout.findChild("download", LinkButtonContentElement.class).orElseThrow();
@@ -918,7 +920,8 @@ class FormTriggerNodeV1Test {
                 null,
                 null,
                 configuration,
-                null
+                null,
+                new ProcessExecutionData()
         ));
 
         var heading = view.layout().findChild("customer-task-receipt-heading", HeadlineContentElement.class).orElseThrow();
@@ -945,7 +948,7 @@ class FormTriggerNodeV1Test {
 
         var error = assertThrows(ResponseException.class, () -> node.getCompletedCustomerTaskView(
                 new ProcessNodeExecutionContextUICustomer<>(mock(ProcessNodeExecutionLogger.class), processNode(),
-                        processInstance(Map.of()), task, null, null, configuration, null)));
+                        processInstance(Map.of()), task, null, null, configuration, null, new ProcessExecutionData())));
 
         assertEquals("Die hinterlegte Nachricht zum Zahlungsstatus konnte nicht erstellt werden.", error.getMessage());
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, error.getStatus());

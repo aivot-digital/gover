@@ -150,9 +150,11 @@ export class CustomerTaskViewApiService extends BaseApiService {
         );
     }
 
-    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string, download = true): Promise<Blob> {
-        return await this.getBlob(
+    /** @param values the current inputs, because an edit can display a file that the saved task view does not contain */
+    public async downloadAttachment(instanceAccessKey: string, taskAccessKey: string, attachmentKey: string, values: AuthoredElementValues, download = true): Promise<Blob> {
+        return await this.postBlob(
             `/api/public/processes/${encodeURIComponent(instanceAccessKey)}/tasks/${encodeURIComponent(taskAccessKey)}/attachments/${encodeURIComponent(attachmentKey)}/file/?download=${download}`,
+            values,
             {skipAuthCheck: true, doNotHandleStatusCodes: true},
         );
     }

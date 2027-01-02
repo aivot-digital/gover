@@ -285,6 +285,22 @@ describe('CustomerFormPage', () => {
         expect(FormTriggerApiService.prototype.submitForm).not.toHaveBeenCalled();
     });
 
+    it('sends a file with its original name if the field stores it under another one', async () => {
+        prepareAttachmentForm();
+        mocks.submitValues = {
+            attachment: literalAuthoredValue([{name: 'Kopie.pdf', originalFileName: 'scan.pdf', size: 100, uri: 'blob:attachment'}]),
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['content']))));
+        await renderLoadedForm();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Formular absenden'}));
+
+        await waitFor(() => expect(FormTriggerApiService.prototype.submitForm).toHaveBeenCalledOnce());
+        const formData = vi.mocked(FormTriggerApiService.prototype.submitForm).mock.calls[0][2] as FormData;
+        expect(formData.getAll('files').map((file) => (file as File).name)).toEqual(['scan.pdf']);
+        expect(formData.getAll('fileUris')).toEqual(['blob:attachment']);
+    });
+
     it('does not send the files of upload fields that the derivation of the submitted values hides', async () => {
         prepareAttachmentForm();
         mocks.submitDerivedData = createDerivedRuntimeElementData({

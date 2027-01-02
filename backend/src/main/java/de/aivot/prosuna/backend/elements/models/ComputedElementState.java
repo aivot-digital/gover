@@ -18,6 +18,12 @@ public class ComputedElementState implements Serializable {
     @Nonnull
     private Boolean disabled = false;
 
+    /**
+     * Indicates that the rows of a replicating container cannot be added, removed or moved at the moment, although their
+     * contents can be edited.
+     */
+    private boolean rowsFixed = false;
+
     @Nullable
     private String error = null;
 
@@ -71,7 +77,8 @@ public class ComputedElementState implements Serializable {
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) return false;
         ComputedElementState that = (ComputedElementState) o;
-        return Objects.equals(visible, that.visible) && Objects.equals(disabled, that.disabled) && Objects.equals(error, that.error) &&
+        return Objects.equals(visible, that.visible) && Objects.equals(disabled, that.disabled) &&
+                rowsFixed == that.rowsFixed && Objects.equals(error, that.error) &&
                 Objects.equals(errorDetails, that.errorDetails) && Objects.equals(override, that.override) &&
                 valueSource == that.valueSource && inputValueDeferred == that.inputValueDeferred &&
                 authoredValueAdopted == that.authoredValueAdopted && derivationFailed == that.derivationFailed &&
@@ -80,7 +87,7 @@ public class ComputedElementState implements Serializable {
 
     @Override
     public int hashCode() {
-        return Objects.hash(visible, disabled, error, errorDetails, override, valueSource, inputValueDeferred, authoredValueAdopted, derivationFailed, subStates);
+        return Objects.hash(visible, disabled, rowsFixed, error, errorDetails, override, valueSource, inputValueDeferred, authoredValueAdopted, derivationFailed, subStates);
     }
 
 
@@ -105,6 +112,16 @@ public class ComputedElementState implements Serializable {
 
     public ComputedElementState setDisabled(@Nonnull Boolean disabled) {
         this.disabled = disabled;
+        return this;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public boolean isRowsFixed() {
+        return rowsFixed;
+    }
+
+    public ComputedElementState setRowsFixed(boolean rowsFixed) {
+        this.rowsFixed = rowsFixed;
         return this;
     }
 

@@ -80,7 +80,7 @@ export function ReusableUiDefinitionsTab(props: ReusableUiDefinitionsTabProps): 
                                         <span>
                                             {resolveDescription(option, originName)}
                                             {
-                                                definition.subLabel != null &&
+                                                definition.kind !== ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm && definition.subLabel != null &&
                                                 <><br/>{definition.subLabel}</>
                                             }
                                         </span>
@@ -146,8 +146,7 @@ function resolveIconType(option: ReusableUiDefinitionOption): ElementType {
 function resolveDescription(option: ReusableUiDefinitionOption, originName: string): React.ReactNode {
     switch (option.definition.kind) {
         case ProcessNodeDefinitionMetadataReusableUiDefinitionKind.CompleteForm:
-            // The reusable form contains standard sections; optional special sections are excluded by the backend.
-            return 'Alle Standardabschnitte mit ihren enthaltenen Elementen.';
+            return option.definition.subLabel ?? 'Alle Standardabschnitte mit ihren enthaltenen Elementen.';
         case ProcessNodeDefinitionMetadataReusableUiDefinitionKind.UiDefinition:
             return option.definition.label === 'UI-Definition' ?
                 'Alle enthaltenen Elemente.' :

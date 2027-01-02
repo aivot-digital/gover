@@ -9,8 +9,10 @@ import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.BaseInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.LayoutElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.TableInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.EffectiveReplicatingContainerLayoutElementValue;
+import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.models.ProcessDataValueUtils;
 import jakarta.annotation.Nonnull;
@@ -18,6 +20,8 @@ import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Builds the outbound destination payload from authored element values and the element tree.
@@ -120,7 +124,7 @@ public class ElementDataTransformService {
                                             @Nonnull ComputedElementStates computedElementStates,
                                             @Nonnull Map<String, Object> existingPayload) {
         var payload = new LinkedHashMap<>(existingPayload);
-        mergeDestinationKeyPayload(rootElement, effectiveValues, payload, List.of(), computedElementStates);
+        mergeDestinationKeyPayload(rootElement, effectiveValues, payload, new Origin(existingPayload, List.of()), List.of(), computedElementStates);
         return payload;
     }
 
@@ -148,6 +152,27 @@ public class ElementDataTransformService {
     }
 
     /**
+     * Whether the data tell how many rows a container has, because the container or a field in its rows addresses an
+     * array. Fields that only a dynamic structure in the rows adds do not count, because they are unknown without a row.
+     *
+     * @param depth the number of containers around this one
+     */
+    public boolean addressesRows(@Nonnull ReplicatingContainerLayoutElement replicatingContainer, int depth) {
+        return StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())
+                || replicatingContainer.writableChildren().stream().anyMatch(child -> addressesRowsAround(child, depth));
+    }
+
+    private boolean addressesRowsAround(@Nonnull BaseElement element, int depth) {
+        if (element instanceof BaseInputElement<?> inputElement && StringUtils.isNotNullOrEmpty(inputElement.getDestinationKey())) {
+            // The keys inside a container with its own key are relative to its rows.
+            return parseDestinationKeySegments(inputElement.getDestinationKey()).stream().filter("*"::equals).count() > depth;
+        }
+        return element instanceof LayoutElement<?> layoutElement && (element instanceof ReplicatingContainerLayoutElement replicatingContainer
+                ? replicatingContainer.writableChildren()
+                : layoutElement.getChildren()).stream().anyMatch(child -> addressesRowsAround(child, depth));
+    }
+
+    /**
      * Creates effective element values from a destination payload and the form tree.
      * <p>
      * This is the inverse view of {@link #buildPayload(BaseElement, Map)}. The payload alone is not
@@ -163,8 +188,21 @@ public class ElementDataTransformService {
     public EffectiveElementValues buildEffectiveValues(@Nullable BaseElement rootElement,
                                                        @Nonnull Map<String, Object> payload) {
         var effectiveValues = new EffectiveElementValues();
-        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of());
+        mergeEffectiveValues(rootElement, payload, effectiveValues, List.of(), "");
         return effectiveValues;
+    }
+
+    /**
+     * Where a payload comes from.
+     *
+     * @param data the unchanged data that the whole payload is based on
+     * @param path the path of the payload in the data, which is not empty for the payload of a row
+     */
+    private record Origin(@Nonnull Map<String, Object> data, @Nonnull List<String> path) {
+        @Nonnull
+        private Origin at(@Nonnull List<String> segments) {
+            return new Origin(data, Stream.concat(path.stream(), segments.stream()).toList());
+        }
     }
 
     /**
@@ -178,6 +216,7 @@ public class ElementDataTransformService {
     private void mergeDestinationKeyPayload(@Nullable BaseElement element,
                                             @Nonnull Map<String, Object> effectiveValues,
                                             @Nonnull Map<String, Object> payload,
+                                            @Nonnull Origin origin,
                                             @Nonnull List<Integer> replicationIndices,
                                             @Nonnull ComputedElementStates computedElementStates) {
         if (element == null) {
@@ -188,17 +227,17 @@ public class ElementDataTransformService {
         var runtimeElement = resolveRuntimeElement(element, elementState);
 
         if (runtimeElement instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, payload, replicationIndices, elementState);
+            mergeReplicatingContainerPayload(replicatingContainer, effectiveValues, payload, origin, replicationIndices, elementState);
             return;
         }
 
         if (runtimeElement instanceof BaseInputElement<?> inputElement) {
-            mergeInputPayload(inputElement, effectiveValues, payload, replicationIndices);
+            mergeInputPayload(inputElement, effectiveValues, payload, origin, replicationIndices);
         }
 
         if (runtimeElement instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                mergeDestinationKeyPayload(child, effectiveValues, payload, replicationIndices, computedElementStates);
+                mergeDestinationKeyPayload(child, effectiveValues, payload, origin, replicationIndices, computedElementStates);
             }
         }
     }
@@ -209,17 +248,21 @@ public class ElementDataTransformService {
      * The traversal mirrors the forward mapping so the same structural rules are used in both
      * directions. This keeps reverse mapping deterministic even when different elements point into
      * the same payload subtree.
+     *
+     * @param rowPath the {@link AuthoredInputValueService#rowPath path} of the row that contains the element, because
+     *                rows can have different elements
      */
     private void mergeEffectiveValues(@Nullable BaseElement element,
                                       @Nonnull Map<String, Object> payload,
                                       @Nonnull EffectiveElementValues effectiveValues,
-                                      @Nonnull List<Integer> replicationIndices) {
+                                      @Nonnull List<Integer> replicationIndices,
+                                      @Nonnull String rowPath) {
         if (element == null) {
             return;
         }
 
         if (element instanceof ReplicatingContainerLayoutElement replicatingContainer) {
-            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices);
+            mergeReplicatingContainerEffectiveValues(replicatingContainer, payload, effectiveValues, replicationIndices, rowPath);
             return;
         }
 
@@ -229,7 +272,7 @@ public class ElementDataTransformService {
 
         if (element instanceof LayoutElement<?> layoutElement) {
             for (var child : layoutElement.getChildren()) {
-                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices);
+                mergeEffectiveValues(child, payload, effectiveValues, replicationIndices, rowPath);
             }
         }
     }
@@ -252,6 +295,7 @@ public class ElementDataTransformService {
     private void mergeReplicatingContainerPayload(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                                   @Nonnull Map<String, Object> effectiveValues,
                                                   @Nonnull Map<String, Object> payload,
+                                                  @Nonnull Origin origin,
                                                   @Nonnull List<Integer> replicationIndices,
                                                   @Nullable ComputedElementState replicatingContainerState) {
         if (!effectiveValues.containsKey(replicatingContainer.getId())) {
@@ -288,15 +332,18 @@ public class ElementDataTransformService {
 
             if (StringUtils.isNullOrEmpty(replicatingContainer.getDestinationKey())) {
                 for (var child : replicatingContainer.getChildren()) {
-                    mergeDestinationKeyPayload(child, itemEffectiveValues, payload, itemReplicationIndices, itemElementStates);
+                    mergeDestinationKeyPayload(child, itemEffectiveValues, payload, origin, itemReplicationIndices, itemElementStates);
                 }
 
                 continue;
             }
 
             var itemPayload = resolveExistingReplicatingContainerItemPayload(existingItems, itemIndex);
+            var itemOrigin = origin
+                    .at(substituteWildcardSegments(parseDestinationKeySegments(replicatingContainer.getDestinationKey()), replicationIndices))
+                    .at(List.of(String.valueOf(itemIndex)));
             for (var child : replicatingContainer.getChildren()) {
-                mergeDestinationKeyPayload(child, itemEffectiveValues, itemPayload, itemReplicationIndices, itemElementStates);
+                mergeDestinationKeyPayload(child, itemEffectiveValues, itemPayload, itemOrigin, itemReplicationIndices, itemElementStates);
             }
 
             mappedItems.add(itemPayload);
@@ -389,7 +436,8 @@ public class ElementDataTransformService {
     private void mergeReplicatingContainerEffectiveValues(@Nonnull ReplicatingContainerLayoutElement replicatingContainer,
                                                           @Nonnull Map<String, Object> payload,
                                                           @Nonnull EffectiveElementValues effectiveValues,
-                                                          @Nonnull List<Integer> replicationIndices) {
+                                                          @Nonnull List<Integer> replicationIndices,
+                                                          @Nonnull String rowPath) {
         if (StringUtils.isNotNullOrEmpty(replicatingContainer.getDestinationKey())) {
             var rawValue = readPayloadValue(payload, replicatingContainer.getDestinationKey(), replicationIndices);
             if (rawValue == PAYLOAD_VALUE_NOT_FOUND) {
@@ -414,8 +462,9 @@ public class ElementDataTransformService {
                     var itemEffectiveValues = new EffectiveElementValues();
                     var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-                    for (var child : replicatingContainer.getChildren()) {
-                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices);
+                    var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+                    for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                        mergeEffectiveValues(child, itemPayload, itemEffectiveValues, itemReplicationIndices, itemPath);
                     }
 
                     mappedItems.add(createReplicatingContainerItemValue(
@@ -441,8 +490,9 @@ public class ElementDataTransformService {
             var itemEffectiveValues = new EffectiveElementValues();
             var itemReplicationIndices = appendReplicationIndex(replicationIndices, itemIndex);
 
-            for (var child : replicatingContainer.getChildren()) {
-                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices);
+            var itemPath = AuthoredInputValueService.rowPath(rowPath, replicatingContainer.getId(), itemIndex);
+            for (var child : replicatingContainer.getRowChildren(AuthoredInputValueService.rowId(itemPath))) {
+                mergeEffectiveValues(child, payload, itemEffectiveValues, itemReplicationIndices, itemPath);
             }
 
             mappedItems.add(createReplicatingContainerItemValue(itemEffectiveValues));
@@ -492,17 +542,46 @@ public class ElementDataTransformService {
     private void mergeInputPayload(@Nonnull BaseInputElement<?> inputElement,
                                    @Nonnull Map<String, Object> effectiveValues,
                                    @Nonnull Map<String, Object> payload,
+                                   @Nonnull Origin origin,
                                    @Nonnull List<Integer> replicationIndices) {
         if (StringUtils.isNullOrEmpty(inputElement.getDestinationKey()) || !effectiveValues.containsKey(inputElement.getId())) {
             return;
         }
 
+        var value = effectiveValues.get(inputElement.getId());
+        if (inputElement instanceof TableInputElement && value instanceof List<?> rows) {
+            var array = origin.at(substituteWildcardSegments(parseDestinationKeySegments(inputElement.getDestinationKey()), replicationIndices));
+            value = rows.stream().map(row -> mergeRecord(row, array)).toList();
+        }
         writePayloadValue(
                 payload,
                 inputElement.getDestinationKey(),
-                effectiveValues.get(inputElement.getId()),
+                value,
                 replicationIndices
         );
+    }
+
+    /**
+     * Puts a table row over the record that it names, because the row can lack the values that the table does not show.
+     *
+     * @param array where the rows belong. Only its records count, because a computed table can contain the rows of another
+     *              one. The rows around the table can have moved, so their positions do not count.
+     */
+    @Nullable
+    private Object mergeRecord(@Nullable Object row, @Nonnull Origin array) {
+        if (!(row instanceof Map<?, ?> values) || !(values.get(TableInputElement.RECORD_KEY) instanceof String key)) {
+            return row;
+        }
+        var recordPath = Arrays.stream(key.split("/")).skip(1).map(step -> step.replace("~1", "/").replace("~0", "~")).toList();
+        var merged = new LinkedHashMap<String, Object>();
+        if (recordPath.size() == array.path().size() + 1
+                && IntStream.range(0, array.path().size()).allMatch(index -> isArrayIndex(array.path().get(index)) || array.path().get(index).equals(recordPath.get(index)))
+                && readPayloadValue(array.data(), recordPath, 0) instanceof Map<?, ?> record) {
+            merged.putAll(toStringObjectMap(record));
+        }
+        merged.putAll(toStringObjectMap(values));
+        merged.remove(TableInputElement.RECORD_KEY);
+        return merged;
     }
 
     /**

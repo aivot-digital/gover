@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessTestClaimEntity;
+import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeExecutionLogger;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -22,6 +23,9 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
     @Nullable
     private final Map<String, List<String>> queryParameters;
 
+    @Nonnull
+    private final ProcessExecutionData currentProcessExecutionData;
+
     public ProcessNodeExecutionContextUICustomer(@Nonnull ProcessNodeExecutionLogger logger,
                                                  @Nonnull ProcessNodeEntity thisNode,
                                                  @Nonnull ProcessInstanceEntity thisProcessInstance,
@@ -29,11 +33,13 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
                                                  @Nullable ProcessTestClaimEntity testClaim,
                                                  @Nullable String identityId,
                                                  @Nonnull NodeConfig configurationOfExecutingNode,
-                                                 @Nullable Map<String, List<String>> queryParameters) {
+                                                 @Nullable Map<String, List<String>> queryParameters,
+                                                 @Nonnull ProcessExecutionData currentProcessExecutionData) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
         this.identityId = identityId;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.queryParameters = queryParameters;
+        this.currentProcessExecutionData = currentProcessExecutionData;
     }
 
     @Nullable
@@ -49,5 +55,11 @@ public class ProcessNodeExecutionContextUICustomer<NodeConfig> extends ProcessNo
     @Nullable
     public Map<String, List<String>> getQueryParameters() {
         return queryParameters;
+    }
+
+    /** Contains internal data, so the task view must not show it. Its elements are derived with it. */
+    @Nonnull
+    public ProcessExecutionData getCurrentProcessExecutionData() {
+        return currentProcessExecutionData;
     }
 }

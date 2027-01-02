@@ -62,6 +62,10 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
             return true;
         }
 
+        if (removableAttachmentKeys === 'all') {
+            return !isDisabled;
+        }
+
         const attachmentKey = resolveProcessInstanceAttachmentKey(file);
         return attachmentKey != null && removableAttachmentKeys.has(attachmentKey);
     };
@@ -178,7 +182,6 @@ export function FileUploadView(props: BaseViewProps<FileUploadElement, FileUploa
 
     return (
         <FileUploadFieldLayout
-            id={`${element.id}-input`}
             label={element.label ?? ''}
             required={element.required ?? undefined}
             disabled={isDisabled}

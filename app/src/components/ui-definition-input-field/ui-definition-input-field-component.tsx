@@ -72,6 +72,10 @@ import {FormFieldTokens} from '../../theming/form-field-tokens';
 import {findLegacyNoCode} from '../../modules/nocode/utils/find-legacy-no-code';
 import Warning from '@aivot/mui-material-symbols-400-n25-outlined/Warning';
 import {normalizeElementDefinition} from '../../utils/normalize-element-definition';
+import {resolveUiStructureReferences} from '../../modules/elements/utils/ui-structure-reference-utils';
+import {
+    useOptionalProcessNodeEditorContext,
+} from '../../modules/process/pages/details/components/process-node-editor/process-node-editor-context';
 
 export interface UiDefinitionInputFieldComponentProps extends FormFieldLayoutProps {
     label: string;
@@ -179,6 +183,13 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
         return generateElementWithDefaultValues(expectedRootType ?? ElementType.GroupLayout) as UiDefinitionInputFieldElementItem;
     }, [expectedRootType]);
     const effectiveValue = draftValue ?? value ?? defaultValue;
+    const referenceableUiDefinitions = useOptionalProcessNodeEditorContext()?.incomingMetadata?.reusableUiDefinitions;
+    const previewValue = useMemo(() => {
+        return resolveUiStructureReferences(effectiveValue, referenceableUiDefinitions);
+    }, [effectiveValue, referenceableUiDefinitions]);
+    const ownElementIds = useMemo(() => {
+        return new Set(flattenElements(effectiveValue).map((element) => element.id));
+    }, [effectiveValue]);
     // Validated here, not only in the tree, because the settings button in the dialog title also shows the errors.
     const configurationErrors = useElementConfigurationErrors(effectiveValue, showDraftDialog && !disabled);
     const hasRootConfigurationErrors = Object.keys(configurationErrors?.properties ?? {}).length > 0;
@@ -469,7 +480,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
 
     const expectedRootTypeHint = expectedRootTypeLabel == null ? null : (
         <Hint
-            summary={`Modellieren Sie eine UI-Struktur mit einem Element vom Typ ${expectedRootTypeLabel} als Basis.`}
+            summary={`Modellieren Sie eine UI-Definition mit einem Element vom Typ ${expectedRootTypeLabel} als Basis.`}
             detailsTitle="UI-Definition"
             details={
                 <Typography>
@@ -774,6 +785,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                                             navigateToElementEditor: handleNavigateToElementEditor,
                                             highlightElementInTree: handleHighlightElementInTree,
                                             editable: !(disabled ?? false),
+                                            ownElementIds,
                                         }}
                                     >
                                         {
@@ -787,7 +799,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                                                 /> :
                                                 <ElementDerivationContext
                                                     ref={derivationContextRef}
-                                                    element={effectiveValue}
+                                                    element={previewValue}
                                                     authoredElementValues={inputData}
                                                     onAuthoredElementValuesChange={setInputData}
                                                     onDerive={onDerive == null ? undefined : (authoredElementValues, derivationOptions, abort) => (
@@ -809,6 +821,7 @@ export function UiDefinitionInputFieldComponent(props: UiDefinitionInputFieldCom
                             >
                                 <ElementTree
                                     value={effectiveValue}
+                                    referencePreview={previewValue === effectiveValue ? undefined : previewValue}
                                     onChange={handlePatchDraftValue}
                                     editable={!disabled}
                                     // The tree editor drawer needs to know the surrounding dialog layer.

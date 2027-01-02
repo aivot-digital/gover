@@ -32,6 +32,7 @@ import {
 import {clearLoadingMessage, setErrorMessage, setLoadingMessage} from '../../slices/shell-slice';
 import {isApiError} from '../../models/api-error';
 import {FormLayoutElement} from '../../models/elements/form-layout-element';
+import {appendSelectedFile} from '../../models/elements/form/input/file-upload-element';
 import {BaseApiService} from '../../services/base-api-service';
 import {CustomerInputService} from '../../services/customer-input-service';
 import {SnackbarTheme} from '../../providers/snackbar-provider';
@@ -294,8 +295,7 @@ export function CustomerFormPage() {
                     throw new Error(`Failed to load attachment ${file.name}`);
                 }
                 const blob = await response.blob();
-                formData.append('files', blob, file.name);
-                formData.append('fileUris', file.uri);
+                appendSelectedFile(formData, file, blob);
             }
 
             dispatch(setLoadingMessage({

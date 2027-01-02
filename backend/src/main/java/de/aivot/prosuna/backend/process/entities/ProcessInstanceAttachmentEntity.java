@@ -74,7 +74,7 @@ public class ProcessInstanceAttachmentEntity {
 
     /**
      * When the upload field of a task view stopped referencing this attachment. Flagged attachments are hidden from
-     * lists, process data and steps, and they are due for deletion when their task ends.
+     * lists, process data and steps, and they are due for deletion when their task ends, unless they are retained.
      */
     @Nullable
     private Instant removedAt;
@@ -85,6 +85,12 @@ public class ProcessInstanceAttachmentEntity {
      */
     @Nullable
     private Instant deletionDueAt;
+
+    /**
+     * Whether this attachment stays available for traceability after it was removed, because it was handed over to
+     * another party. It is deleted with its process instance only.
+     */
+    private boolean retained;
 
     /**
      * Ignore this field in database mapping and JSON serialization. This is only used when creating the file and saving it to the database.
@@ -313,6 +319,15 @@ public class ProcessInstanceAttachmentEntity {
 
     public ProcessInstanceAttachmentEntity setDeletionDueAt(@Nullable Instant deletionDueAt) {
         this.deletionDueAt = deletionDueAt;
+        return this;
+    }
+
+    public boolean getRetained() {
+        return retained;
+    }
+
+    public ProcessInstanceAttachmentEntity setRetained(boolean retained) {
+        this.retained = retained;
         return this;
     }
 

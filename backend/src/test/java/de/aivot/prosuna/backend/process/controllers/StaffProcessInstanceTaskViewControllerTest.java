@@ -1,9 +1,12 @@
 package de.aivot.prosuna.backend.process.controllers;
 
 import static de.aivot.prosuna.backend.process.ProcessTaskExecutionTestSupport.passthrough;
+import de.aivot.prosuna.backend.elements.models.elements.layout.ReplicatingContainerLayoutElement;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskCompleted;
 import de.aivot.prosuna.backend.core.converters.JsonObjectConverter;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
+import de.aivot.prosuna.backend.elements.models.ComputedElementState;
 import de.aivot.prosuna.backend.elements.models.ComputedElementStates;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
@@ -12,6 +15,8 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.elements.models.elements.ElementVisibilityFunctions;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.LinkButtonContentElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElement;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.TextInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationLogger;
@@ -69,8 +74,10 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -286,6 +293,44 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void deriveAndUpdate_LetTheProviderLockElementsDependingOnTheInputs() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                new AuthoredElementValues().putLiteral("derived", ""), null);
+        assertEquals(Set.of("derived"), elementDerivationService.lastRequest.derivationOptions().getLockedElementIds());
+
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"submitted\":{\"type\":\"Literal\",\"value\":\"\"}}", null, null, "complete", null);
+        assertEquals(Set.of("submitted"), elementDerivationService.lastRequest.derivationOptions().getLockedElementIds());
+    }
+
+    @Test
+    void update_LetsTheProviderAcceptInvalidInputsForAnEvent() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.acceptsInvalidInputs = true;
+        var elementDerivationService = new TestElementDerivationService();
+        elementDerivationService.result = new DerivedRuntimeElementData()
+                .putError("requiredField", "Dieses Feld ist ein Pflichtfeld und darf nicht leer sein.");
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().update(
+                fixture.jwt(),
+                fixture.instance().getId(),
+                fixture.task().getId(),
+                "{\"requiredField\":{\"type\":\"Literal\",\"value\":\"\"}}",
+                null,
+                null,
+                "complete",
+                null
+        );
+
+        assertTrue(provider.eventInvoked);
+    }
+
+    @Test
     void update_WithKnownEventAndInvalidInputsRejectsBeforeDispatch() {
         var provider = new EventValidatedStaffProcessNodeDefinition();
         var elementDerivationService = new TestElementDerivationService();
@@ -318,6 +363,55 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertFalse(provider.eventInvoked);
         assertFalse(fixture.task().getRuntimeData().containsKey(ProcessNodeDefinition.STAFF_TASK_VIEW_DATA_RUNTIME_KEY));
         assertNull(fixture.fileUploadMultipartInputService().receivedElementStates);
+    }
+
+    @Test
+    void update_ValidatesAnEventAgainWithTheNamesOfTheStoredFiles() {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var elementDerivationService = new TestElementDerivationService();
+        var fixture = createFixture(provider, elementDerivationService);
+        var storedInputs = new AuthoredElementValues().putLiteral("upload", "Beleg.pdf");
+        fixture.fileUploadMultipartInputService().normalizedInputs = storedInputs;
+        // The stored name makes a required field visible.
+        elementDerivationService.results.put(storedInputs, new DerivedRuntimeElementData()
+                .putError("requiredField", "Dieses Feld ist ein Pflichtfeld und darf nicht leer sein."));
+
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"upload\":{\"type\":\"Literal\",\"value\":\"scan.pdf\"}}", null, null, "complete", null));
+
+        assertEquals(Set.of("requiredField"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getElementStates().keySet());
+        assertFalse(provider.eventInvoked);
+    }
+
+    @Test
+    void update_RejectsAnEventWithFilesThatWereNotStoredButSavesTheDraft() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        provider.acceptsInvalidInputs = true;
+        var elementDerivationService = new TestElementDerivationService();
+        elementDerivationService.result.getEffectiveValues().put("proof", List.of(new FileUploadInputElementItem().setName("scan.pdf").setUri("blob:scan")));
+        elementDerivationService.result.getElementStates().put("proof", new ComputedElementState().setAuthoredValueAdopted(true));
+        var fixture = createFixture(provider, elementDerivationService);
+
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(
+                fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "complete", null));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertFalse(provider.eventInvoked);
+    }
+
+    @Test
+    void update_GroupsUploadsByTheTrustedRowsOnlyIfReplacedFilesAreRetired() throws ResponseException {
+        for (var retiresReplacedFiles : List.of(true, false)) {
+            var provider = new EventValidatedStaffProcessNodeDefinition();
+            provider.retiresReplacedFiles = retiresReplacedFiles;
+            var fixture = createFixture(provider, new TestElementDerivationService());
+
+            fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+
+            assertSame(retiresReplacedFiles ? provider.trustedData : null, fixture.fileUploadMultipartInputService().receivedTrustedData);
+        }
     }
 
     @Test
@@ -419,6 +513,36 @@ class StaffProcessInstanceTaskViewControllerTest {
     }
 
     @Test
+    void editableUploadFieldsMayRemoveFilesOfEarlierTasksOnlyIfReplacedFilesAreRetired() throws ResponseException {
+        var own = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var earlier = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        var locked = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        for (var retiresReplacedFiles : List.of(true, false)) {
+            var provider = new EventValidatedStaffProcessNodeDefinition();
+            provider.retiresReplacedFiles = retiresReplacedFiles;
+            provider.uploads = List.of(upload("evidence", false), upload("lockedEvidence", true));
+            provider.data.putLiteral("evidence", List.of(Map.of("name", "antrag.pdf", "uri", FileUploadMultipartInputService.buildAttachmentUri(earlier))))
+                    .putLiteral("lockedEvidence", List.of(Map.of("name", "bescheid.pdf", "uri", FileUploadMultipartInputService.buildAttachmentUri(locked))));
+            var fixture = createFixture(provider, new TestElementDerivationService());
+            fixture.fileUploadMultipartInputService().removableAttachmentKeys = List.of(own);
+
+            var retrieved = fixture.controller().retrieve(fixture.jwt(), fixture.instance().getId(), fixture.task().getId());
+            var updated = fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+
+            var expected = retiresReplacedFiles ? Set.of(own, earlier) : Set.of(own);
+            assertEquals(expected, Set.copyOf(retrieved.removableAttachmentKeys()));
+            assertEquals(expected, Set.copyOf(updated.removableAttachmentKeys()));
+        }
+    }
+
+    private static FileUploadInputElement upload(String id, boolean disabled) {
+        var upload = new FileUploadInputElement();
+        upload.setId(id);
+        upload.setDisabled(disabled);
+        return upload;
+    }
+
+    @Test
     void retrieveAndEventResponsesResolveProcessDataReferencesToTheInputsWritingThem() throws ResponseException {
         var fixture = createFixture(new InlineStaffTaskProcessNodeDefinition(null), new TestElementDerivationService());
 
@@ -461,6 +585,45 @@ class StaffProcessInstanceTaskViewControllerTest {
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
         assertNull(provider.eventInvokedWith);
         assertNull(elementDerivationService.lastRequest);
+    }
+
+    @Test
+    void updateSettlesTheUploadsWhenAnEventCompletesTheTask() throws Exception {
+        var result = ProcessNodeExecutionResultTaskCompleted.of("done");
+        var fixture = createFixture(new InlineStaffTaskProcessNodeDefinition(null, result), new TestElementDerivationService(),
+                mock(ProcessNodeExecutionResultHandler.class));
+
+        // A draft can be restored, so saving it settles nothing.
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, null, null);
+        assertEquals(List.of(), fixture.fileUploadMultipartInputService().settledResults);
+        fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), "{}", null, null, "inline-complete", null);
+
+        assertEquals(List.of(result), fixture.fileUploadMultipartInputService().settledResults);
+    }
+
+    @Test
+    void derive_ReturnsTheInputsThatTheProviderReplaced() throws Exception {
+        var provider = new EventValidatedStaffProcessNodeDefinition();
+        var fixture = createFixture(provider, new TestElementDerivationService());
+        var rows = List.of(Map.of("id", "row-1", "values", Map.of()));
+        var inputs = new AuthoredElementValues().putLiteral("file", "A-1").putLiteral("obsolete", "x").putLiteral("same", "y").putLiteral("rows", rows);
+        assertNull(fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs.clone(), null).getReplacedInputs());
+
+        // Reading rows can turn them into objects without changing them.
+        provider.replacedInputs.putLiteral("file", "B-2").putLiteral("same", "y").putLiteral("rows", ReplicatingContainerLayoutElement._formatValue(rows));
+        var derived = fixture.controller().derive(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(), inputs, null);
+
+        var mapper = JsonMapperTestUtils.createMapper();
+        assertEquals(mapper.readTree("""
+                {"file": {"type": "Literal", "value": "B-2"}, "obsolete": null}"""), mapper.valueToTree(derived).get("replacedInputs"));
+        assertFalse(mapper.valueToTree(new DerivedRuntimeElementData()).has("replacedInputs"));
+
+        // An event that is rejected tells the form the same.
+        provider.rejection = ResponseException.badRequest("Prüfen Sie die Angaben.");
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().update(fixture.jwt(), fixture.instance().getId(), fixture.task().getId(),
+                "{\"obsolete\": {\"type\": \"Literal\", \"value\": \"x\"}}", null, null, "complete", null));
+        assertEquals("Prüfen Sie die Angaben.", error.getTitle());
+        assertEquals(Set.of("file", "obsolete", "same", "rows"), assertInstanceOf(DerivedRuntimeElementData.class, error.getDetails()).getReplacedInputs().keySet());
     }
 
     @Test
@@ -854,6 +1017,7 @@ class StaffProcessInstanceTaskViewControllerTest {
     private static final class TestElementDerivationService extends ElementDerivationService {
         private ElementDerivationRequest lastRequest;
         private DerivedRuntimeElementData result = new DerivedRuntimeElementData(new EffectiveElementValues(), new ComputedElementStates());
+        private final Map<AuthoredElementValues, DerivedRuntimeElementData> results = new HashMap<>();
 
         private TestElementDerivationService() {
             super(null, null, null, null, null, null, null);
@@ -862,7 +1026,7 @@ class StaffProcessInstanceTaskViewControllerTest {
         @Override
         public DerivedRuntimeElementData derive(ElementDerivationRequest request) {
             lastRequest = request;
-            return result;
+            return results.getOrDefault(request.authoredElementValues(), result);
         }
 
         @Override
@@ -877,6 +1041,9 @@ class StaffProcessInstanceTaskViewControllerTest {
         private boolean validatedFiles;
         private boolean storedValidatedFiles;
         private ComputedElementStates receivedElementStates;
+        private AuthoredElementValues receivedTrustedData;
+        private AuthoredElementValues normalizedInputs;
+        private final List<ProcessNodeExecutionResultTaskCompleted> settledResults = new java.util.ArrayList<>();
         private List<UUID> removableAttachmentKeys = List.of();
         private Long removableAttachmentsTaskId;
 
@@ -897,10 +1064,23 @@ class StaffProcessInstanceTaskViewControllerTest {
                                                    List<String> fileUris,
                                                    Long processInstanceId,
                                                    Long processInstanceTaskId,
-                                                   String uploadedByUserId) {
+                                                   String uploadedByUserId,
+                                                   AuthoredElementValues trustedData) {
             storedValidatedFiles = validatedFiles;
             receivedElementStates = elementStates;
-            return new NormalizationResult(inputs, List.of());
+            receivedTrustedData = trustedData;
+            return new NormalizationResult(normalizedInputs == null ? inputs : normalizedInputs, List.of());
+        }
+
+        @Override
+        public void settleUploads(BaseElement layout,
+                                  AuthoredElementValues inputs,
+                                  DerivedRuntimeElementData derived,
+                                  ProcessNodeExecutionResultTaskCompleted result,
+                                  Long processInstanceId,
+                                  Long processInstanceTaskId) {
+            assertEquals(List.of(42L, 9L), List.of(processInstanceId, processInstanceTaskId));
+            settledResults.add(result);
         }
 
         @Override
@@ -928,6 +1108,42 @@ class StaffProcessInstanceTaskViewControllerTest {
     private static final class EventValidatedStaffProcessNodeDefinition implements ProcessNodeDefinition<AuthoredElementValues> {
         private int taskViewInvocationCount;
         private boolean eventInvoked;
+        private boolean acceptsInvalidInputs;
+        private ResponseException rejection;
+        private boolean retiresReplacedFiles;
+        private List<FileUploadInputElement> uploads = List.of();
+        private final AuthoredElementValues data = new AuthoredElementValues();
+        private final AuthoredElementValues trustedData = new AuthoredElementValues();
+        private final AuthoredElementValues replacedInputs = new AuthoredElementValues();
+
+        @Override
+        public void prepareStaffTaskViewDerivation(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
+                                                   @Nonnull AuthoredElementValues inputs,
+                                                   @Nonnull ElementDerivationOptions options) {
+            options.setLockedElementIds(inputs.keySet()).setTrustedAuthoredValues(trustedData);
+            if (!replacedInputs.isEmpty()) {
+                inputs.remove("obsolete");
+                inputs.putAll(replacedInputs);
+            }
+        }
+
+        @Override
+        public boolean retiresReplacedFiles() {
+            return retiresReplacedFiles;
+        }
+
+        @Override
+        public void validateStaffTaskViewEvent(@Nonnull ProcessNodeExecutionContextUIStaff<AuthoredElementValues> context,
+                                               @Nonnull AuthoredElementValues update,
+                                               @Nonnull DerivedRuntimeElementData derived,
+                                               @Nonnull String event) throws ResponseException {
+            if (rejection != null) {
+                throw rejection;
+            }
+            if (!acceptsInvalidInputs) {
+                ProcessNodeDefinition.super.validateStaffTaskViewEvent(context, update, derived, event);
+            }
+        }
 
         @Override
         public String getParentPluginKey() {
@@ -993,12 +1209,13 @@ class StaffProcessInstanceTaskViewControllerTest {
 
             var layout = new GroupLayoutElement();
             layout.setId("staff-root");
-            layout.setChildren(List.of(requiredField));
+            layout.addChild(requiredField);
+            uploads.forEach(layout::addChild);
             return ProcessNodeStaffView.of(
                     context,
                     layout,
                     List.of(new TaskViewEvent("Complete", "complete")),
-                    new AuthoredElementValues()
+                    data
             );
         }
 

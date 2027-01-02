@@ -21,15 +21,19 @@ export function Loader(props: LoaderProps) {
             <Box
                 sx={{
                     display: 'flex',
+                    flexWrap: {xs: 'wrap', sm: 'nowrap'},
+                    rowGap: 1,
                     justifyContent: 'flex-end',
                     alignItems: 'center',
                 }}
             >
                 <Typography
                     variant="h5"
+                    component="div"
                     sx={{
                         mr: 'auto',
                         pr: 1,
+                        overflowWrap: 'anywhere',
                         lineHeight: 1.2,
                     }}
                 >
