@@ -308,6 +308,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -2870,6 +2871,49 @@ class ProcessExecutionPostgresTest {
     @Test
     void paymentKeyIsStoredBeforeTheCallAndSurvivesReportedSteps() throws Exception {
         slow.paymentKey = "zahlung-1";
+    /** The recipient may have got the message before the error, so every further attempt only stores the failure. */
+    @ParameterizedTest
+    @CsvSource({"0,0", "1,0", "2,0", "3,0", "0,1", "0,3"})
+    void failedPaymentMessageIsNotSentAgainIfItsFailureCannotBeStored(int failedCommits, int lostAcknowledgements) throws Exception {
+        doThrow(new CommunicationException("unavailable")).when(communication).sendMessageToEmail(anyString(), any());
+        slow.paymentKey = "zahlung-1";
+        slow.result = paymentRequested();
+        slow.beforeOutcome = () -> {
+            commits.failCommits(Thread.currentThread(), failedCommits, () -> {});
+            commits.loseAcknowledgements(Thread.currentThread(), lostAcknowledgements);
+        };
+        var id = startSlowCall();
+
+        finishCalls();
+
+        assertEquals(0, commits.failing.get());
+        assertEquals(0, commits.remaining.get());
+        verify(communication, times(1)).sendMessageToEmail(anyString(), any());
+        assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
+        assertEquals(ProcessInstanceStatus.Failed, instanceStatus(id));
+        assertEquals(List.of("Zahlung prüfen"), historyTitles(id));
+        assertNotice(id, "Prozessausführungsfehler", CHECK_EXTERNAL_ACTION);
+        assertEquals(0, resumeRequests(id));
+    }
+
+    /** The connection can already be broken when the unusable result of the action is rolled back. */
+    @Test
+    void failedMessageOfAStaffActionIsNotSentAgainIfTheRollbackFails() throws Exception {
+        doThrow(new CommunicationException("unavailable")).when(communication).sendMessageToEmail(anyString(), any());
+        slow.staffCall = context -> {
+            commits.failNextRollback(Thread.currentThread());
+            return paymentRequested();
+        };
+        var id = staffTask();
+
+        assertAdvisesStaff(failureOf(send(id)), CHECK_EXTERNAL_ACTION);
+
+        assertNull(commits.rollbackFailure.get());
+        verify(communication, times(1)).sendMessageToEmail(anyString(), any());
+        assertEquals(List.of(ProcessTaskStatus.AwaitingStaff), taskStatuses(id));
+        assertNotice(id, "Prozessausführungsfehler", CHECK_EXTERNAL_ACTION);
+    }
+
         slow.onCall = () -> assertEquals("zahlung-1", storedPaymentKey(slow.lastInstanceId));
         slow.failure = new ProcessNodeExecutionExceptionUnknown("Der Zahlungsanbieter ist nicht erreichbar.");
         var id = startSlowCall();
@@ -3823,6 +3867,7 @@ class ProcessExecutionPostgresTest {
         public void rollback(@Nonnull TransactionStatus status) {
             delegate.rollback(status);
         }
+        private final AtomicReference<Thread> rollbackFailure = new AtomicReference<>();
     }
 
     /** An automatic element. The slow variant waits for an external answer. */
@@ -3876,9 +3921,14 @@ class ProcessExecutionPostgresTest {
                     onCall.run();
                     return calls.incrementAndGet();
                 });
+        private void failNextRollback(Thread thread) {
+            rollbackFailure.set(thread);
+        }
+
                 context.reportStep(ProcessTaskExecutionStep.WaitingForAiProvider);
                 entered.release();
                 try {
+            if (rollbackFailure.compareAndSet(Thread.currentThread(), null)) throw new TransactionSystemException("Rollback failed");
                     answer.await();
                 } catch (InterruptedException exception) {
                     throw new IllegalStateException(exception);

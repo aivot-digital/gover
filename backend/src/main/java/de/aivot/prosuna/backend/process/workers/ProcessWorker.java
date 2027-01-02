@@ -1,6 +1,5 @@
 package de.aivot.prosuna.backend.process.workers;
 
-import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
@@ -1192,17 +1191,15 @@ public class ProcessWorker {
         }
 
         private boolean hasStartedExternalCall() {
-            return context != null && context.hasStartedExternalCall();
+            // A failed delivery counts as well, because the connection can break after the server has accepted the message.
+            return context != null && context.hasStartedExternalCall() || result != null && result.getCommunicationFailure() != null;
         }
 
         /** An element can succeed without an external action, e.g. if it only assigns the review before a delivery. */
         @Nonnull
         private ProcessNodeExecutionException withAdvice(@Nonnull ProcessNodeExecutionException exception) {
             // The platform sends the message of a result, which can follow without a call, e.g. for a payment requested before.
-            // A failed delivery counts as well, because the connection can break after the server has accepted the message.
-            var messageMayBeSent = exception.getCause() instanceof CommunicationException
-                    || result != null && result.getSentCommunicationLog() != null;
-            return hasStartedExternalCall() || messageMayBeSent
+            return hasStartedExternalCall() || result != null && result.getSentCommunicationLog() != null
                     ? ProcessHistoryExecutionNotices.withAdvice(exception, CHECK_EXTERNAL_ACTION) : exception;
         }
     }

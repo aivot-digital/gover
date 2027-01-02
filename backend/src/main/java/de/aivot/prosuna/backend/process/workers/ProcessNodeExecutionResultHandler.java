@@ -534,10 +534,13 @@ public class ProcessNodeExecutionResultHandler {
 
         final Map<String, Object> sendResult;
         try {
+            // An earlier attempt to store this result may have delivered the message, but its failure was rolled back.
+            if (context.result.getCommunicationFailure() != null) throw context.result.getCommunicationFailure();
             sendResult = recipientIdentity != null
                     ? communicationService.sendMessage(recipientIdentity, message)
                     : communicationService.sendMessageToEmail(communicationRequest.recipientEmailAddress(), message);
         } catch (CommunicationException e) {
+            context.result.setCommunicationFailure(e);
             markCommunicationFailed(context);
             // Callers report the exception to Sentry, so only the history message names the recipient.
             if (recipientIdentity != null) {
@@ -880,7 +883,9 @@ public class ProcessNodeExecutionResultHandler {
      */
     private void requireNoPaidEarlierAttempt(@Nonnull HandlerContext<?, ProcessNodeExecutionResultPaymentRequested> context)
             throws ProcessNodeExecutionException {
-        if (context.result.getSentCommunicationLog() != null || hasPaymentEnded(context.result)) return;
+        // Once the message may have arrived, nobody can claim that no one was asked to pay.
+        if (context.result.getSentCommunicationLog() != null || context.result.getCommunicationFailure() != null
+                || hasPaymentEnded(context.result)) return;
         var earlier = paymentAttempts.findPaidEarlierAttempt(context.processInstanceTask).orElse(null);
         if (earlier == null) return;
         throw new ProcessNodeExecutionExceptionUnknown(
