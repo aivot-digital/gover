@@ -20,6 +20,7 @@ import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.jpa.domain.Specification;
 
@@ -103,10 +104,13 @@ class FormPaymentTransactionChangeListenerTest {
         verifyNoInteractions(loggerFactory, events);
     }
 
-    /** A notification is repeated later if it failed, so staff can have rerun the task meanwhile. */
-    @Test
-    void onChange_RecordsNothingIfAnotherAttemptHasAlreadyUsedThePayment() throws Exception {
+    /** A notification is repeated later if it failed, so staff can have rerun the task and ended the instance meanwhile. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onChange_RecordsNothingIfAnotherAttemptHasAlreadyUsedThePayment(boolean terminated) throws Exception {
         whenTasksAre(task(ProcessTaskStatus.Restarted), task(ProcessTaskStatus.Completed).setId(457L));
+        when(instances.existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted)).thenReturn(terminated);
+        when(loggerFactory.create(any(), any(), any(), any())).thenReturn(new ProcessNodeExecutionLogger(99L, 456L, null, null, events));
 
         listener.onChange(transaction(XBezahldienstStatus.PAYED));
 
@@ -147,7 +151,7 @@ class FormPaymentTransactionChangeListenerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "AwaitingPayment", "Aborted", "Restarted", "Completed"})
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Failed", "AwaitingPayment", "Aborted", "Restarted"})
     void manualTerminationTakesPrecedenceOverTaskStatusForLatePayments(ProcessTaskStatus status) throws Exception {
         whenTasksAre(task(status));
         when(instances.existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted)).thenReturn(true);

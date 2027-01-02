@@ -46,7 +46,8 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
             resume(tasks);
             return;
         }
-        // A repeated notification can arrive after another attempt has already used the payment.
+        // A repeated notification can arrive after another attempt has already used the payment. Like the review of a
+        // termination, it then leaves nothing to refund, even if the instance has been terminated since.
         var used = tasks.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.Completed);
         for (var task : tasks) {
             // Serialize with termination. Either it sees this payment, or this callback records
@@ -54,7 +55,7 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
             var id = task.getProcessInstanceId();
             if (instances.lockAccessById(id).isEmpty()) continue;
             var ended = instances.existsByIdAndStatus(id, ProcessInstanceStatus.Aborted);
-            if (ended || !used) recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
+            if (!used) recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
             if (!ended) resume(List.of(task));
         }
     }
