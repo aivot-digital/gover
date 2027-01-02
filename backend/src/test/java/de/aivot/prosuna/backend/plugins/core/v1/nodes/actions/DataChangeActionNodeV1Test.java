@@ -2156,6 +2156,24 @@ class DataChangeActionNodeV1Test {
     }
 
     @Test
+    void contradictingIdsCountUnlessTheFunctionConnectsTheArraysByPosition() throws Exception {
+        var row = "{id: member.id, values: {'labelsList-label': 'Hallo ' + member.name, 'labelsList-role': 'Beirat'}}";
+        var shown = listOf("shownList", "profiles[*].level", "members[*].age");
+        shown.setDisabled(true);
+        for (var code : List.of("$.members.map(member => (" + row + "))", "Object.keys($.members).map(key => $.members[key]).map(member => (" + row + "))",
+                "const rows = []; for (let index = 0; index < $.members.length; index++) { const member = $.members[index]; rows.push(" + row + "); } rows")) {
+            var labels = labelsList(code);
+            labels.setChildren(labels.getChildren().reversed());
+            // The profiles have the same people in another order.
+            assertUnknownRows(List.of(labels, shown, remarksList()), MEMBERS, PROFILES.reversed(), List.of(0, 1, 2), code);
+        }
+        // This function connects the arrays by their position itself.
+        var processData = completeLabels("$.members.map((member, index) => ({'labelsList-label': 'Hallo ' + member.name, 'labelsList-role': 'Stufe ' + $.profiles[index].level}))", MEMBERS, PROFILES.reversed());
+        assertEquals(List.of("a Hallo Ada", "b Hallo Bob", "c Hallo Cem"), describe(processData.get("members"), "id", "label"));
+        assertEquals(List.of("c Stufe 3", "b Stufe 2", "a Stufe 1"), describe(processData.get("profiles"), "id", "role"));
+    }
+
+    @Test
     void rowsThatTheFunctionPutsInFrontDoNotReceiveTheDataOfOthers() throws Exception {
         for (var source : List.of("[{name: 'Neu'}].concat($.members)", "$.guests.concat($.members)", "[{name: 'Neu'}, ...$.members]", "[...$.guests, ...$.members]")) {
             var values = "{'labelsList-label': 'Hallo ' + member.name}";

@@ -842,7 +842,11 @@ public class ElementDataTransformService {
         var keepsItems = indices.containsAll(filledItems);
         var isComputedOrder = !isShared && (sharedOrder == null || sharedOrder.list().computedBy() != null);
         var positionsCount = isShared || inPlace || !isDynamic && !isComputedOrder && !MOVES_ROWS.matcher(findRowSource(list).code()).find();
-        var readsByPosition = readsByPosition(list, array.getLast());
+        // A function that reads another array by the position of its rows connects both, whatever IDs these have. A loop with
+        // an index only goes through one of them.
+        var readArrays = findReadArrays(list, Set.of(), alignment);
+        var readsByPosition = (findIteratedArrays(list, readArrays).containsKey(array) || readsByPosition(list, array.getLast()))
+                && findLookedUpArrays(list, readArrays).stream().anyMatch(other -> readsByPosition(list, other.getLast()));
         var movesItems = false;
         var isConfirmed = false;
         var movesUnknownItem = false;
