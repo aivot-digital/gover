@@ -591,13 +591,16 @@ class ProcessExecutionPostgresTest {
         var sent = new CopyOnWriteArrayList<String>();
         var secondStarts = new CountDownLatch(1);
         var busy = new AtomicBoolean(true);
+        var carriers = Runtime.getRuntime().availableProcessors();
+        var occupied = new CountDownLatch(carriers);
         var terminated = new AtomicReference<Future<?>>();
         var worker = Thread.currentThread();
         var server = serve(exchange -> {
             sent.add(instanceStatus(id) + " " + exchange.getRequestURI());
             if (sent.size() == 1) {
-                for (int i = 0; i < 2 * Runtime.getRuntime().availableProcessors(); i++) {
+                for (int i = 0; i < 2 * carriers; i++) {
                     Thread.ofVirtual().start(() -> {
+                        occupied.countDown();
                         while (busy.get()) Thread.onSpinWait();
                     });
                 }
@@ -618,6 +621,8 @@ class ProcessExecutionPostgresTest {
             var derived = DerivedRuntimeElementData.empty();
             try (var engine = new JavascriptEngine(new HttpJavascriptV1(new AuthoredTargetHttpService(httpProperties())))) {
                 engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('%s/1', {}).body".formatted(server)));
+                // The thread that takes the lock must not find a carrier anymore, or it would keep the lock without one.
+                occupied.await();
                 secondStarts.countDown();
                 engine.evaluateCode(new JavascriptCode().setCode("_http_v1.get('%s/2', {}).body".formatted(server)));
             } catch (JavascriptException exception) {
