@@ -13,6 +13,7 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.utils.specification.SpecificationBuilderJsonEquals;
 import jakarta.annotation.Nonnull;
 import org.springframework.data.jpa.domain.Specification;
@@ -45,13 +46,16 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
             resume(tasks);
             return;
         }
+        // A repeated notification can arrive after another attempt has already used the payment. Like the review of a
+        // termination, it then leaves nothing to refund, even if the instance has been terminated since.
+        var used = tasks.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.Completed);
         for (var task : tasks) {
             // Serialize with termination. Either it sees this payment, or this callback records
             // the refund warning. PaymentTransactionService retries serialization failures in a fresh transaction.
             var id = task.getProcessInstanceId();
             if (instances.lockAccessById(id).isEmpty()) continue;
             var ended = instances.existsByIdAndStatus(id, ProcessInstanceStatus.Aborted);
-            recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
+            if (!used) recordPaymentForEndedTask(task, paymentTransactionEntity, ended);
             if (!ended) resume(List.of(task));
         }
     }
@@ -92,21 +96,25 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
                                            @Nonnull PaymentTransactionEntity transaction, boolean instanceEnded) {
         if (instanceEnded || task.getStatus() == ProcessTaskStatus.Aborted) {
             processNodeExecutionLoggerFactory.create(task.getProcessInstanceId(), task.getId(), null, null)
-                    .recordPaymentAfterTermination(task, transaction.getKey());
+                    .recordPaymentAfterTermination(task, transaction);
             return;
         }
         var message = switch (task.getStatus()) {
-            case Failed -> "Die Zahlung „%s“ wurde abgeschlossen, nachdem diese Aufgabe fehlgeschlagen war. " +
+            case Failed -> "Die Zahlung mit der Request-ID „%s“ wurde abgeschlossen, nachdem diese Aufgabe fehlgeschlagen war. " +
                     "Wenn Sie die Aufgabe erneut ausführen, wird diese Zahlung übernommen und keine neue Zahlung angefordert.";
-            case Restarted -> "Die Zahlung „%s“ wurde bestätigt, nachdem die erneute Ausführung der Aufgabe angefordert wurde. " +
-                    "Eine noch ausstehende Ausführung kann die Zahlung übernehmen. Prüfen Sie vor einer Erstattung, " +
-                    "ob die Zahlung übernommen oder eine weitere Zahlung angefordert wurde.";
+            // Any later attempt takes over this payment, and nothing in Prosuna shows whether it was refunded meanwhile.
+            case Restarted -> "Die frühere Zahlung mit der Request-ID „%s“ wurde bestätigt, nachdem die erneute Ausführung der Aufgabe angefordert wurde. " +
+                    "Hat der neue Versuch noch keine eigene Zahlung angefordert, übernimmt er die frühere. " +
+                    "Andernfalls gibt es zwei Zahlungen. Erstatten Sie die frühere erst, wenn die neue bestätigt ist: " +
+                    "Schlägt der neue Versuch fehl, übernimmt Prosuna die frühere Zahlung bei der nächsten Ausführung der Aufgabe.";
             default -> null;
         };
         if (message == null) {
             return;
         }
         var details = new LinkedHashMap<String, Object>();
+        // Restarted tasks are hidden, so only a notice stays visible for staff.
+        details.put(ProcessHistoryExecutionNotices.DETAILS_KEY, true);
         details.put("transactionKey", transaction.getKey());
         details.put("taskStatus", task.getStatus().name());
         processNodeExecutionLoggerFactory
@@ -122,7 +130,7 @@ public class FormPaymentTransactionChangeListener implements PaymentTransactionC
                         "Zahlung für beendete Aufgabe eingegangen",
                         details,
                         message,
-                        transaction.getKey()
+                        transaction.getPaymentRequest().getRequestId()
                 );
     }
 }

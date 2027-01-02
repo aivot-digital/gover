@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.plugins.form.v1.services;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEventEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionLogLevel;
@@ -15,9 +16,11 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEvent
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.jpa.domain.Specification;
 
@@ -77,10 +80,16 @@ class FormPaymentTransactionChangeListenerTest {
         assertEquals("staff", event.getValue().getConcernedUserId());
         assertEquals("applicant", event.getValue().getConcernedIdentityId());
         assertEquals("applicant", event.getValue().getConcernedIdentityTitle());
-        assertTrue(event.getValue().getMessage().contains("„tx-1“"));
+        assertTrue(event.getValue().getMessage().contains("mit der Request-ID „request-1“"), event.getValue().getMessage());
+        assertFalse(event.getValue().getMessage().contains("tx-1"));
+        assertEquals("tx-1", event.getValue().getDetails().get("transactionKey"));
+        // Aborted tasks have their own type of event, which the history shows as a payment warning.
+        assertEquals(status != ProcessTaskStatus.Aborted, ProcessHistoryExecutionNotices.isNotice(event.getValue().getDetails()));
         assertEquals(status.name(), event.getValue().getDetails().get("taskStatus"));
         if (status == ProcessTaskStatus.Restarted) {
-            assertTrue(event.getValue().getMessage().contains("kann die Zahlung übernehmen"));
+            assertTrue(event.getValue().getMessage().contains("noch keine eigene Zahlung angefordert, übernimmt er die frühere"));
+            // A later attempt takes over this payment, even if it has been refunded.
+            assertTrue(event.getValue().getMessage().contains("Erstatten Sie die frühere erst, wenn die neue bestätigt ist"));
             assertFalse(event.getValue().getMessage().contains("nicht mehr verarbeitet"));
         }
         verifyNoInteractions(workRequests);
@@ -93,6 +102,19 @@ class FormPaymentTransactionChangeListenerTest {
         listener.onChange(transaction(XBezahldienstStatus.CANCELED));
 
         verifyNoInteractions(loggerFactory, events);
+    }
+
+    /** A notification is repeated later if it failed, so staff can have rerun the task and ended the instance meanwhile. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onChange_RecordsNothingIfAnotherAttemptHasAlreadyUsedThePayment(boolean terminated) throws Exception {
+        whenTasksAre(task(ProcessTaskStatus.Restarted), task(ProcessTaskStatus.Completed).setId(457L));
+        when(instances.existsByIdAndStatus(99L, ProcessInstanceStatus.Aborted)).thenReturn(terminated);
+        when(loggerFactory.create(any(), any(), any(), any())).thenReturn(new ProcessNodeExecutionLogger(99L, 456L, null, null, events));
+
+        listener.onChange(transaction(XBezahldienstStatus.PAYED));
+
+        verifyNoInteractions(loggerFactory, events, workRequests);
     }
 
     @Test
@@ -123,7 +145,9 @@ class FormPaymentTransactionChangeListenerTest {
     private static PaymentTransactionEntity transaction(XBezahldienstStatus status) {
         var information = new XBezahldienstePaymentInformation();
         information.setStatus(status);
-        return new PaymentTransactionEntity().setKey("tx-1").setPaymentInformation(information);
+        var request = new XBezahldienstePaymentRequest();
+        request.setRequestId("request-1");
+        return new PaymentTransactionEntity().setKey("tx-1").setPaymentRequest(request).setPaymentInformation(information);
     }
 
     @ParameterizedTest

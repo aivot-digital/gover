@@ -17,6 +17,7 @@ import {setErrorMessage} from '../../../slices/shell-slice';
 import {isApiError} from '../../../models/api-error';
 import {PageWrapper} from '../../../components/page-wrapper/page-wrapper';
 import {PaymentConfirmationDownload} from './payment-confirmation-download';
+import {PaymentReconciliationNotice} from './payment-reconciliation-notice';
 import {CustomerInstanceViewHeader} from "./customer-instance-view-header";
 import {SnackbarTheme} from '../../../providers/snackbar-provider';
 import {useAppSelector} from "../../../hooks/use-app-selector";
@@ -220,12 +221,13 @@ export function CustomerInstanceView() {
 
         const customerTasks = getCustomerTasks(instanceStatus.tasks);
         if (isProcessInstanceBlocked(instanceStatus.status)) return;
+        // This includes a replaced attempt: someone who has just paid it returns here before the payment is confirmed, and
+        // the new attempt would ask them to pay again.
         if (taskAccessKey != null && customerTasks.some((task) => task.accessKey === taskAccessKey)) {
             return;
         }
 
-        const activeTasks = getActiveCustomerTasks(customerTasks);
-        const nextTask = activeTasks[0];
+        const nextTask = getActiveCustomerTasks(customerTasks).find((task) => !task.paymentReconciliationRequired);
         if (nextTask != null) {
             navigate(buildCustomerTaskPath(instanceAccessKey, nextTask.accessKey), {replace: true});
         } else if (taskAccessKey != null) {
@@ -243,11 +245,18 @@ export function CustomerInstanceView() {
         return null;
     }
 
-    const receiptTask = taskAccessKey == null ? customerTasks[0] : selectedTask;
+    const reconciliationRequired = customerTasks.some((task) => task.paymentReconciliationRequired);
+    // Only the browser that submitted the instance lists the attempts of the first task, latest first. The holder of any
+    // other link may not know the paid attempt, so its receipt stays with its own link.
+    const receiptTask = taskAccessKey == null || (customerTasks[0] === selectedTask && selectedTask?.paymentReconciliationRequired)
+        ? customerTasks.find(task => task.paymentConfirmationAvailable)
+        : selectedTask;
     const blocked = isProcessInstanceBlocked(instanceStatus.status);
     const locked = instanceStatus.status === ProcessInstanceStatus.Locked;
     const showTaskView = showingHandoffReceipt || selectedTask?.status === ProcessTaskStatus.Completed
-        || (!blocked && (selectedTask != null || keepTaskView));
+        || (!blocked && (selectedTask != null || keepTaskView)
+            // Do not offer the payment of the latest attempt, but keep the view of the paid one.
+            && !selectedTask?.paymentReconciliationRequired);
     // The ordinary payment view includes its own download. An expired task only renders the deadline notice.
     const separateReceipt = !showTaskView || selectedTask?.status === ProcessTaskStatus.DeadlineExceeded;
 
@@ -291,6 +300,9 @@ export function CustomerInstanceView() {
                                         </Typography>
                                     </AlertComponent>
                                 )}
+                                {!blocked && reconciliationRequired && (
+                                    <Box sx={{mb: 2}}><PaymentReconciliationNotice/></Box>
+                                )}
                                 {separateReceipt && receiptTask?.paymentConfirmationAvailable && (
                                     <PaymentConfirmationDownload instanceAccessKey={instanceAccessKey} taskAccessKey={receiptTask.accessKey}/>
                                 )}
@@ -306,12 +318,14 @@ export function CustomerInstanceView() {
 
                                 {
                                     !blocked && instanceStatus.tasks != null && activeCustomerTasks.length > 0 && !showTaskView &&
+                                    !reconciliationRequired &&
                                     <LoadingPlaceholder/>
                                 }
 
                                 {
                                     showTaskView &&
-                                    <Outlet key={selectedTask?.paymentConfirmationAvailable ? 'paid' : 'task'} context={outletContext}/>
+                                    // Load the view again when its payment is confirmed or replaced, so it no longer offers the payment link.
+                                    <Outlet key={selectedTask?.paymentConfirmationAvailable ? 'paid' : selectedTask?.status === ProcessTaskStatus.Restarted ? 'replaced' : 'task'} context={outletContext}/>
                                 }
                             </Box>
                         </PageWrapper>

@@ -65,14 +65,19 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * <p>While such an element runs, its task has the status {@link ProcessTaskStatus#Executing} and staff can lock or
      * terminate the instance. The element therefore must
      * <ul>
-     *     <li>run without staff until its result, which either completes the task with a
-     *     {@link ProcessNodeExecutionResultTaskCompleted} or assigns it with a
-     *     {@link ProcessNodeExecutionResultTaskAssigned}. Steps that staff trigger afterwards run in a transaction,</li>
+     *     <li>run without staff until its result, which completes the task with a
+     *     {@link ProcessNodeExecutionResultTaskCompleted}, assigns it with a
+     *     {@link ProcessNodeExecutionResultTaskAssigned} or waits for a payment with a
+     *     {@link ProcessNodeExecutionResultPaymentRequested}. Steps that staff trigger afterwards run in a transaction,
+     *     unless the event returns a {@link ProcessNodeExecutionResultExternalCall},</li>
      *     <li>limit the duration of its external calls, including the time a client spends on repetitions,</li>
      *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
-     *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
-     *     <li>leave the communication request of its result empty. Storing the result can be repeated, which would send
-     *     the message again,</li>
+     *     task and applies the output mappings, because the data passed to the element may be outdated by then. Only the
+     *     first task has no earlier data, so a trigger can return the first process data,</li>
+     *     <li>leave the communication request of its result empty, except for the message of a payment request. Its
+     *     failed delivery must fail the task, and a repeated attempt to store the result does not send it again,</li>
+     *     <li>store a reference that must survive an interrupted call, e.g. the key of a payment, with
+     *     {@link ProcessNodeExecutionInitContext#recordRuntimeData} before the call,</li>
      *     <li>change the instance only through its result and attachments. Everything it stores itself is committed at
      *     once and remains if the execution fails. Only attachments and attachment sets with the ID of its task are
      *     deleted if its result is not used,</li>

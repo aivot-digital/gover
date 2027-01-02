@@ -1,5 +1,7 @@
 package de.aivot.prosuna.backend.process.models.executionResult;
 
+import de.aivot.prosuna.backend.communication.exceptions.CommunicationException;
+import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Map;
@@ -12,6 +14,18 @@ public abstract class ProcessNodeExecutionResult {
     private @Nullable String taskStatusOverride;
     private @Nullable Boolean clearTaskStatusOverride;
     private @Nullable ProcessNodeExecutionResultCommunicationRequest communicationRequest;
+
+    /**
+     * Set by the platform once the message was sent; it adds the message to the history. Storing a result can be
+     * repeated after a rollback, which must not send the message again.
+     */
+    private @Nullable Runnable sentCommunicationLog;
+
+    /**
+     * Set by the platform if the delivery failed. The recipient may have got the message anyway, so it is not sent again
+     * either if storing the result is repeated.
+     */
+    private @Nullable CommunicationException communicationFailure;
 
     /** Select a declared phase deadline. Null preserves the active deadline; an unconfigured phase clears it. */
     private @Nullable String newDeadlineKey;
@@ -83,6 +97,24 @@ public abstract class ProcessNodeExecutionResult {
     ) {
         this.communicationRequest = communicationRequest;
         return this;
+    }
+
+    @Nullable
+    public Runnable getSentCommunicationLog() {
+        return sentCommunicationLog;
+    }
+
+    public void setSentCommunicationLog(@Nonnull Runnable sentCommunicationLog) {
+        this.sentCommunicationLog = sentCommunicationLog;
+    }
+
+    @Nullable
+    public CommunicationException getCommunicationFailure() {
+        return communicationFailure;
+    }
+
+    public void setCommunicationFailure(@Nonnull CommunicationException communicationFailure) {
+        this.communicationFailure = communicationFailure;
     }
 
     public Optional<ProcessNodeExecutionResult> asOptional() {

@@ -10,7 +10,8 @@ import org.springframework.core.NestedExceptionUtils;
  */
 public class ScriptChangeRejectedException extends IllegalStateException {
     public static final String MESSAGE = "Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. "
-            + "Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen in einem vorherigen Prozesselement aus.";
+            + "Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen außerhalb dieser Konfiguration aus, "
+            + "zum Beispiel in einem anderen Prozesselement.";
 
     public ScriptChangeRejectedException() {
         super(MESSAGE);

@@ -4,6 +4,9 @@ import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.av.services.AVService;
 import de.aivot.prosuna.backend.captcha.services.RedisCaptchaReplayGuard;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.dataObject.entities.DataObjectSchemaEntity;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectItemService;
+import de.aivot.prosuna.backend.dataObject.services.DataObjectSchemaService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -12,6 +15,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.content.HeadlineContentElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.IdentityConfigElementSlot;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValue;
+import de.aivot.prosuna.backend.elements.models.elements.form.input.PaymentConfigElementValueItem;
 import de.aivot.prosuna.backend.elements.models.elements.layout.FormLayoutElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.GenericStepElement;
 import de.aivot.prosuna.backend.elements.models.elements.steps.IntroductionStepElement;
@@ -32,8 +36,13 @@ import de.aivot.prosuna.backend.identity.models.IdentityDataMap;
 import de.aivot.prosuna.backend.identity.models.IdentityData;
 import de.aivot.prosuna.backend.identity.services.IdentityService;
 import de.aivot.prosuna.backend.identity.services.IdentitySlotService;
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
+import de.aivot.prosuna.backend.javascript.models.JavascriptCode;
+import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryService;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.payment.entities.PaymentProviderEntity;
 import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
 import de.aivot.prosuna.backend.payment.exceptions.PaymentException;
@@ -44,6 +53,7 @@ import de.aivot.prosuna.backend.payment.repositories.PaymentProviderRepository;
 import de.aivot.prosuna.backend.payment.services.PaymentPayloadCreationService;
 import de.aivot.prosuna.backend.payment.services.PaymentProviderDefinitionsService;
 import de.aivot.prosuna.backend.payment.services.PaymentTransactionService;
+import de.aivot.prosuna.backend.plugins.core.v1.javascript.DataObjectJavascriptV1;
 import de.aivot.prosuna.backend.plugins.form.v1.services.FormPaymentService;
 import de.aivot.prosuna.backend.process.entities.*;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
@@ -65,6 +75,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -459,6 +470,39 @@ class FormTriggerControllerV1Test {
         assertEquals("Failed to calculate costs for form %s/%s".formatted(fixture.processSlug(), fixture.formSlug()),
                 error.getCause().getMessage());
         assertSame(cause, error.getCause().getCause());
+    }
+
+    /** The element rejects the same script after the submission, so the preview must neither change data nor quote a price. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void calculateCostsShouldRejectAPriceScriptThatChangesDataButNotAFormScript(boolean testMode) throws Exception {
+        var fixture = createFixture(baseFormLayout(), testMode ? "claim-123" : null);
+        var calculation = configurePaymentCalculation(fixture);
+        when(fixture.elementDerivationService().derive(any(), any(), any())).thenAnswer(call -> {
+            ScriptChangeGuard.requireChangesAllowed();
+            return calculation.derivedElementData();
+        });
+        var schemas = mock(DataObjectSchemaService.class);
+        var items = mock(DataObjectItemService.class);
+        when(schemas.retrieve("gebuehren")).thenReturn(Optional.of(new DataObjectSchemaEntity()));
+        var engines = new JavascriptEngineFactoryService(List.of(new DataObjectJavascriptV1(schemas, items)));
+        var calculator = new PaymentPayloadCreationService(new TemplateRenderService(engines), mock(NoCodeEvaluationService.class), engines);
+        when(fixture.paymentRequestCreationService().createRequest(any(), any(), any())).thenAnswer(call ->
+                calculator.createRequest(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+        fixture.triggerConfig().payment = new PaymentConfigElementValue(calculation.paymentConfig().paymentProviderKey(),
+                "Buchungstext", "Beschreibung", false, null, List.of(new PaymentConfigElementValueItem(
+                PaymentConfigElementValueItem.IdType.AutoGeneratedUUID, null, "Gebühr", "gebuehr",
+                PaymentConfigElementValueItem.CostType.VariableCosts, null, PaymentConfigElementValueItem.VariableValueCalculationType.LowCode, null,
+                new JavascriptCode().setCode("_data_objects_v1.create('gebuehren', {}); 12"),
+                PaymentConfigElementValueItem.QuantityType.FixedQuantity, 1L, null, null, null, BigDecimal.ZERO, Map.of())), null, null);
+
+        var error = assertThrows(ResponseException.class, () -> fixture.controller().calculateCosts(
+                null, fixture.processSlug(), fixture.formSlug(), testMode ? "claim-123" : null, null, new AuthoredElementValues()));
+
+        assertEquals("Die Kosten für das Formular konnten nicht berechnet werden." + (testMode ? " " + ScriptChangeRejectedException.MESSAGE : ""),
+                error.getTitle());
+        verify(items, never()).create(any());
+        ScriptChangeGuard.requireChangesAllowed();
     }
 
     @Test

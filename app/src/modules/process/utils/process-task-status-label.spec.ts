@@ -67,6 +67,7 @@ describe('task status display', () => {
 
     it.each([
         [{step: ProcessTaskExecutionStep.PreparingAttachments, current: 3, total: 7}, 'Anlagen werden vorbereitet (Anlage 3 von 7)'],
+        [{step: ProcessTaskExecutionStep.WaitingForPaymentProvider, current: null, total: null}, 'Prosuna wartet auf die Antwort des Zahlungsanbieters'],
         [{step: ProcessTaskExecutionStep.WaitingForAiProvider, current: null, total: null}, 'Prosuna wartet auf die Antwort des KI-Dienstes'],
         [{step: ProcessTaskExecutionStep.WaitingForResponse, current: null, total: null}, 'Prosuna wartet auf die Antwort des Zielsystems'],
         [{step: ProcessTaskExecutionStep.ProcessingResponse}, 'Antwort wird verarbeitet'],

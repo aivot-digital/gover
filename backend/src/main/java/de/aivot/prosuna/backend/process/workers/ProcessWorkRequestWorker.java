@@ -466,8 +466,8 @@ public class ProcessWorkRequestWorker {
                 requests.delete(request);
                 return "discarded";
             }
-            // Otherwise the instance does not run or the task is paused; the dispatcher holds the request until both
-            // can run again.
+            // Otherwise the instance does not run or the task is paused or still executes; the dispatcher holds the
+            // request until both can run again.
             return "held";
         }));
     }

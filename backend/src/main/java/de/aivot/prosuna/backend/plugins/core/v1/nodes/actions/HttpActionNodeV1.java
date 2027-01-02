@@ -75,7 +75,6 @@ import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
-import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -151,8 +150,6 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
 
     private static final String CHECK_BEFORE_REPETITION = "Das Zielsystem kann die Anfrage bereits verarbeitet haben. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen.";
     private static final String MULTIPART_ATTACHMENT_FIELD_NAME = "files";
-    // For what the timeouts of the client leave out, e.g. resolving the host name.
-    private static final Duration CALL_LIMIT_MARGIN = Duration.ofSeconds(10);
     private static final InputModePolicy DYNAMIC_TEXT_INPUT_MODE_POLICY = new InputModePolicy(
             List.of(InputMode.Literal, InputMode.Variable, InputMode.NoCode, InputMode.LowCode),
             InputMode.Literal
@@ -520,8 +517,6 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
         var sendsOtherCredentials = clientCertificate != null
                 || (configuration.additionalSettings != null && !CollectionUtils.isEmpty(configuration.additionalSettings.secretHeaders));
 
-        var readTimeoutSeconds = httpServiceProperties.getReadTimeoutSeconds();
-
         // After a redirect, the first server has already received the request, whatever happens to the next one.
         var redirected = new AtomicBoolean();
         ResponseEntity<byte[]> response;
@@ -532,10 +527,7 @@ public class HttpActionNodeV1 implements ProcessNodeDefinition<HttpActionNodeV1C
             response = context.runExternalCall(
                     Map.of(NODE_DATA_REQUEST, request.snapshot()),
                     ProcessTaskExecutionStep.WaitingForResponse,
-                    CALL_LIMIT_MARGIN
-                            .plusSeconds(httpServiceProperties.getConnectionTimeoutSeconds())
-                            // The client waits without a limit for 0, so a day only ends requests that hang.
-                            .plus(readTimeoutSeconds == 0 ? Duration.ofDays(1) : Duration.ofSeconds(readTimeoutSeconds)),
+                    httpServiceProperties.callLimit(),
                     () -> httpService.request(
                             HttpMethod.valueOf(method),
                             uri,

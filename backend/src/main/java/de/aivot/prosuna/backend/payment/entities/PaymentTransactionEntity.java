@@ -11,6 +11,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -31,10 +32,14 @@ public class PaymentTransactionEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     private XBezahldienstePaymentRequest paymentRequest;
 
+    /** Missing until the provider has answered the request that creates the payment. */
     @JdbcTypeCode(SqlTypes.JSON)
     private XBezahldienstePaymentInformation paymentInformation;
 
     private String paymentError;
+
+    /** The current status is stored, but the change listeners have not processed it yet. */
+    private boolean notificationPending;
 
     @NotNull
     private String redirectUrl;
@@ -93,6 +98,7 @@ public class PaymentTransactionEntity {
         return this;
     }
 
+    @Nullable
     public XBezahldienstePaymentInformation getPaymentInformation() {
         return paymentInformation;
     }
@@ -135,6 +141,15 @@ public class PaymentTransactionEntity {
 
     public PaymentTransactionEntity setPaymentError(String paymentError) {
         this.paymentError = paymentError;
+        return this;
+    }
+
+    public boolean isNotificationPending() {
+        return notificationPending;
+    }
+
+    public PaymentTransactionEntity setNotificationPending(boolean notificationPending) {
+        this.notificationPending = notificationPending;
         return this;
     }
 }

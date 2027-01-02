@@ -56,6 +56,9 @@ public interface ProcessInstanceTaskRepository extends JpaRepository<ProcessInst
 
     boolean existsByRestartForTaskId(Long restartForTaskId);
 
+    @Nonnull
+    Optional<ProcessInstanceTaskEntity> findFirstByRestartForTaskIdOrderByIdDesc(@Nonnull Long restartForTaskId);
+
     boolean existsByProcessInstanceId(Long processInstanceId);
 
     /** The history hides restarted tasks, so no task represents these while their restart is pending or never happens. */

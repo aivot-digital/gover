@@ -42,8 +42,15 @@ public class PaymentTransactionFilter implements Filter<PaymentTransactionEntity
     public Specification<PaymentTransactionEntity> build() {
         var spec = SpecificationBuilder
                 .create(PaymentTransactionEntity.class)
-                .withEquals("paymentProviderKey", paymentProviderKey)
-                .withJsonEquals("paymentInformation", List.of("status"), status != null ? status.getKey() : null);
+                .withEquals("paymentProviderKey", paymentProviderKey);
+
+        if (status != null) {
+            var stored = SpecificationBuilder.create(PaymentTransactionEntity.class)
+                    .withJsonEquals("paymentInformation", List.of("status"), status.getKey()).build();
+            // Same as PaymentTransactionEntity.getStatus(), which also reports a payment as initial if its provider has not answered.
+            spec = spec.withSpecification(status != XBezahldienstStatus.INITIAL ? stored : stored.or(
+                    SpecificationBuilder.create(PaymentTransactionEntity.class).withNull("paymentInformation").build()));
+        }
 
         if (hasError != null) {
             if (Boolean.TRUE.equals(hasError)) {

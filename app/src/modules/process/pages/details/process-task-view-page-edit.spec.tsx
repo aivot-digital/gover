@@ -391,29 +391,37 @@ describe('ProcessTaskViewPageEdit events', () => {
         vi.restoreAllMocks();
         testState.dispatch.mockReset();
         testState.item.task.status = ProcessTaskStatus.AwaitingStaff;
+        // After a failure, the page is read-only until the task has been loaded again.
+        testState.refresh.mockReset().mockImplementation(() => { testState.item = {...testState.item}; });
         vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
         const {putTaskView} = await renderPage({}, undefined, [{event: 'send', label: 'E-Mail versenden'}]);
         const warning = 'Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen.';
-        const send = () => fireEvent.click(screen.getByRole('button', {name: 'E-Mail versenden'}));
+        const send = async () => fireEvent.click(await screen.findByRole('button', {name: 'E-Mail versenden'}));
 
         putTaskView.mockRejectedValue({status: 409, message: warning, displayableToUser: true, details: {reason: 'check_before_repetition'}});
-        send();
-        expect(await screen.findByRole('alert')).toHaveTextContent(warning);
+        await send();
+        expect(await screen.findByText(warning)).toBeInTheDocument();
+        expect(testState.refresh).toHaveBeenCalledExactlyOnceWith({background: true});
 
         // Another failure says nothing about the addresses that already got the e-mail.
         putTaskView.mockRejectedValue({status: 500, message: 'Fehler', displayableToUser: false, details: null});
-        send();
+        await send();
         await waitFor(() => expect(putTaskView).toHaveBeenCalledTimes(2));
-        expect(screen.getByRole('alert')).toHaveTextContent(warning);
+        expect(screen.getByText(warning)).toBeInTheDocument();
 
         putTaskView.mockResolvedValue(createTaskView({}));
         vi.spyOn(ProcessInstanceTaskApiService.prototype, 'retrieve').mockResolvedValue(testState.item.task as never);
-        send();
-        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+        await send();
+        await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     });
 
-    it.each(['after', 'before'])('keeps this warning if the instance is locked and unlocked %s the answer', async (order) => {
+    it.each([
+        ['after', false],
+        ['before', false],
+        ['before', true],
+    ])('keeps this warning if the instance is locked and unlocked %s the answer (execution seen: %s)', async (order, executionSeen) => {
         vi.restoreAllMocks();
+        testState.refresh.mockReset();
         testState.item.task.status = ProcessTaskStatus.AwaitingStaff;
         testState.item.task.id = 20;
         vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
@@ -432,11 +440,15 @@ describe('ProcessTaskViewPageEdit events', () => {
             await waitFor(() => expect(view.putTaskView).toHaveBeenCalled());
             if (order === 'after') {
                 await answer();
-                expect(screen.getByRole('alert')).toHaveTextContent(warning);
+                expect(screen.getByText(warning)).toBeInTheDocument();
+                // As after every failed event, the inputs stay read-only until the task has been loaded again.
+                expect(screen.getByText(/Der aktuelle Status der Aufgabe wird abgerufen/)).toBeInTheDocument();
             }
+            if (executionSeen) testState.item.task.status = ProcessTaskStatus.Executing;
             setInstanceStatus(ProcessInstanceStatus.Locked);
             expect(screen.queryByRole('button', {name: 'E-Mail versenden'})).not.toBeInTheDocument();
             if (order === 'before') await answer();
+            testState.item.task.status = ProcessTaskStatus.AwaitingStaff;
             setInstanceStatus(ProcessInstanceStatus.Running);
 
             expect(await screen.findByRole('button', {name: 'E-Mail versenden'})).toBeEnabled();

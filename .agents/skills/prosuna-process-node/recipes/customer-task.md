@@ -38,12 +38,13 @@ The node invites a customer and waits until they submit data or pay. Customer ta
    - Write `nodeData` and return `TaskCompleted` via the submit port.
 5. **Payment variant:**
    - Follow `PaymentRequestActionNodeV1` for the payment view. Use the shorter view overload only when access via the task link is sufficient for the data shown.
-   - `init` or the staff event returns `PaymentRequested`, and the platform sets `AwaitingPayment`.
+   - The node runs outside the transaction, see „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md). `init` returns `PaymentRequested`, and the platform sets `AwaitingPayment`. A staff event returns `ProcessNodeExecutionResultExternalCall`, whose call returns `PaymentRequested`.
+   - Create the payment with `PaymentTaskAttemptService.requestPayment(...)`. It stores the payment key on the task before it calls the provider. If an earlier attempt was paid meanwhile, it creates no payment and returns that attempt as `earlier`: complete the task with it. If staff repeat an event of the same task, it returns the payment that the task has already requested. While the outcome of that request is unknown, it refuses to create another one until staff have checked the payment, see `development/GUIDELINES.md`.
    - `resume` reads the transaction:
      - `INITIAL`: return `Noop`.
      - Paid: return `TaskCompleted` via `paid` with the payment details in `nodeData`.
-     - Cancelled or failed: throw `ProcessNodeExecutionExceptionIO` with the transaction key.
-   - Check for an earlier paid attempt first (`PaymentTaskAttemptService`) so a restart never charges twice.
+     - Cancelled or failed: throw `ProcessNodeExecutionExceptionIO`.
+   - Check for an earlier paid attempt first (`findPaidEarlierAttempt`) so a restart never charges twice. Otherwise warn staff about earlier payments that can still be paid (`logOpenEarlierPayments`).
 6. **Summary:** who submitted or paid, and when (`summary.identity(…)`, `summary.eventAt(…)`).
 
 ## Pitfalls

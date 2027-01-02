@@ -7,8 +7,12 @@ import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.entities.PaymentTransactionEntity;
+import de.aivot.prosuna.backend.payment.models.PaymentPayload;
 import de.aivot.prosuna.backend.payment.models.PaymentTaskRuntimeDataKeys;
 import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentInformation;
+import de.aivot.prosuna.backend.payment.models.XBezahldienstePaymentRequest;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.permissions.repositories.VUserSystemPermissionRepository;
 import de.aivot.prosuna.backend.permissions.services.PermissionService;
 import de.aivot.prosuna.backend.process.entities.*;
@@ -45,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipInputStream;
 
 import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermissionProvider.*;
@@ -486,6 +491,27 @@ class ProcessInstanceExportServiceTest {
             assertFalse(body.contains(key));
             assertTrue(body.contains("[entfernt]") && body.contains("K-42"));
         }
+    }
+
+    /** Staff look for the payment at the payment provider with this ID, also after the instance has been exported. */
+    @Test
+    void keepsTheRequestIdOfAPaymentThatStaffHaveToCheck() throws Exception {
+        var transaction = new PaymentTransactionEntity().setKey("internal-payment-key").setPaymentRequest(new XBezahldienstePaymentRequest());
+        transaction.getPaymentRequest().setRandomRequestId();
+        var requestId = transaction.getPaymentRequest().getRequestId();
+        first.setRuntimeData(PaymentTaskAttemptService.runtimeData(new PaymentPayload(), transaction))
+                .setNodeData(Map.of("paymentTransactionKey", transaction.getKey()));
+        var message = "Die Zahlung mit der Request-ID „" + requestId + "“ ";
+        when(events.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(Stream.of(
+                "Zahlung prüfen", "Zahlung angefordert", "Bestätigte Zahlung bei manueller Beendigung").map(title ->
+                event(title.length(), 1L, title).setMessage(message + title).setDetails(Map.of("transactionKey", transaction.getKey()))).toList()));
+
+        var entries = unzip(service.download(actor, 17, new ExportRequest(ExportScope.History, null, null, null)).bytes());
+
+        for (var path : List.of("history.json", "events.json")) {
+            assertEquals(3, new String(entries.get(path), StandardCharsets.UTF_8).split(message, -1).length - 1, path);
+        }
+        entries.forEach((name, bytes) -> assertFalse(new String(bytes, StandardCharsets.UTF_8).contains(transaction.getKey()), name));
     }
 
     @Test

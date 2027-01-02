@@ -17,8 +17,10 @@ import {FormTriggerApiService} from '../../modules/forms/services/form-trigger-a
 import {resolveSubmittedSummaryPdfFilename} from '../../modules/forms/utils/printable-pdf-filename';
 import {ProcessInstanceStatus} from '../../modules/process/enums/process-instance-status';
 import {ProcessTaskStatus} from '../../modules/process/enums/process-task-status';
+import {isApiError} from '../../models/api-error';
 import {buildCustomerTaskPath, CustomerTaskViewApiService} from '../../pages/customer-pages/customer-instance-view/customer-task-view-api-service';
 import {PaymentConfirmationDownload} from '../../pages/customer-pages/customer-instance-view/payment-confirmation-download';
+import {PaymentReconciliationNotice} from '../../pages/customer-pages/customer-instance-view/payment-reconciliation-notice';
 import {showErrorSnackbar} from '../../slices/snackbar-slice';
 import {downloadBlobFile} from '../../utils/download-utils';
 import {isStringNullOrEmpty} from '../../utils/string-utils';
@@ -33,10 +35,11 @@ interface SubmittedProps {
     processVersion: number;
 }
 
-type Preparation =
+type Preparation = {copyAvailable?: boolean} & (
     | {phase: 'preparing' | 'delayed' | 'unavailable'}
-    | {phase: 'awaiting-payment' | 'completed' | 'paid'; taskAccessKey: string}
-    | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string; paymentConfirmationAvailable?: boolean};
+    | {phase: 'awaiting-payment' | 'reconciliation' | 'completed'; taskAccessKey: string}
+    | {phase: 'failed' | 'locked' | 'terminated'; taskAccessKey?: string}
+);
 
 const cardTextRowMinHeight = '1.875rem';
 
@@ -46,8 +49,6 @@ function getPaymentPreparationMessage(preparation: Preparation): string | undefi
             return 'Wir prüfen, ob für diese Übermittlung eine Zahlung erforderlich ist.';
         case 'awaiting-payment':
             return 'Für diesen Vorgang ist eine Zahlung erforderlich.';
-        case 'paid':
-            return 'Die Zahlung wurde bestätigt.';
         case 'completed':
             return 'Für diese Übermittlung ist keine weitere Zahlung erforderlich.';
         case 'failed':
@@ -66,6 +67,10 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const postSubmitText = submitStep?.textPostSubmit;
 
     const [preparation, setPreparation] = useState<Preparation>({phase: 'preparing'});
+    // The receipt does not depend on the current attempt, which can still be executing or fail after a restart.
+    const [paidTaskAccessKey, setPaidTaskAccessKey] = useState<string>();
+    // Like the receipt, this stays until the server says otherwise, so a failed check never suggests to pay again.
+    const [reconciliationRequired, setReconciliationRequired] = useState(false);
     const [preparationAttempt, setPreparationAttempt] = useState(0);
     const [isPrintDownloadPending, setIsPrintDownloadPending] = useState(false);
 
@@ -97,18 +102,25 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 }
 
                 const task = response.tasks?.[0];
+                // The copy is deleted if the attempt fails before the payment is requested. After a later failure, e.g. a
+                // cancelled payment, it stays until a restart replaces it.
+                const copyAvailable = task?.submissionCopyAvailable;
+                // After a restart, an earlier attempt can hold the payment confirmation.
+                const paidTask = response.tasks?.find(({paymentConfirmationAvailable}) => paymentConfirmationAvailable);
+                setPaidTaskAccessKey(paidTask?.accessKey);
+                setReconciliationRequired(task?.paymentReconciliationRequired === true);
                 if (response.status === ProcessInstanceStatus.Locked || response.status === ProcessInstanceStatus.Aborted) {
                     clearTimeout(preparationTimer);
                     setPreparation({
                         phase: response.status === ProcessInstanceStatus.Locked ? 'locked' : 'terminated',
                         taskAccessKey: task?.accessKey,
-                        paymentConfirmationAvailable: task?.paymentConfirmationAvailable,
+                        copyAvailable,
                     });
                     return;
                 }
-                if (task?.paymentConfirmationAvailable) {
+                if (task?.paymentReconciliationRequired) {
                     clearTimeout(preparationTimer);
-                    setPreparation({phase: 'paid', taskAccessKey: task.accessKey});
+                    setPreparation({phase: 'reconciliation', taskAccessKey: task.accessKey, copyAvailable});
                     return;
                 }
                 const failed = response.status === ProcessInstanceStatus.Failed ||
@@ -118,15 +130,18 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                 // A completed form task means the submission was processed; later failures are internal to the process.
                 if (failed && task?.status !== ProcessTaskStatus.Completed) {
                     clearTimeout(preparationTimer);
-                    // The PDF of the submitted values can still be available after a processing failure.
-                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey});
+                    setPreparation({phase: 'failed', taskAccessKey: task?.accessKey, copyAvailable});
                     return;
                 }
-                if (task?.status === ProcessTaskStatus.AwaitingPayment || task?.status === ProcessTaskStatus.Completed) {
+                // A task whose own payment has been confirmed only has to be continued. If just an earlier attempt was paid, the
+                // check goes on until the current one is done.
+                if (task?.status === ProcessTaskStatus.Completed
+                    || (task?.status === ProcessTaskStatus.AwaitingPayment && (paidTask == null || paidTask === task))) {
                     clearTimeout(preparationTimer);
                     setPreparation({
-                        phase: task.status === ProcessTaskStatus.AwaitingPayment ? 'awaiting-payment' : 'completed',
+                        phase: task.status === ProcessTaskStatus.AwaitingPayment && paidTask == null ? 'awaiting-payment' : 'completed',
                         taskAccessKey: task.accessKey,
+                        copyAvailable,
                     });
                     return;
                 }
@@ -150,7 +165,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     }, [accessKey, preparationAttempt]);
 
     const taskAccessKey = 'taskAccessKey' in preparation ? preparation.taskAccessKey : undefined;
-    const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey);
+    const pdfAvailable = Boolean(pdfFormSlug && taskAccessKey && preparation.copyAvailable);
     const pdfPreparing = preparation.phase === 'preparing' && accessKey.length > 0;
     const showPdfCard = Boolean(pdfFormSlug) && (pdfAvailable || pdfPreparing || preparation.phase === 'failed');
     // The cost check guides the preparation text. The backend task determines whether payment is available.
@@ -161,10 +176,16 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
     const preparationDelayed = preparation.phase === 'delayed';
     const statusUnavailable = preparation.phase === 'unavailable';
     const canRetryStatus = accessKey.length > 0;
+    // Staff can restart the task, which replaces its payment and its copy.
+    const attemptReplaceable = preparation.phase === 'failed' || preparation.phase === 'reconciliation' || awaitingPayment;
     const statusMessage = statusUnavailable
         ? 'Der aktuelle Status Ihres Vorgangs konnte nicht abgerufen werden.'
         : 'Die Vorbereitung ist noch nicht abgeschlossen.';
-    const paymentMessage = paymentRequired || awaitingPayment || preparation.phase === 'paid' ? getPaymentPreparationMessage(preparation) : undefined;
+    const processBlocked = preparation.phase === 'locked' || preparation.phase === 'terminated';
+    const paymentConfirmed = paidTaskAccessKey != null && !processBlocked && !reconciliationRequired;
+    const paymentMessage = paymentConfirmed
+        ? 'Die Zahlung wurde bestätigt.'
+        : (paymentRequired || awaitingPayment) && !reconciliationRequired ? getPaymentPreparationMessage(preparation) : undefined;
 
     const downloadSubmittedPrint = (): void => {
         if (!pdfFormSlug || !taskAccessKey) {
@@ -177,7 +198,12 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
             .then((blob) => {
                 downloadBlobFile(resolveSubmittedSummaryPdfFilename(caseNumber), blob);
             })
-            .catch(() => {
+            .catch((error) => {
+                if (isApiError(error) && error.status === 404) {
+                    dispatch(showErrorSnackbar('Diese Kopie Ihrer Angaben ist nicht mehr verfügbar. Der aktuelle Status wird abgerufen.'));
+                    setPreparationAttempt((attempt) => attempt + 1);
+                    return;
+                }
                 dispatch(showErrorSnackbar('Die Kopie Ihrer Angaben konnte nicht als PDF heruntergeladen werden. Bitte versuchen Sie es später erneut.'));
             })
             .finally(() => {
@@ -220,12 +246,12 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                     )}
                 </Stack>
 
-                {(preparation.phase === 'locked' || preparation.phase === 'terminated') && (
+                {processBlocked && (
                     <AlertComponent color="info">
                         <AlertTitle>{preparation.phase === 'locked' ? 'Der Vorgang ist vorübergehend gesperrt' : 'Der Vorgang wurde manuell beendet'}</AlertTitle>
                         Bei Fragen wenden Sie sich bitte an die zuständige Stelle.
-                        {preparation.paymentConfirmationAvailable && taskAccessKey && <Box sx={{mt: 1}}>
-                            <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={taskAccessKey}/>
+                        {paidTaskAccessKey && <Box sx={{mt: 1}}>
+                            <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={paidTaskAccessKey}/>
                         </Box>}
                         {preparation.phase === 'locked' && <Box>
                             <Button onClick={() => setPreparationAttempt(attempt => attempt + 1)}>Status erneut prüfen</Button>
@@ -241,7 +267,7 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                             <Box sx={{flex: '1 1 17rem', minWidth: 0}}>
                                 <AlertTitle>{statusUnavailable ? 'Status nicht verfügbar' : 'Die Vorbereitung dauert länger'}</AlertTitle>
                                 <Typography variant="body2">
-                                    {paymentRequired && canRetryStatus
+                                    {paymentRequired && canRetryStatus && !paymentConfirmed && !reconciliationRequired
                                         ? 'Prüfen Sie den Status erneut, um zu sehen, ob Sie zur Zahlung wechseln können.'
                                         : statusMessage}
                                 </Typography>
@@ -275,8 +301,14 @@ export function Submitted({startedProcessAccessKey, caseNumber, paymentRequired,
                         {paymentMessage}
                     </Typography>
                 )}
-                {preparation.phase === 'paid' && <Box>
-                    <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={preparation.taskAccessKey}/>
+                {reconciliationRequired && !processBlocked && <PaymentReconciliationNotice/>}
+                {paidTaskAccessKey && !processBlocked && <Box>
+                    <PaymentConfirmationDownload instanceAccessKey={accessKey} taskAccessKey={paidTaskAccessKey}/>
+                </Box>}
+                {attemptReplaceable && <Box>
+                    <Button startIcon={<RefreshIcon/>} onClick={() => setPreparationAttempt((attempt) => attempt + 1)}>
+                        Status erneut prüfen
+                    </Button>
                 </Box>}
 
                 <Box sx={{

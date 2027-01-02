@@ -28,10 +28,12 @@ import de.aivot.prosuna.backend.process.models.ProcessExecutionData;
 import de.aivot.prosuna.backend.process.models.ProcessNodeDefinition;
 import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
+import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultExternalCall;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.services.*;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
+import de.aivot.prosuna.backend.process.workers.ProcessWorker;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -47,8 +49,6 @@ import tools.jackson.core.JacksonException;
 
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -75,6 +75,7 @@ public class StaffProcessInstanceTaskViewController {
     private final ElementDerivationService elementDerivationService;
     private final FileUploadMultipartInputService fileUploadMultipartInputService;
     private final ProcessDataService processDataService;
+    private final ProcessWorker processWorker;
 
     public StaffProcessInstanceTaskViewController(ProcessInstanceService processInstanceService,
                                                   ProcessInstanceTaskService processInstanceTaskService,
@@ -85,7 +86,8 @@ public class StaffProcessInstanceTaskViewController {
                                                   ProcessNodeExecutionLoggerFactory processNodeExecutionLoggerFactory,
                                                   ElementDerivationService elementDerivationService,
                                                   FileUploadMultipartInputService fileUploadMultipartInputService, ProcessDataService processDataService,
-                                                  ProcessTaskExecutionService execution) {
+                                                  ProcessTaskExecutionService execution,
+                                                  ProcessWorker processWorker) {
         this.execution = execution;
         this.processInstanceService = processInstanceService;
         this.processInstanceTaskService = processInstanceTaskService;
@@ -97,6 +99,7 @@ public class StaffProcessInstanceTaskViewController {
         this.elementDerivationService = elementDerivationService;
         this.fileUploadMultipartInputService = fileUploadMultipartInputService;
         this.processDataService = processDataService;
+        this.processWorker = processWorker;
     }
 
     @GetMapping("")
@@ -156,7 +159,10 @@ public class StaffProcessInstanceTaskViewController {
     @Operation(
             summary = "Save task inputs or execute a task event",
             description = "Saves draft inputs or executes a staff task event. Requires `" + PROCESS_INSTANCE_EDIT_TASK +
-                    "` for the task's instance. The task must belong to the requested instance and be open for staff editing."
+                    "` for the task's instance. The task must belong to the requested instance and be open for staff editing. " +
+                    "An event can call an external service, e.g. to create a payment, and then waits for its answer, which can take " +
+                    "several minutes. If the task ends meanwhile, e.g. because the instance was terminated, the result is not used " +
+                    "and the response is 409."
     )
     public <NodeConfig> TaskViewResponse update(
             @Nonnull @AuthenticationPrincipal Jwt jwt,
@@ -170,23 +176,30 @@ public class StaffProcessInstanceTaskViewController {
     ) throws ResponseException {
         var user = userService.fromJWT(jwt).orElseThrow(ResponseException::unauthorized);
         var afterRollback = new AtomicReference<Runnable>();
+        var afterCommit = new AtomicReference<ProcessTaskExecutionService.Operation<Void>>();
+        TaskViewResponse response;
         try {
-            return execution.execute(procId, taskId,
+            response = execution.execute(procId, taskId,
                     () -> processInstanceTaskService.authorizeStaffMutation(user.getId(), procId, taskId),
-                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, afterRollback));
+                    () -> updateLocked(jwt, procId, taskId, rawInputs, files, fileUris, rawEvent, identitySessionId, afterRollback, afterCommit));
         } catch (ResponseException exception) {
             // Record the failure after rollback so its history and any task status change can commit.
             var recordFailure = afterRollback.get();
             if (recordFailure != null) recordFailure.run();
             throw exception;
         }
+        // Waits for the external service without a database connection or the lock on the instance.
+        var externalCall = afterCommit.get();
+        if (externalCall != null) externalCall.run();
+        return response;
     }
 
     @Nonnull
     private <NodeConfig> TaskViewResponse updateLocked(@Nonnull Jwt jwt, @Nonnull Long procId, @Nonnull Long taskId, @Nonnull String rawInputs,
                                                        @Nullable MultipartFile[] files, @Nullable List<String> fileUris, @Nullable String rawEvent,
                                                        @Nullable String identitySessionId,
-                                                       @Nonnull AtomicReference<Runnable> afterRollback) throws ResponseException {
+                                                       @Nonnull AtomicReference<Runnable> afterRollback,
+                                                       @Nonnull AtomicReference<ProcessTaskExecutionService.Operation<Void>> afterCommit) throws ResponseException {
         var user = userService
                 .fromJWT(jwt)
                 .orElseThrow(ResponseException::unauthorized);
@@ -290,17 +303,11 @@ public class StaffProcessInstanceTaskViewController {
             throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
-            // The task stays open, so staff must know before the next attempt that the external action may have taken place.
-            if (e instanceof ProcessNodeExecutionException failure && ProcessHistoryExecutionNotices.isNotice(failure.getHistoryDetails())) {
-                throw ResponseException.conflictWithDetails(
-                        Objects.requireNonNullElse(failure.getHistoryMessage(), failure.getMessage()),
-                        Map.of("reason", "check_before_repetition")
-                );
-            }
-            throw ResponseException.internalServerError(e);
+            throw ProcessHistoryExecutionNotices.toStaffResponse(e);
         }
 
         if(res.isPresent()) {
+            var previousStatus = taskViewData.task().getStatus();
             try {
                 processNodeExecutionResultHandler
                         .handleResult(
@@ -320,6 +327,9 @@ public class StaffProcessInstanceTaskViewController {
                     throw unavailable;
                 }
                 throw ResponseException.internalServerError(e);
+            }
+            if (res.get() instanceof ProcessNodeExecutionResultExternalCall externalCall) {
+                afterCommit.set(processWorker.prepareStaffCall(taskViewData.provider(), context, previousStatus, externalCall.getCall()));
             }
         }
 

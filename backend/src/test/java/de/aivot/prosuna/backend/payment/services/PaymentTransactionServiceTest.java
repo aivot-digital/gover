@@ -2,6 +2,9 @@ package de.aivot.prosuna.backend.payment.services;
 
 import de.aivot.prosuna.backend.PostgresTestDatabase;
 import de.aivot.prosuna.backend.audit.services.AuditService;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
 import de.aivot.prosuna.backend.enums.XBezahldienstStatus;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
@@ -27,13 +30,16 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceTaskRepository;
 import de.aivot.prosuna.backend.process.services.ProcessNodeExecutionLoggerFactory;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
+import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -42,17 +48,28 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.ResourceAccessException;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,6 +81,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -112,16 +130,15 @@ class PaymentTransactionServiceTest {
     @NullSource
     @ValueSource(strings = CORRECTED_TIMESTAMP)
     void correctsTimestampBeforeSavingNewTransaction(String correctedTimestamp) throws Exception {
-        var payload = new PaymentPayload();
-        var request = paymentRequest();
+        var prepared = preparedTransaction();
+        var request = prepared.getPaymentRequest();
         var response = providerResponse(XBezahldienstStatus.INITIAL);
-        when(definition.createPaymentRequest(eq(provider), eq(derivedConfiguration), eq(payload), anyString()))
-                .thenReturn(request);
+        when(repository.findForUpdateByKey("transaction")).thenReturn(Optional.of(prepared));
         when(definition.initiatePayment(provider, derivedConfiguration, request)).thenReturn(response);
         when(definition.fixTransactionTimestamp(ORIGINAL_TIMESTAMP)).thenReturn(correctedTimestamp);
         assertTimestampWhenSaved(correctedTimestamp, XBezahldienstStatus.INITIAL);
 
-        var transaction = service.create(provider, payload, "https://example.com/return/");
+        var transaction = service.initiate(provider, prepared);
 
         assertEquals(correctedTimestamp, transaction.getPaymentInformation().getTransactionTimestamp());
         assertSame(request, transaction.getPaymentRequest());
@@ -129,6 +146,258 @@ class PaymentTransactionServiceTest {
         verify(definition).fixTransactionTimestamp(ORIGINAL_TIMESTAMP);
         verify(repository).save(transaction);
         verifyNoInteractions(listener);
+    }
+
+    @Test
+    void storesAPreparedPaymentWithoutAskingTheProvider() throws Exception {
+        var payload = new PaymentPayload();
+        var request = paymentRequest();
+        when(definition.createPaymentRequest(eq(provider), eq(derivedConfiguration), eq(payload), anyString())).thenReturn(request);
+        when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
+
+        var prepared = service.prepare(provider, payload, "https://example.com/return/");
+        // The task decides under its lock whether the payment is needed.
+        verify(repository, never()).save(any());
+
+        service.store(prepared);
+
+        verify(repository).save(prepared);
+        assertNotNull(prepared.getKey());
+        assertEquals(provider.getKey(), prepared.getPaymentProviderKey());
+        assertEquals("https://example.com/return/", prepared.getRedirectUrl());
+        assertSame(request, prepared.getPaymentRequest());
+        assertNull(prepared.getPaymentInformation());
+        assertNull(prepared.getPaymentError());
+        assertEquals(XBezahldienstStatus.INITIAL, prepared.getStatus());
+        verify(definition, never()).initiatePayment(any(), any(), any());
+    }
+
+    @Test
+    void keepsAPaymentThatTheProviderDidNotCreateTogetherWithTheError() throws Exception {
+        var row = mockRow(preparedTransaction());
+        var failure = new PaymentException("Anbieter nicht erreichbar");
+        when(definition.initiatePayment(any(), any(), any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction())));
+
+        assertEquals("Anbieter nicht erreichbar", row.get().getPaymentError());
+        assertNull(row.get().getPaymentInformation());
+        verifyNoInteractions(listener);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theAnswerOfTheProviderDoesNotReplaceNewerState(boolean providerFails) throws Exception {
+        var row = mockRow(preparedTransaction());
+        when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+            row.set(storedTransaction(XBezahldienstStatus.PAYED));
+            if (providerFails) throw new PaymentException("Zeitüberschreitung");
+            return providerResponse(XBezahldienstStatus.INITIAL);
+        });
+
+        if (providerFails) {
+            assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+        } else {
+            assertEquals(XBezahldienstStatus.PAYED, service.initiate(provider, preparedTransaction()).getStatus());
+        }
+
+        assertEquals(storedTransaction(XBezahldienstStatus.PAYED).getPaymentInformation(), row.get().getPaymentInformation());
+    }
+
+    /** The HTTP client of most providers reports a missing answer with an unchecked exception. */
+    @Test
+    void recordsAnErrorIfTheProviderDoesNotAnswerInTime() throws Exception {
+        var row = mockRow(preparedTransaction());
+        var answered = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                answered.await();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try {
+            var properties = new HttpServiceProperties();
+            properties.setConnectionTimeoutSeconds(5);
+            properties.setReadTimeoutSeconds(1);
+            var http = new HttpService(properties);
+            when(definition.initiatePayment(any(), any(), any())).thenAnswer(call -> {
+                http.post(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "{}");
+                return providerResponse(XBezahldienstStatus.INITIAL);
+            });
+
+            var failure = assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+            // The task then tells staff that the payment may exist.
+            assertInstanceOf(HttpTimeoutException.class, NestedExceptionUtils.getMostSpecificCause(failure));
+            assertEquals(failure.getMessage(), row.get().getPaymentError());
+            assertTrue(row.get().hasError());
+            assertNull(row.get().getPaymentInformation());
+        } finally {
+            answered.countDown();
+            server.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = XBezahldienstStatus.class, names = {"PAYED", "FAILED", "CANCELED"})
+    void notifiesListenersIfTheFirstAnswerAlreadyEndsThePayment(XBezahldienstStatus status) throws Exception {
+        var row = mockRow(preparedTransaction());
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(providerResponse(status));
+        // The listener locks the instance, which can conflict with the action that ends it.
+        doThrow(new IllegalStateException(new SQLException("concurrent update", "40001"))).doAnswer(call -> {
+            assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
+            // Whoever ends the task afterwards must already see the payment.
+            assertEquals(status, row.get().getStatus());
+            return null;
+        }).when(listener).onChange(any());
+
+        var transaction = service.initiate(provider, preparedTransaction());
+
+        assertEquals(status, transaction.getStatus());
+        assertFalse(row.get().isNotificationPending());
+        verify(listener, times(2)).onChange(any());
+    }
+
+    /** The status query only covers open payments, so nothing else would repeat the notification. */
+    @ParameterizedTest
+    @ValueSource(strings = {"push", "pull", "poll"})
+    void keepsTheAnswerOfTheProviderIfAListenerFailsAndNotifiesItOnceAfterItHasRecovered(String repeatedBy) throws Exception {
+        var row = mockRow(preparedTransaction());
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(providerResponse(XBezahldienstStatus.PAYED));
+        doThrow(ResponseException.internalServerError("Fehler")).when(listener).onChange(any());
+
+        assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+        assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertTrue(row.get().isNotificationPending());
+        var data = mockCallback(repeatedBy.equals("push"), XBezahldienstStatus.PAYED);
+        doNothing().when(listener).onChange(any());
+
+        for (int i = 0; i < 2; i++) {
+            if (repeatedBy.equals("poll")) service.poll();
+            else service.processCallback(row.get(), data);
+        }
+
+        verify(listener, times(2)).onChange(any());
+        assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertFalse(row.get().isNotificationPending());
+        verify(definition).initiatePayment(any(), any(), any());
+    }
+
+    @Test
+    void aNotificationThatStillFailsDoesNotKeepTheOtherPaymentsFromBeingProcessed() throws Exception {
+        mockRow(storedTransaction(XBezahldienstStatus.PAYED).setNotificationPending(true));
+        when(repository.findAll(any(Specification.class))).thenReturn(List.of(storedTransaction(XBezahldienstStatus.INITIAL)));
+        mockCallback(false, XBezahldienstStatus.INITIAL);
+        doThrow(new IllegalStateException("Fehler")).when(listener).onChange(any());
+
+        assertDoesNotThrow(() -> service.poll());
+
+        verify(listener).onChange(any());
+        verify(definition).onPaymentResultPull(any(), any(), any());
+    }
+
+    /** The provider may have created the payment, so staff have to look for it with its request ID. */
+    @ParameterizedTest
+    @ValueSource(strings = {"status", "information", "answer"})
+    void treatsAnAnswerWithoutAStatusLikeAMissingOne(String missing) throws Exception {
+        var row = mockRow(preparedTransaction());
+        var response = providerResponse(null);
+        if (missing.equals("information")) response.setPaymentInformation(null);
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(missing.equals("answer") ? null : response);
+
+        assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+        assertNull(row.get().getPaymentInformation());
+        assertEquals("Die Antwort des Zahlungsdienstleisters enthält keinen Zahlungsstatus.", row.get().getPaymentError());
+        verifyNoInteractions(listener);
+    }
+
+    /** With an error or without a status, the payment would no longer be queried. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResultWithoutAStatusLeavesThePaymentOpen(boolean push) throws Exception {
+        var transaction = storedTransaction(XBezahldienstStatus.INITIAL);
+        var data = mockCallback(push, null);
+
+        assertThrows(PaymentException.class, () -> service.processCallback(transaction, data));
+
+        assertEquals(XBezahldienstStatus.INITIAL, transaction.getStatus());
+        assertFalse(transaction.hasError());
+        verifyNoInteractions(repository, listener);
+    }
+
+    @Test
+    void anUnexpectedErrorOfOnePaymentDoesNotKeepTheOthersFromBeingQueried() throws Exception {
+        when(repository.findAll(any(Specification.class))).thenReturn(List.of(
+                storedTransaction(XBezahldienstStatus.INITIAL), storedTransaction(XBezahldienstStatus.INITIAL)));
+        when(definition.onPaymentResultPull(any(), any(), any())).thenThrow(new ResourceAccessException("timeout"));
+
+        service.poll();
+
+        verify(definition, times(2)).onPaymentResultPull(any(), any(), any());
+        // The next query may succeed, and an error on the payment would end its queries.
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void reportsAPaymentThatWasDeletedDuringTheRequest() throws Exception {
+        when(definition.initiatePayment(any(), any(), any())).thenReturn(providerResponse(XBezahldienstStatus.INITIAL));
+        when(repository.findForUpdateByKey("transaction")).thenReturn(Optional.empty());
+
+        assertThrows(PaymentException.class, () -> service.initiate(provider, preparedTransaction()));
+
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void storesNoErrorIfTheTaskEndsBeforeTheProviderIsAsked() throws Exception {
+        when(definition.initiatePayment(any(), any(), any()))
+                .thenAnswer(call -> ExternalRequestGuard.dispatch(() -> providerResponse(XBezahldienstStatus.INITIAL)));
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> service.initiate(provider, preparedTransaction()));
+        }
+
+        verifyNoInteractions(repository);
+    }
+
+    /** An error on this payment would end its status queries, and saving it could undo the answer of the provider. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsAResultForAPaymentWithoutPaymentInformationAndChangesNothing(boolean push) throws Exception {
+        var prepared = preparedTransaction();
+        var data = mockCallback(push, XBezahldienstStatus.PAYED);
+
+        assertThrows(PaymentException.class, () -> service.processCallback(prepared, data));
+
+        assertNull(prepared.getPaymentError());
+        verify(definition, never()).onPaymentResultPush(any(), any(), any(), any());
+        verify(definition, never()).onPaymentResultPull(any(), any(), any());
+        verifyNoInteractions(repository, listener);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void anErrorDoesNotUndoAConfirmationStoredMeanwhile(boolean push, boolean providerKnown) throws Exception {
+        var row = mockRow(storedTransaction(XBezahldienstStatus.PAYED));
+        var data = mockCallback(push, XBezahldienstStatus.PAYED);
+        if (providerKnown) {
+            var failure = new PaymentException("Abfrage fehlgeschlagen");
+            when(definition.onPaymentResultPush(any(), any(), any(), any())).thenThrow(failure);
+            when(definition.onPaymentResultPull(any(), any(), any())).thenThrow(failure);
+        } else {
+            when(providers.findById(provider.getKey())).thenReturn(Optional.empty());
+        }
+
+        assertThrows(PaymentException.class, () -> service.processCallback(storedTransaction(XBezahldienstStatus.INITIAL), data));
+
+        assertEquals(XBezahldienstStatus.PAYED, row.get().getStatus());
+        assertTrue(row.get().hasError());
     }
 
     @ParameterizedTest
@@ -387,6 +656,31 @@ class PaymentTransactionServiceTest {
         assertEquals(TransactionSynchronization.STATUS_ROLLED_BACK, completion.get());
     }
 
+    /** Hands out copies and rolls back like the database, so a test notices when a stale copy replaces the stored row. */
+    private AtomicReference<PaymentTransactionEntity> mockRow(PaymentTransactionEntity transaction) {
+        var row = new AtomicReference<>(transaction);
+        when(repository.findForUpdateByKey("transaction")).thenAnswer(call -> Optional.of(new PaymentTransactionEntity()
+                .setKey(row.get().getKey())
+                .setPaymentProviderKey(row.get().getPaymentProviderKey())
+                .setPaymentRequest(row.get().getPaymentRequest())
+                .setPaymentInformation(row.get().getPaymentInformation())
+                .setPaymentError(row.get().getPaymentError())
+                .setNotificationPending(row.get().isNotificationPending())));
+        when(repository.findAllByNotificationPendingTrue()).thenAnswer(call ->
+                row.get().isNotificationPending() ? List.of(row.get()) : List.of());
+        when(repository.save(any())).thenAnswer(call -> {
+            var previous = row.getAndSet(call.getArgument(0));
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) row.set(previous);
+                }
+            });
+            return row.get();
+        });
+        return row;
+    }
+
     private void recordCompletionWhenSaved() {
         when(repository.save(any())).thenAnswer(call -> {
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
@@ -435,6 +729,10 @@ class PaymentTransactionServiceTest {
                 .setPaymentProviderKey(provider.getKey())
                 .setPaymentRequest(paymentRequest())
                 .setPaymentInformation(information);
+    }
+
+    private PaymentTransactionEntity preparedTransaction() {
+        return storedTransaction(XBezahldienstStatus.INITIAL).setPaymentInformation(null);
     }
 
     private static XBezahldienstePaymentRequest paymentRequest() {

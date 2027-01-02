@@ -1,6 +1,8 @@
 package de.aivot.prosuna.backend.process.workers;
 
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
+import de.aivot.prosuna.backend.payment.repositories.PaymentTransactionRepository;
+import de.aivot.prosuna.backend.payment.services.PaymentTaskAttemptService;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -92,7 +94,7 @@ class ProcessTaskDeadlineResultHandlerTest {
             edges, users, mail, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
             processes, departments, null, nodes, new BusinessTime(ZoneId.of("Europe/Berlin"), clock),
             mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
-            new ProsunaConfig(), null, null);
+            new ProsunaConfig(), null, null, mock(PaymentTransactionRepository.class), mock(PaymentTaskAttemptService.class));
 
     @BeforeEach
     void setup() throws Exception {

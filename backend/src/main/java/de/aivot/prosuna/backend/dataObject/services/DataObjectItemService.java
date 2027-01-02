@@ -14,6 +14,7 @@ import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.layout.GroupLayoutElement;
 import de.aivot.prosuna.backend.elements.services.AuthoredInputValueService;
 import de.aivot.prosuna.backend.elements.services.ElementDerivationService;
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.EntityService;
@@ -112,8 +113,8 @@ public class DataObjectItemService implements EntityService<DataObjectItemEntity
         var derivedObjectItemData = deriveDataObjectItemData(entity, schema);
         entity.setData(derivedObjectItemData);
 
-        return dataObjectItemRepository
-                .save(entity);
+        return ScriptChangeGuard.save(() -> dataObjectItemRepository
+                .save(entity));
     }
 
     @Nonnull
@@ -170,8 +171,8 @@ public class DataObjectItemService implements EntityService<DataObjectItemEntity
         derivedObjectItemData.put(ID_FIELD_NAME, existingEntity.getId());
         existingEntity.setData(derivedObjectItemData);
 
-        return dataObjectItemRepository
-                .save(existingEntity);
+        return ScriptChangeGuard.save(() -> dataObjectItemRepository
+                .save(existingEntity));
     }
 
     /**

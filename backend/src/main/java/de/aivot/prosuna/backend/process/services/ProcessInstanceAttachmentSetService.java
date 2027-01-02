@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.services;
 
+import de.aivot.prosuna.backend.javascript.services.ScriptChangeGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.ReadEntityService;
@@ -48,7 +49,7 @@ public class ProcessInstanceAttachmentSetService implements ReadEntityService<Pr
     @Nonnull
     public ProcessInstanceAttachmentSetEntity create(@Nonnull ProcessInstanceAttachmentSetEntity entity) throws ResponseException {
         entity.setId(null);
-        return repository.save(entity);
+        return ScriptChangeGuard.save(() -> repository.save(entity));
     }
 
     @Nullable

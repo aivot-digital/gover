@@ -39,6 +39,7 @@ import de.aivot.prosuna.backend.process.entities.ProcessVersionEntityId;
 import de.aivot.prosuna.backend.process.repositories.ProcessRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessVersionRepository;
 import de.aivot.prosuna.backend.services.pdf.PdfElementsGenerator;
+import de.aivot.prosuna.backend.services.pdf.PdfHtmlSections;
 import de.aivot.prosuna.backend.services.pdf.PdfLogoService;
 import de.aivot.prosuna.backend.services.pdf.PdfTemplateAssetService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
@@ -163,15 +164,21 @@ public class PdfService {
         dto.put("managingDepartment", managingDepartment);
         dto.put("theme", theme);
 
-        return generateGotenbergPdf(form.getPdfTemplateKey(), dto);
+        var html = renderForm(form.getPdfTemplateKey(), dto);
+        return generatePdfFromHtml(html.content(), html.header(), html.footer());
     }
 
-    public byte[] generateCustomerSummary(FormLayoutElement formLayoutElement,
-                                          AuthoredElementValues submission,
-                                          FormPdfScope scope,
-                                          ProcessInstanceEntity processInstance,
-                                          FormTriggerConfigV1 formTriggerConfig,
-                                          ProcessNodeEntity processNode) throws IOException, InterruptedException, URISyntaxException, ResponseException {
+    /**
+     * Creates the HTML of the copy, which runs the scripts of the form. The caller converts it separately with
+     * {@link #generatePdfFromHtml}, so it can limit how long it waits for the converter.
+     */
+    @Nonnull
+    public PdfHtmlSections renderCustomerSummary(FormLayoutElement formLayoutElement,
+                                                 AuthoredElementValues submission,
+                                                 FormPdfScope scope,
+                                                 ProcessInstanceEntity processInstance,
+                                                 FormTriggerConfigV1 formTriggerConfig,
+                                                 ProcessNodeEntity processNode) throws ResponseException {
         var dto = new HashMap<String, Object>();
         var derivedRuntimeElementData = elementDerivationService
                 .derive(
@@ -179,6 +186,9 @@ public class PdfService {
                                 formLayoutElement,
                                 submission,
                                 new ElementDerivationOptions()
+                                        // The submission contains the derived values. Their scripts may change data and
+                                        // could return something else than the customer has seen.
+                                        .setSkipValuesForElementIds(java.util.List.of(ElementDerivationOptions.ALL_ELEMENTS))
                                         .setSkipErrorsForElementIds(java.util.List.of(ElementDerivationOptions.ALL_ELEMENTS))
                         ),
                         new IdentityDataMap(), // TODO: Load identities for this
@@ -255,7 +265,7 @@ public class PdfService {
         }
          */
 
-        return generatePdf(
+        return renderForm(
                 formLayoutElement,
                 dto,
                 scope,
@@ -329,11 +339,12 @@ public class PdfService {
         }
     }
 
-    private byte[] generatePdf(FormLayoutElement form,
-                               Map<String, Object> dto,
-                               FormPdfScope scope,
-                               Integer processId,
-                               Integer processVersion) throws IOException, URISyntaxException, InterruptedException, ResponseException {
+    @Nonnull
+    private PdfHtmlSections renderForm(FormLayoutElement form,
+                                       Map<String, Object> dto,
+                                       FormPdfScope scope,
+                                       Integer processId,
+                                       Integer processVersion) throws ResponseException {
         var processVersionEntity = processVersionRepository
                 .findById(ProcessVersionEntityId.of(processId, processVersion))
                 .orElseThrow(() -> ResponseException.internalServerError(
@@ -353,7 +364,7 @@ public class PdfService {
         dto.put("managingDepartment", findDepartment(form.getManagingDepartmentId()));
         dto.put("theme", formTheme);
 
-        return generateGotenbergPdf(form.getPdfTemplateKey(), dto);
+        return renderForm(form.getPdfTemplateKey(), dto);
     }
 
     @Nonnull
@@ -396,15 +407,12 @@ public class PdfService {
                 .orElse(null);
     }
 
-    private byte[] generateGotenbergPdf(@Nullable UUID pdfTemplateKey, Map<String, Object> dto) throws IOException, InterruptedException, URISyntaxException {
-        String template = loadContentTemplate(pdfTemplateKey, dto);
-        String headerTemplate = loadTemplate("pp_form_header.html", dto);
-        String footerTemplate = loadTemplate("pp_form_footer.html", dto);
-
-        return generatePdfFromHtml(
-                template,
-                headerTemplate,
-                footerTemplate
+    @Nonnull
+    private PdfHtmlSections renderForm(@Nullable UUID pdfTemplateKey, Map<String, Object> dto) {
+        return new PdfHtmlSections(
+                loadContentTemplate(pdfTemplateKey, dto),
+                loadTemplate("pp_form_header.html", dto),
+                loadTemplate("pp_form_footer.html", dto)
         );
     }
 

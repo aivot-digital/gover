@@ -49,6 +49,9 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     @Nonnull
     private final StepReporter stepReporter;
 
+    @Nonnull
+    private final RuntimeDataRecorder runtimeDataRecorder;
+
     private boolean externalCallStarted;
 
     public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
@@ -102,12 +105,39 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
                                            @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode,
                                            @Nonnull ExternalCallStarter externalCallStarter,
                                            @Nonnull StepReporter stepReporter) {
+        this(
+                logger,
+                thisNode,
+                thisProcessInstance,
+                thisTask,
+                testClaim,
+                currentProcessExecutionData,
+                configurationOfExecutingNode,
+                effectiveConfigurationValuesOfExecutingNode,
+                externalCallStarter,
+                stepReporter,
+                Supplier::get
+        );
+    }
+
+    public ProcessNodeExecutionInitContext(@Nonnull ProcessNodeExecutionLogger logger,
+                                           @Nonnull ProcessNodeEntity thisNode,
+                                           @Nonnull ProcessInstanceEntity thisProcessInstance,
+                                           @Nonnull ProcessInstanceTaskEntity thisTask,
+                                           @Nullable ProcessTestClaimEntity testClaim,
+                                           @Nonnull ProcessExecutionData currentProcessExecutionData,
+                                           @Nonnull NodeConfig configurationOfExecutingNode,
+                                           @Nonnull EffectiveElementValues effectiveConfigurationValuesOfExecutingNode,
+                                           @Nonnull ExternalCallStarter externalCallStarter,
+                                           @Nonnull StepReporter stepReporter,
+                                           @Nonnull RuntimeDataRecorder runtimeDataRecorder) {
         super(logger, thisNode, thisProcessInstance, thisTask, testClaim);
         this.currentProcessExecutionData = currentProcessExecutionData;
         this.configurationOfExecutingNode = configurationOfExecutingNode;
         this.effectiveConfigurationValuesOfExecutingNode = effectiveConfigurationValuesOfExecutingNode;
         this.externalCallStarter = externalCallStarter;
         this.stepReporter = stepReporter;
+        this.runtimeDataRecorder = runtimeDataRecorder;
     }
 
     @Nonnull
@@ -210,6 +240,30 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     }
 
     /**
+     * Adds entries to the stored runtime data of the task before an external call. Use this for a reference that must
+     * survive an interrupted call or that a notification of the service needs to find the task. The result replaces the
+     * runtime data, so it must contain these entries again.
+     *
+     * <p>Elements that run within the transaction cannot store anything early, so this does nothing for them.
+     *
+     * @throws ProcessNodeExecutionException if the task has ended meanwhile
+     */
+    public void recordRuntimeData(@Nonnull Map<String, Object> runtimeData) throws ProcessNodeExecutionException {
+        recordRuntimeData(() -> runtimeData);
+    }
+
+    /**
+     * Records the entries that the supplier returns. It runs under the instance lock and in the transaction that stores
+     * the entries, so it can decide on them with states that others only change under this lock, and store rows that the
+     * entries refer to. It must neither wait for another system nor for another thread. Returning no entries is allowed.
+     *
+     * <p>For elements that run within the transaction, the supplier runs as well, but the entries are not stored early.
+     */
+    public void recordRuntimeData(@Nonnull Supplier<Map<String, Object>> runtimeData) throws ProcessNodeExecutionException {
+        runtimeDataRecorder.record(runtimeData);
+    }
+
+    /**
      * Shows staff what an element that runs outside a transaction is currently doing. Reporting is optional and never
      * affects the execution. Reports of an attempt that has ended are ignored.
      *
@@ -232,5 +286,10 @@ public class ProcessNodeExecutionInitContext<NodeConfig> extends ProcessNodeExec
     @FunctionalInterface
     public interface ExternalCallStarter {
         void start(@Nonnull Map<String, Object> nodeData, @Nonnull Runnable call) throws ProcessNodeExecutionException;
+    }
+
+    @FunctionalInterface
+    public interface RuntimeDataRecorder {
+        void record(@Nonnull Supplier<Map<String, Object>> runtimeData) throws ProcessNodeExecutionException;
     }
 }

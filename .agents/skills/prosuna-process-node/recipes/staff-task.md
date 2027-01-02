@@ -49,6 +49,7 @@ The node assigns a task to a staff member and waits until that person completes 
    - Derive the inputs with `ElementDerivationService`, then build the payload and updated process data with `ElementDataTransformService` (`buildPayload`, `buildUpdatedProcessData`).
    - Write `nodeData`, including who acted (`context.getCallingUser().getId()`) and when.
    - Return `TaskCompleted` via the port that belongs to the event. Use `switch (event) { case … ; default -> throw unavailableStaffTaskEvent(event, update); }`.
+   - If the event has to wait for an external service, return `ProcessNodeExecutionResultExternalCall` with the inputs to keep in its runtime data instead, as in `PaymentRequestActionNodeV1`; the platform runs the call after the commit, see „Process Nodes That Wait for External Services“ in [GUIDELINES.md](../../../../development/GUIDELINES.md).
 6. **Summary:** use `summary.eventAt("<timestamp key>")` and `summary.actor()`, for example „… wurde am … durch „…“ bestätigt.“, then sections for remarks or decisions.
 
 ## Pitfalls

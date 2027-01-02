@@ -1,11 +1,14 @@
 package de.aivot.prosuna.backend.utils;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
+import de.aivot.prosuna.backend.core.services.GuardedHttpClient;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -48,8 +51,19 @@ class HttpClientUtilsTest {
         }
     }
 
-    private static HttpClient client() {
-        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+    @Test
+    void sendsNothingAfterTheTaskHasEnded() throws Exception {
+        try (var server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> HttpClientUtils.sendWithDeadline(client(), request(server)));
+            server.setSoTimeout(200);
+            assertThrows(SocketTimeoutException.class, server::accept);
+        }
+    }
+
+    private static GuardedHttpClient client() {
+        return new GuardedHttpClient(() -> HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1))
+                .version(HttpClient.Version.HTTP_1_1).build(), false);
     }
 
     private static HttpRequest request(ServerSocket server) {
