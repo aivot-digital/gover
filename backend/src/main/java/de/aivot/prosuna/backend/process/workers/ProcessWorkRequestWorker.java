@@ -134,7 +134,11 @@ public class ProcessWorkRequestWorker {
         return new Queue(ProcessWorkRequestService.EXECUTION_QUEUE, true);
     }
 
-    /** At shutdown, running elements get some time to finish. Afterwards they are interrupted and their tasks fail. */
+    /**
+     * At shutdown, running elements get some time to finish. Afterwards they are interrupted, and the listener container
+     * does not wait for them again. {@link #checkExecutions} of a running backend ends tasks whose failure could then no
+     * longer be stored.
+     */
     @Bean
     @Nonnull
     public static SimpleRabbitListenerContainerFactory processExecutionListenerContainerFactory(
@@ -151,8 +155,9 @@ public class ProcessWorkRequestWorker {
     }
 
     /**
-     * By default, Spring waits 30 seconds for the listeners and then closes the database connections. Running elements still
-     * need these to store their outcome, so the listeners get more time than the elements.
+     * By default, Spring waits at most 30 seconds for the listeners and then closes the database connections. Running
+     * elements still need these to store their outcome, so this limit must not end before their own. The additional seconds
+     * are only an upper bound: Spring continues as soon as the listeners report that they have stopped.
      */
     @Bean
     @Nonnull

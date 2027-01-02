@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.lib.models.Filter;
 import de.aivot.prosuna.backend.lib.services.ReadEntityService;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
 import jakarta.annotation.Nonnull;
@@ -19,6 +20,25 @@ import java.util.stream.Collectors;
 
 @Service
 public class ProcessInstanceAttachmentSetService implements ReadEntityService<ProcessInstanceAttachmentSetEntity, Integer> {
+    /**
+     * Leaves out sets whose files are all staged or being deleted, like the process data of a later element. Their name
+     * can come from a result that is not accepted yet or never will be. Sets without any file stay visible.
+     */
+    private static final Specification<ProcessInstanceAttachmentSetEntity> READABLE = (set, query, criteria) -> {
+        var pending = query.subquery(Integer.class);
+        var pendingFile = pending.from(ProcessInstanceAttachmentEntity.class);
+        var present = pending.subquery(Integer.class);
+        var presentFile = present.from(ProcessInstanceAttachmentEntity.class);
+        present.select(presentFile.get("attachmentSetId")).where(
+                criteria.equal(presentFile.get("attachmentSetId"), pendingFile.get("attachmentSetId")),
+                criteria.isNull(presentFile.get("removedAt")));
+        pending.select(pendingFile.get("attachmentSetId")).where(
+                criteria.equal(pendingFile.get("attachmentSetId"), set.get("id")),
+                criteria.isNotNull(pendingFile.get("deletionDueAt")),
+                criteria.not(criteria.exists(present)));
+        return criteria.not(criteria.exists(pending));
+    };
+
     private final ProcessInstanceAttachmentSetRepository repository;
 
     public ProcessInstanceAttachmentSetService(ProcessInstanceAttachmentSetRepository repository) {
@@ -36,19 +56,19 @@ public class ProcessInstanceAttachmentSetService implements ReadEntityService<Pr
     public Page<ProcessInstanceAttachmentSetEntity> performList(@Nonnull Pageable pageable,
                                                                 @Nullable Specification<ProcessInstanceAttachmentSetEntity> specification,
                                                                 @Nullable Filter<ProcessInstanceAttachmentSetEntity> filter) throws ResponseException {
-        return repository.findAll(specification, pageable);
+        return repository.findAll(specification == null ? READABLE : READABLE.and(specification), pageable);
     }
 
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentSetEntity> retrieve(@Nonnull Integer id) throws ResponseException {
-        return repository.findById(id);
+        return retrieve((set, query, criteria) -> criteria.equal(set.get("id"), id));
     }
 
     @Nonnull
     @Override
     public Optional<ProcessInstanceAttachmentSetEntity> retrieve(@Nonnull Specification<ProcessInstanceAttachmentSetEntity> specification) throws ResponseException {
-        return repository.findOne(specification);
+        return repository.findOne(READABLE.and(specification));
     }
 
     // Taskless sets also include trigger uploads. Only the intervention event identifies the actual source.
