@@ -30,6 +30,7 @@ import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -66,20 +67,33 @@ import java.util.stream.Stream;
 public class ElementDataTransformService {
     private static final Object PAYLOAD_VALUE_NOT_FOUND = new Object();
     private static final Pattern READS_ALL_DATA = Pattern.compile("(?<![\\w$])\\$(?!\\s*(\\?\\.|[.\\[\\w{$]))");
-    private static final Pattern MOVES_ROWS = Pattern.compile("\\.\\s*(sort|toSorted|sortBy|orderBy|reverse|toReversed)\\s*\\(");
-    // Not filter(Boolean), which usually joins the texts of one row.
-    private static final Pattern REMOVES_ROWS = Pattern.compile("\\.\\s*(flatMap|slice(?!\\s*\\(\\s*(0\\s*,|\\)))|splice|toSpliced|shift|pop|filter(?!\\s*\\(\\s*Boolean))\\s*\\(");
-    private static final Pattern ADDS_ROWS = Pattern.compile("\\.\\s*(concat|unshift|splice|toSpliced)\\s*\\(|\\[\\s*\\.\\.\\.");
+    // Also code that puts each row in front of the others, such as rows.unshift(row) or [row, ...rows], or that takes the rows from the end.
+    private static final Pattern MOVES_ROWS = Pattern.compile("\\.\\s*(sort|toSorted|sortBy|orderBy|reverse|toReversed|reduceRight|unshift|pop)\\s*\\(|,\\s*\\.\\.\\.\\s*\\w+\\s*]|;[^;{}]*(?:--|-=)[^;{}]*\\)|\\bwhile\\b(?s:.*)(?:--|-=)");
+    private static final Pattern REMOVES_ROWS = Pattern.compile("\\.\\s*(flatMap|slice(?!\\s*\\(\\s*(0\\s*,|\\)))|splice|toSpliced|shift|filter)\\s*\\(");
+    private static final Pattern ADDS_ROWS = Pattern.compile("\\.\\s*(concat|splice|toSpliced)\\s*\\(|\\[\\s*\\.\\.\\.[^],]*,");
     // Such as id: index + 1, but not id: member.id or id: 1.
     private static final Pattern NUMBERS_ROWS = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?!\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))");
     // Such as id: member.id, id: 1 or only id.
     private static final Pattern READS_ID = Pattern.compile("(?<![\\w$.])['\"]?id['\"]?\\s*:(?=\\s*\\d+\\s*[,}]|[^,}]*(?i:id)(?![\\w$]))|(?<=[{,]\\s{0,9})id\\s*[,}]");
     private static final Pattern KEEPS_FIRST_ROWS = Pattern.compile("\\.\\s*slice\\s*\\(\\s*0\\s*,");
-    private static final Pattern APPENDS_ROWS = Pattern.compile("\\.\\s*concat\\s*\\(|\\[\\s*\\.\\.\\.");
-    // Such as [index] or .find( after the name of an array.
-    private static final String LOOKS_UP_ROW = "['\"\\]]*\\s*(\\?\\.)?(\\[|\\s*\\.?\\s*(find|findLast|at)\\s*\\()";
     // Such as const list = $.members || [];
-    private static final Pattern ARRAY_VARIABLE = Pattern.compile("(?U)(?:\\b(?:const|let|var)\\s+)?(?<![\\w$.])(\\w+)\\s*=\\s*\\(?\\s*(\\$(?:\\s*\\??\\.\\s*\\w+)+)\\s*(?:(?:\\|\\||\\?\\?)\\s*\\[\\s*]\\s*)?\\)?\\s*(?:;|,|\\R|$)");
+    private static final Pattern ARRAY_VARIABLE = Pattern.compile("(?U)(?:\\b(?:const|let|var)\\s+)?(?<![\\w$.])(\\w+)\\s*=\\s*\\(?\\s*(\\$(?:\\s*\\??\\.\\s*\\w+)*)\\s*(?:(?:\\|\\||\\?\\?)\\s*\\[\\s*]\\s*)?\\)?\\s*(?:;|,|\\R|$)");
+    // Such as const {members, profiles: list = []} = $;
+    private static final Pattern DESTRUCTURED_VARIABLES = Pattern.compile("(?U)\\b(?:const|let|var)\\s*\\{((?:[\\w\\s,:=]++|\\[\\s*])*+)}\\s*=\\s*(\\$(?:\\s*\\??\\.\\s*\\w+)*)\\s*(?:;|\\R|$)");
+    private static final Pattern EMPTY_DEFAULT = Pattern.compile("(?:\\|\\||\\?\\?)\\s*\\[\\s*]");
+    // The brackets around what runs for each row or makes up its values, such as in .map(member => ...) or for (...) {...}.
+    private static final Pattern ROW_CODE = Pattern.compile("(?<![A-Z]\\w{0,30}\\s{0,3}|\\.)\\.\\s*(?!(?:concat|slice|reduce)\\b|push\\s*\\(\\s*\\.\\.\\.)\\w+\\s*(?:\\?\\.\\s*)?\\("
+            + "|(?<!\\bif\\s{0,3}\\([^{}]{0,300}\\)\\s{0,3}|\\belse\\s{0,3})\\{(?!\\s*length\\s*:)");
+    // Such as function toRows(list) {, const toRows = list => { or (() => {
+    private static final Pattern FUNCTION_BLOCK = Pattern.compile("(?U)\\s*(?:return\\b)?[\\s(]*(?:(?:const|let|var)\\s+\\w+\\s*=\\s*)?(?:function\\b[^{]*|\\(?[\\w\\s,$]*\\)?\\s*=>\\s*)\\{");
+    private static final Pattern GOES_THROUGH_KEYS = Pattern.compile("\\bkeys\\s*\\(|\\bin\\s");
+    private static final Pattern VARIABLE = Pattern.compile("(?U)(?<![\\w$]|(?<!\\.\\.)\\.)[\\p{L}_]\\w*");
+    // What follows the name of an array: a call such as .map( or .find(, a single row such as [index], or only .length.
+    private static final Pattern ARRAY_ACCESS = Pattern.compile("(?U)['\")\\]\\s]*(?:\\??\\.\\s*(?:(length)\\b|(\\w+)\\s*(?:\\?\\.\\s*)?\\()|(?:\\?\\.\\s*)?\\[)");
+    // Each row of a list asks for the function that computes its nested lists.
+    private static final int MAX_CACHED_FUNCTIONS = 500;
+    private static final Map<String, String> COMPUTATION_CODE_CACHE = createFunctionCache();
+    private static final Map<String, RowSource> ROW_SOURCE_CACHE = createFunctionCache();
     private static final String UNKNOWN_LIST = "";
     /** Takes the place of a row that only another list for the same array has. */
     private static final Map<String, Object> MISSING_ROW = Map.of("values", Map.of());
@@ -206,24 +220,31 @@ public class ElementDataTransformService {
     }
 
     /**
-     * A row can have no item in one of its arrays, while later rows have one. An empty record keeps its place there, because
-     * functions that read the array do not expect null among the records.
+     * A row can have no item in one of its arrays, while later rows have one. The place of a new row is only needed to write
+     * the values of the later ones, so an array stays as it is if nobody has entered something for the new row there. Another
+     * row keeps its place with an empty record, because functions that read the array do not expect null among the records.
      */
     private void fillEmptyPlaces(@Nonnull Map<String, Object> processData, @Nonnull RowAlignment alignment) {
-        alignment.rowOrders().forEach((path, order) -> {
-            var items = new ArrayList<Object>(readItems(processData, path));
-            if (!items.contains(null) || items.stream().noneMatch(Map.class::isInstance)) {
-                return;
+        // The paths of nested arrays contain the position of their row.
+        var paths = alignment.rowOrders().keySet().stream().sorted(Comparator.comparing(List<String>::size).reversed()).toList();
+        for (var path : paths) {
+            var items = readItems(processData, path);
+            if (items.stream().noneMatch(Objects::isNull)) {
+                continue;
             }
-            var originalItems = alignment.originalItems().getOrDefault(path, List.of());
+            var indices = alignment.rowOrders().get(path).indices();
+            var originalSize = alignment.originalItems().getOrDefault(path, List.of()).size();
+            var hasRecords = items.stream().anyMatch(Map.class::isInstance);
+            var filledItems = new ArrayList<Object>();
             for (var row = 0; row < items.size(); row++) {
-                var index = row < order.indices().size() ? order.indices().get(row) : RowOrder.NEW_ROW;
-                if (items.get(row) == null && (index < 0 || index >= originalItems.size())) {
-                    items.set(row, new LinkedHashMap<String, Object>());
+                var index = row < indices.size() ? indices.get(row) : RowOrder.UNRELATED_ROW;
+                var isMissing = items.get(row) == null && (index < 0 || index >= originalSize);
+                if (!isMissing || index != RowOrder.NEW_ROW) {
+                    filledItems.add(isMissing && hasRecords ? new LinkedHashMap<String, Object>() : items.get(row));
                 }
             }
-            writePayloadValue(processData, path, 0, items);
-        });
+            writePayloadValue(processData, path, 0, filledItems);
+        }
     }
 
     /**
@@ -352,13 +373,15 @@ public class ElementDataTransformService {
         }
 
         /**
-         * The order in which the further rows of a longer array take the place of new rows, which would otherwise leave empty
-         * entries there. The deciding list has not shown these rows.
+         * The order in which the further rows of a longer array take the place of new rows at the end. The deciding list has
+         * not shown these rows. They do not take the place of a new row before others, because nobody has moved them.
          */
         @Nonnull
         private List<Integer> withFurtherRows(@Nonnull List<Integer> furtherIndices) {
             var remainingIndices = furtherIndices.iterator();
-            return indices.stream().map(index -> index == NEW_ROW && remainingIndices.hasNext() ? remainingIndices.next() : index).collect(Collectors.toCollection(ArrayList::new));
+            var lastRow = IntStream.range(0, indices.size()).filter(row -> indices.get(row) >= 0).max().orElse(-1);
+            return IntStream.range(0, indices.size()).mapToObj(row -> row > lastRow && indices.get(row) == NEW_ROW && remainingIndices.hasNext() ? remainingIndices.next() : indices.get(row))
+                    .collect(Collectors.toCollection(ArrayList::new));
         }
     }
 
@@ -818,7 +841,7 @@ public class ElementDataTransformService {
         var identifiedItems = filledItems.stream().filter(index -> itemIds.get(index) != null && allOtherIds.contains(itemIds.get(index))).toList();
         var keepsItems = indices.containsAll(filledItems);
         var isComputedOrder = !isShared && (sharedOrder == null || sharedOrder.list().computedBy() != null);
-        var positionsCount = isShared || inPlace || !isDynamic && !isComputedOrder && !MOVES_ROWS.matcher(codeOutsideRows(list)).find();
+        var positionsCount = isShared || inPlace || !isDynamic && !isComputedOrder && !MOVES_ROWS.matcher(findRowSource(list).code()).find();
         var readsByPosition = readsByPosition(list, array.getLast());
         var movesItems = false;
         var isConfirmed = false;
@@ -1348,7 +1371,7 @@ public class ElementDataTransformService {
             if (alignment.conflicts() != null && list.state() != null) {
                 // The computation can then return rows that combine the data of different items.
                 var combinesItems = !haveSamePositions && readArrays.containsValue(true) && readArrays.containsValue(false)
-                        && Stream.concat(readArrays.keySet().stream().map(List::getLast), Stream.of(other.getId())).anyMatch(name -> readsByPosition(list, name));
+                        && Stream.concat(findLookedUpArrays(list, readArrays).stream().map(List::getLast), Stream.of(other.getId())).anyMatch(name -> readsByPosition(list, name));
                 if (positions.contains(-1) || combinesItems
                         || combinesMovedRows(comparison, positions.subList(0, rows.size() - newRows), readArrays, rowsInPlace)
                         || rowsInPlace == 0 && followsUnreadArray(comparison, positions, readArrays, alignment)) {
@@ -1410,12 +1433,22 @@ public class ElementDataTransformService {
 
     /**
      * Whether the computation connects one array with another by the position of its rows, although these are not, or not
-     * certainly, at the position of their items.
+     * certainly, at the position of their items. Without IDs, the order is also unclear if it looks up rows of the same array
+     * and only the values show moved ones: another row can have had these values before.
      */
     private boolean combinesMovedRows(@Nonnull RowComparison comparison, @Nonnull List<Integer> indices, @Nonnull Map<List<String>, Boolean> readArrays, int rowsInPlace) {
-        return readArrays.size() > 1 && readArrays.keySet().stream().anyMatch(array -> readsByPosition(comparison.list(), array.getLast()))
-                && (IntStream.range(0, indices.size()).anyMatch(row -> indices.get(row) >= 0 && indices.get(row) != row)
-                || !indices.isEmpty() && rowsInPlace == 0 && findSourceIds(comparison).stream().allMatch(Objects::isNull));
+        var hasMovedRows = IntStream.range(0, indices.size()).anyMatch(row -> indices.get(row) >= 0 && indices.get(row) != row);
+        var hasIds = findSourceIds(comparison).stream().anyMatch(Objects::nonNull);
+        return hasMovedRows && !hasIds && looksUpOwnRows(comparison.list(), readArrays)
+                || readArrays.size() > 1 && findLookedUpArrays(comparison.list(), readArrays).stream().anyMatch(array -> readsByPosition(comparison.list(), array.getLast()))
+                && (hasMovedRows || !indices.isEmpty() && rowsInPlace == 0 && !hasIds);
+    }
+
+    /** The arrays that the computation reads next to the one that it takes its rows from. */
+    @Nonnull
+    private Set<List<String>> findLookedUpArrays(@Nonnull ScopedList list, @Nonnull Map<List<String>, Boolean> readArrays) {
+        var iteratedArrays = findIteratedArrays(list, readArrays).keySet();
+        return readArrays.keySet().stream().filter(array -> iteratedArrays.size() > 1 || !iteratedArrays.contains(array)).collect(Collectors.toSet());
     }
 
     /** Whether the computation uses the position of a row to read an array or a list, such as {@code $.profiles[index]}. */
@@ -1552,7 +1585,7 @@ public class ElementDataTransformService {
         var readsRows = computationReadsRows(comparison.list());
         var originalPositions = positions.stream().map(index -> index >= rowsInPlace || index >= sourceIds.size()
                 || hasOtherId(rowIds.get(index), sourceIds.get(index)) && (!readsRows || sourceIds.contains(rowIds.get(index))) ? -1 : index).toList();
-        if (rowsInPlace > 0 && readsRows && mapsRows(comparison.list())) {
+        if (rowsInPlace > 0 && readsRows && originalPositions.stream().limit(Math.min(rowsInPlace, sourceIds.size())).noneMatch(index -> index < 0)) {
             return new ArrayList<>(originalPositions);
         }
 
@@ -1918,50 +1951,46 @@ public class ElementDataTransformService {
                 .anyMatch(array -> findFilledItems(findOriginalItems(list, array, alignment)).stream().anyMatch(index -> index < readSize && !indices.contains(index)));
     }
 
-    /** Whether the computation uses an array that it names for more than its length or single rows. */
-    private static boolean readsAllRows(@Nonnull ScopedList list, @Nonnull List<String> segments) {
-        return Pattern.compile("(?U)(?<!\\w)" + Pattern.quote(segments.getLast()) + "(?!\\w)(?!" + LOOKS_UP_ROW + "|\\s*(\\?\\.|\\.)\\s*length\\b)")
-                .matcher(computationCode(list.computedBy())).find();
-    }
-
-    /** Whether the function that computes the rows of a list returns one row for each row of the array to which they are written. */
-    private boolean mapsRows(@Nonnull ScopedList list) {
-        // Such as $.members.map( or for (const member of $.members) { rows.push( at the start of a statement, or
-        // pets: member.pets.map( for a list in the computed rows.
-        var start = list.scope().computedBy() == null ? "(?:^|;)(?:\\s*(?:return\\b)?[\\s(\\[.]*|[^;$]*\\bof\\s+)\\$" : ":\\s*\\w+";
-        return findKeyPatterns(list).anyMatch(key -> Pattern.compile("(?U)" + start + "\\W{1,4}" + key + "\\W+(?:map|flatMap|\\w+\\.push)\\s*\\(")
-                .matcher(computationCode(list.computedBy())).find());
-    }
-
     /**
      * The number of first rows that still belong to the item at their position, or 0 if nothing shows that. It is the usual
      * case, so it only needs as many rows as the computation has read, or visibly fewer or more at the end. It does not
-     * matter what the computation looks up.
+     * matter what the computation looks up, or whether another row had the new values before.
      *
      * @param readArrays see {@link #findReadArrays}
      */
     private int countRowsInPlace(@Nonnull ScopedList list, int rowCount, @Nonnull Map<List<String>, Boolean> readArrays, @Nonnull RowAlignment alignment) {
-        var code = codeOutsideRows(list);
         var iteratedArrays = findIteratedArrays(list, readArrays);
-        // What only the values of a row go through does not decide about the number of rows.
-        iteratedArrays.keySet().removeIf(array -> namesArray(list, array) && !Pattern.compile("(?U)(?<!\\w)" + Pattern.quote(array.getLast()) + "(?!\\w)").matcher(code).find());
         if (iteratedArrays.isEmpty() || movesRows(list, readArrays)) {
             return 0;
         }
-        var sizes = iteratedArrays.entrySet().stream().map(array -> countReadRows(list, Map.ofEntries(array), alignment)).toList();
-        var size = Collections.max(sizes);
-        var addsRows = ADDS_ROWS.matcher(code).find();
-        var isInPlace = REMOVES_ROWS.matcher(code).find() ? !addsRows && rowCount == size
-                : sizes.contains(rowCount) || rowCount < size && KEEPS_FIRST_ROWS.matcher(code).find() || rowCount > size && APPENDS_ROWS.matcher(code).find();
+        var code = findRowSource(list).code();
+        // If the computation goes through several arrays, only as many rows as in the longest one show that none is missing.
+        var size = countReadRows(list, iteratedArrays, alignment);
+        var isInPlace = rowCount == size ? !REMOVES_ROWS.matcher(code).find() || !ADDS_ROWS.matcher(code).find()
+                : !REMOVES_ROWS.matcher(code).find() && (rowCount < size ? KEEPS_FIRST_ROWS.matcher(code).find()
+                : ADDS_ROWS.matcher(code).find() && iteratedArrays.size() == 1 && Pattern.compile("(?:^|[;=>]|\\breturn\\b|\\bof\\b)[\\s(\\[.]*" + arrayPattern(list, iteratedArrays.keySet().iterator().next()))
+                        .matcher(code).find());
         return isInPlace ? Math.min(rowCount, countPairedRows(list, readArrays, alignment)) : 0;
     }
 
-    /** Whether the computation visibly moves rows, or takes single rows of the same array instead of the ones that it goes through. */
+    /** Whether the computation visibly moves rows, or can do so because it takes single ones again. */
     private boolean movesRows(@Nonnull ScopedList list, @Nonnull Map<List<String>, Boolean> readArrays) {
         // shortcut: only knows the usual functions, not code that moves rows in a loop, analyse the code if that matters
-        var code = codeOutsideRows(list);
-        return MOVES_ROWS.matcher(code).find() || !code.contains("Object.keys(") && findIteratedArrays(list, readArrays).keySet().stream()
-                .anyMatch(array -> Pattern.compile("(?U)(?<!\\w)" + Pattern.quote(array.getLast()) + LOOKS_UP_ROW).matcher(code).find());
+        var source = findRowSource(list);
+        return MOVES_ROWS.matcher(source.code()).find() || looksUpOwnRows(list, readArrays);
+    }
+
+    /**
+     * Whether the computation takes single rows from the array that it goes through, such as {@code $.members[index - 1]}.
+     * Nothing in the code shows whether these replace the rows or only add something to them.
+     */
+    private boolean looksUpOwnRows(@Nonnull ScopedList list, @Nonnull Map<List<String>, Boolean> readArrays) {
+        var source = findRowSource(list);
+        return findIteratedArrays(list, readArrays).keySet().stream().anyMatch(array -> {
+            var uses = findUses(source.code() + source.rowCode(), arrayPattern(list, array));
+            var goesThroughIndexes = GOES_THROUGH_KEYS.matcher(source.code()).find() || findUses(source.code(), arrayPattern(list, array)).contains(ArrayUse.LENGTH);
+            return uses.contains(ArrayUse.ROW) || !goesThroughIndexes && uses.contains(ArrayUse.ROW_AT_INDEX);
+        });
     }
 
     /** The number of rows in the longest array that the computation goes through or reads by the position of the row. */
@@ -1972,39 +2001,169 @@ public class ElementDataTransformService {
         return countReadRows(list, pairedArrays, alignment);
     }
 
-    /** The arrays from which the computation takes more than single rows or the length. */
+    /** The arrays from which the computation takes its rows, and not only single ones or what it needs for their values. */
     @Nonnull
     private Map<List<String>, Boolean> findIteratedArrays(@Nonnull ScopedList list, @Nonnull Map<List<String>, Boolean> readArrays) {
+        var source = findRowSource(list);
         var iteratedArrays = new LinkedHashMap<>(readArrays);
-        iteratedArrays.keySet().removeIf(array -> !readsAllData(list) && namesArray(list, array) && !readsAllRows(list, array));
+        iteratedArrays.keySet().removeIf(array -> {
+            var uses = findUses(source.code(), arrayPattern(list, array));
+            return !READS_ALL_DATA.matcher(source.code()).find() && namesArray(list, array) && !uses.contains(ArrayUse.ROWS)
+                    // Such as for (let i = 0; i < $.members.length; i++) { const member = $.members[i];
+                    && !(uses.contains(ArrayUse.LENGTH) && findUses(source.code() + source.rowCode(), arrayPattern(list, array)).contains(ArrayUse.ROW_AT_INDEX));
+        });
         return iteratedArrays;
     }
 
-    /**
-     * The code of the function that computes the rows of a list, without what runs for each row of the array and without the
-     * statements before it that do not name the array. These only concern the values of a row, such as
-     * {@code member.name.split(' ').reverse()}. A part that reads the array again can take another row, and any other use of
-     * map or push can handle several rows at once, such as those of a group.
-     */
+    private enum ArrayUse {
+        ROWS, LENGTH,
+        /** A single row, such as with {@code $.members[index]} or else with {@code $.members.find(...)}. */
+        ROW_AT_INDEX, ROW,
+        /** A fixed row such as {@code $.members[0]}, or one of some selected rows such as {@code $.members.filter(...)[0]}. */
+        SELECTED_ROW
+    }
+
+    /** How the code uses an array, also after other calls such as {@code $.members.map(...).find(...)}. */
     @Nonnull
-    private String codeOutsideRows(@Nonnull ScopedList list) {
-        var code = computationCode(list.computedBy());
-        var array = (list.scope().computedBy() == null ? "\\$" : ":\\s*\\w+") + "\\W{1,4}(" + findKeyPatterns(list).collect(Collectors.joining("|")) + ")\\W+";
-        // Such as $.members.map( or for (const member of $.members) { rows.push(
-        var call = Pattern.compile("(?U)" + array + "(?:map|flatMap)\\s*\\(|\\bof\\s+" + array + "\\w+\\.push\\s*\\((?!\\s*\\.\\.\\.)").matcher(code);
-        var codeOutsideRows = code;
-        for (var position = 0; call.find(position); ) {
-            var end = findClosingBracket(code, call.end() - 1);
-            if (end < 0) {
-                return code;
+    private static Set<ArrayUse> findUses(@Nonnull String code, @Nonnull String array) {
+        return Pattern.compile(array).matcher(code).results().map(use -> {
+            for (var access = ARRAY_ACCESS.matcher(code).region(use.end(), code.length()); access.lookingAt(); ) {
+                var calls = code.substring(use.end(), access.start());
+                if (access.group(1) != null) {
+                    return calls.contains("(") ? ArrayUse.ROWS : ArrayUse.LENGTH;
+                }
+                var end = findClosingBracket(code, access.end() - 1);
+                if (end < 0) {
+                    return ArrayUse.ROWS;
+                }
+                var index = access.group(2) == null ? code.substring(access.end(), end).trim() : null;
+                if (index != null || Set.of("find", "findLast", "at").contains(access.group(2))) {
+                    return index != null && index.matches("\\d+") || calls.contains("(") && !MOVES_ROWS.matcher(calls).find() ? ArrayUse.SELECTED_ROW
+                            : index != null && index.matches("(?U)\\w+") ? ArrayUse.ROW_AT_INDEX : ArrayUse.ROW;
+                }
+                access.region(end + 1, code.length());
             }
-            var key = Pattern.compile("(?U)(?<!\\w)" + Pattern.quote(call.group(1) == null ? call.group(2) : call.group(1)) + "(?!\\w)");
-            var statementStart = code.lastIndexOf(';', call.start()) + 1;
-            codeOutsideRows = key.matcher(code.substring(call.end(), end)).find() ? code
-                    : code.substring(key.matcher(code.substring(0, statementStart)).find() ? 0 : statementStart, call.end()) + code.substring(end);
+            return ArrayUse.ROWS;
+        }).collect(Collectors.toSet());
+    }
+
+    /** An expression that finds the array in the code of a function. Rows of nested lists are read from a variable with any name. */
+    @Nonnull
+    private String arrayPattern(@Nonnull ScopedList list, @Nonnull List<String> array) {
+        var keys = array.stream().filter(segment -> !isArraySegment(segment)).map(Pattern::quote).toList();
+        return "(?U)" + (list.scope().payloadPath().isEmpty() && list.computedBy() == list.element()
+                ? "(?:\\$\\s*\\??\\.\\s*|(?<![\\w.]))" + String.join("\\W{1,4}", keys) : "(?<!\\w)" + keys.getLast()) + "(?!\\w)";
+    }
+
+    /**
+     * What a function makes the rows of a list from.
+     *
+     * @param code    the last statement and those that change what it uses, but only the calls and loops without what runs in them
+     * @param rowCode what runs for each row or makes up its values, such as {@code member.name.split(' ').reverse()}
+     */
+    private record RowSource(@Nonnull String code, @Nonnull String rowCode) {
+    }
+
+    @Nonnull
+    private static RowSource findRowSource(@Nonnull ScopedList list) {
+        var computedList = Objects.requireNonNull(list.computedBy());
+        var code = computationCode(computedList);
+        var javascriptCode = Objects.requireNonNull(computedList.getValue()).getJavascriptCode();
+        if (javascriptCode == null || javascriptCode.isEmpty()) {
+            return new RowSource(code, "");
+        }
+        var nestedListId = computedList == list.element() ? null : list.element().getId();
+        return ROW_SOURCE_CACHE.computeIfAbsent(nestedListId + "\n" + code, key -> findRowSource(code, nestedListId));
+    }
+
+    @Nonnull
+    private static RowSource findRowSource(@Nonnull String computationCode, @Nullable String nestedListId) {
+        // Brackets in texts and comments belong to no code.
+        var code = EMPTY_DEFAULT.matcher(STRING_OR_COMMENT.matcher(computationCode).replaceAll(match ->
+                match.group().startsWith("/") ? "" : Matcher.quoteReplacement(match.group().replaceAll("[\\[\\](){};]", " ")))).replaceAll("");
+        var statements = new ArrayList<>(splitStatements(code));
+        IntStream.range(0, code.length()).filter(index -> code.charAt(index) == '{')
+                .forEach(index -> statements.addAll(splitStatements(code.substring(index + 1, Math.max(index + 1, findClosingBracket(code, index))))));
+        var open = new LinkedList<String>();
+        if (nestedListId == null) {
+            splitStatements(code).reversed().stream().limit(1).forEach(open::add);
+        } else {
+            // Such as pets: member.pets.map(...) for a list in the computed rows.
+            Pattern.compile("(?U)(?<![\\w$.])" + Pattern.quote(nestedListId) + "(?!\\w)['\"]?\\s*:?").matcher(code).results()
+                    .forEach(key -> (key.group().endsWith(":") ? splitStatements(code.substring(key.end())) : List.of(key.group())).stream().limit(1).forEach(open::add));
+        }
+
+        var source = new StringBuilder();
+        var rowCode = new StringBuilder();
+        while (!open.isEmpty()) {
+            var statement = open.remove();
+            statements.removeIf(statement::equals);
+            var function = FUNCTION_BLOCK.matcher(statement);
+            if (function.lookingAt()) {
+                open.addAll(splitStatements(statement.substring(function.end(), Math.max(function.end(), findClosingBracket(statement, function.end() - 1)))).reversed().stream().limit(1).toList());
+                continue;
+            }
+            var start = source.length();
+            addStatement(statement, source, rowCode);
+            VARIABLE.matcher(source.substring(start)).results().map(MatchResult::group).distinct().forEach(variable -> {
+                var change = Pattern.compile("(?U)(?<![\\w$.])" + variable + "\\s*(?:(?:\\[[^]]*]\\s*)?=(?![=>])|\\.\\s*(?:push|unshift|splice|sort|reverse|set|add)\\s*\\()|\\bfunction\\s+" + variable + "(?!\\w)");
+                var changes = statements.stream().filter(other -> change.matcher(other).find()).toList();
+                open.addAll(changes);
+                statements.removeAll(changes);
+                // Also a loop that puts each row in front of the others moves them.
+                if (changes.stream().anyMatch(other -> Pattern.compile("(?U)(?<![\\w$.])" + variable + "\\s*\\.\\s*unshift\\(").matcher(other).find())) {
+                    source.append(variable).append(".unshift();");
+                }
+            });
+        }
+        return new RowSource(source.toString(), rowCode.toString());
+    }
+
+    private static void addStatement(@Nonnull String statement, @Nonnull StringBuilder source, @Nonnull StringBuilder rowCode) {
+        var position = 0;
+        // A while loop can take its rows from anywhere.
+        var isWhileLoop = Pattern.compile("\\bwhile\\b").matcher(statement).find();
+        for (var brackets = ROW_CODE.matcher(statement); !isWhileLoop && brackets.find(position); ) {
+            var end = findClosingBracket(statement, brackets.end() - 1);
+            if (end < 0) {
+                break;
+            }
+            source.append(statement, position, brackets.end());
+            rowCode.append(statement, brackets.end(), end).append(';');
             position = end;
         }
-        return codeOutsideRows;
+        source.append(statement.substring(position)).append(';');
+    }
+
+    /** Splits the code at semicolons, and at line breaks and commas that end an expression. Brackets stay together. */
+    @Nonnull
+    private static List<String> splitStatements(@Nonnull String code) {
+        var statements = new ArrayList<String>();
+        var start = 0;
+        for (var index = 0; index <= code.length(); index++) {
+            var character = index == code.length() ? ';' : code.charAt(index);
+            if ("([{".indexOf(character) >= 0) {
+                index = Math.max(index, findClosingBracket(code, index));
+            } else if (")]};,".indexOf(character) >= 0 || character == '\n' && !continuesExpression(code, start, index)) {
+                statements.add(code.substring(start, index));
+                start = index + 1;
+            }
+        }
+        statements.removeIf(String::isBlank);
+        return statements;
+    }
+
+    /** Whether an operator stands before or after the line break, so that the expression goes on in the next line. */
+    private static boolean continuesExpression(@Nonnull String code, int start, int lineBreak) {
+        var before = lineBreak - 1;
+        while (before >= start && Character.isWhitespace(code.charAt(before))) {
+            before--;
+        }
+        var after = lineBreak + 1;
+        while (after < code.length() && Character.isWhitespace(code.charAt(after))) {
+            after++;
+        }
+        return before >= start && "=.?:+-*/&|>".indexOf(code.charAt(before)) >= 0 || after < code.length() && "=.?:+-*/&|".indexOf(code.charAt(after)) >= 0;
     }
 
     /** @return the position, or -1 if the brackets do not match, such as with a single one in a text */
@@ -2026,13 +2185,6 @@ public class ElementDataTransformService {
         return -1;
     }
 
-    /** Expressions that find the array of a list in the code of a function. */
-    @Nonnull
-    private Stream<String> findKeyPatterns(@Nonnull ScopedList list) {
-        return findRowListSegments(list).stream()
-                .map(segments -> segments.stream().filter(segment -> !isArraySegment(segment)).map(Pattern::quote).collect(Collectors.joining("\\W{1,4}")));
-    }
-
     /** The code of the function that computes the rows, in which the arrays replace the variables that only stand for them. */
     @Nonnull
     private static String computationCode(@Nonnull ReplicatingContainerLayoutElement computedList) {
@@ -2041,12 +2193,29 @@ public class ElementDataTransformService {
         if (javascriptCode == null || javascriptCode.isEmpty()) {
             return JsonMapperFactory.getInstance().writeValueAsString(function.getNoCode());
         }
-        var code = javascriptCode.getCode();
+        return COMPUTATION_CODE_CACHE.computeIfAbsent(javascriptCode.getCode(), ElementDataTransformService::resolveVariables);
+    }
+
+    @Nonnull
+    private static String resolveVariables(@Nonnull String javascriptCode) {
+        var code = DESTRUCTURED_VARIABLES.matcher(javascriptCode).replaceAll(match -> Matcher.quoteReplacement(Arrays.stream(match.group(1).split(","))
+                .map(variable -> variable.split("=")[0].split(":"))
+                .map(names -> "const " + names[names.length - 1].trim() + " = " + match.group(2) + "." + names[0].trim() + ";").collect(Collectors.joining())));
         for (var variable : ARRAY_VARIABLE.matcher(code).results().toList()) {
             code = Pattern.compile("(?U)(?<![\\w$]|(?<!\\.)\\.)" + variable.group(1) + "(?!\\w|\\s*[:=](?!=))")
                     .matcher(code.replace(variable.group(), "")).replaceAll(Matcher.quoteReplacement(variable.group(2)));
         }
         return code;
+    }
+
+    @Nonnull
+    private static <T> Map<String, T> createFunctionCache() {
+        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(@Nonnull Map.Entry<String, T> eldest) {
+                return size() > MAX_CACHED_FUNCTIONS;
+            }
+        });
     }
 
     /** Whether the item of the process data has data that a row of the list would not write to a new item. */
