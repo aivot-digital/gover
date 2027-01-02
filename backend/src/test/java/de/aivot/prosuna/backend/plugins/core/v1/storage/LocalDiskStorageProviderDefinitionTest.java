@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.TestData;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.utils.StringUtils;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -194,6 +196,55 @@ class LocalDiskStorageProviderDefinitionTest {
         assertEquals("test-document.txt", document.getName());
         assertEquals("/documents/test-document.txt", document.getPathFromRoot());
         assertEquals("txt", document.getExtension());
+    }
+
+    @Test
+    void storeDocumentKeepsThePreviousFileAndNoPartialOneIfWritingFails() throws Exception {
+        provider.storeDocument(config, "/documents/report.txt", new ByteArrayInputStream("complete".getBytes()), new StorageItemMetadata());
+        var content = new SequenceInputStream(new ByteArrayInputStream(new byte[100_000]), new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("aborted");
+            }
+        });
+
+        assertThrows(StorageException.class, () -> provider.storeDocument(config, "/documents/report.txt", content, new StorageItemMetadata()));
+
+        var folder = config.getRealRootPath().resolve("documents");
+        assertEquals("complete", Files.readString(folder.resolve("report.txt")));
+        try (var files = Files.list(folder)) {
+            assertEquals(List.of("report.txt"), files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).toList());
+        }
+    }
+
+    /** A synchronization can list the folder during an upload and would add the unfinished file to the index. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unfinishedUploadIsNotListed(boolean recursive) throws Exception {
+        var folder = config.getRealRootPath().resolve("documents");
+        var content = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                try (var files = Files.list(folder)) {
+                    assertEquals(1, files.count());
+                }
+                assertEquals(List.of(), listedDocuments(recursive));
+                return -1;
+            }
+        };
+
+        provider.storeDocument(config, "/documents/report.txt", content, new StorageItemMetadata());
+
+        assertEquals(List.of("report.txt"), listedDocuments(recursive));
+    }
+
+    private List<String> listedDocuments(boolean recursive) throws IOException {
+        try {
+            return provider.retrieveFolder(config, documentsFolder, recursive).orElseThrow()
+                    .getDocuments().stream().map(StorageDocument::getName).toList();
+        } catch (StorageException exception) {
+            throw new IOException(exception);
+        }
     }
 
     @Test

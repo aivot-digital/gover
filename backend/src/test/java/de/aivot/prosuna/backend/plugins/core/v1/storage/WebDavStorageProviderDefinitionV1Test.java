@@ -12,10 +12,12 @@ import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -30,6 +32,8 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -403,6 +407,35 @@ class WebDavStorageProviderDefinitionV1Test {
         }
     }
 
+    /** The timeout of the request ends with the start of the answer. Within a transaction, nothing else limits the read. */
+    @Test
+    void anAnswerThatStallsIsGivenUp() throws Exception {
+        var disconnected = new CountDownLatch(1);
+        try (var storage = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = storage.accept()) {
+                    connection.getOutputStream().write("HTTP/1.1 207 Multi-Status\r\nContent-Length: 500\r\n\r\n<".getBytes(StandardCharsets.US_ASCII));
+                    connection.getOutputStream().flush();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            var config = createConfig();
+            config.baseUrl = "http://127.0.0.1:" + storage.getLocalPort() + "/dav/";
+            var client = realClient();
+            ReflectionTestUtils.setField(client, "answerLimit", Duration.ofMillis(300));
+            var provider = createProvider(client, mock(KnownExtensionsService.class));
+
+            var exception = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(StorageException.class, () -> provider.retrieveDocument(config, "/akte.txt")));
+
+            assertEquals(CONNECTION_FAILED + " Der Speicher hat nicht rechtzeitig geantwortet. WebDAV-Pfad: „/akte.txt“.", exception.getMessage());
+            assertTrue(disconnected.await(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test
     void connectionTestExplainsThatTheEncryptedConnectionFailed() throws Exception {
         // The storage only speaks HTTP, but the base URL asks for HTTPS.
@@ -499,6 +532,44 @@ class WebDavStorageProviderDefinitionV1Test {
 
         assertEquals(2, checks.get());
         assertEquals(List.of("PROPFIND"), received);
+    }
+
+    /** The file is at the target, so its details still belong into the result and the storage index. */
+    @Test
+    void readsWhatAnUploadHasCreatedAlthoughTheTaskHasEndedMeanwhile() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.createContext("/", exchange -> {
+            var path = exchange.getRequestURI().getPath();
+            received.add(exchange.getRequestMethod() + " " + path);
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            var answer = """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop>%s</d:prop></d:propstat></d:response></d:multistatus>
+                    """.formatted(path, path.endsWith("/") ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:getcontentlength>7</d:getcontentlength>")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(exchange.getRequestMethod().equals("PUT") ? 201 : 207, answer.length);
+            exchange.getResponseBody().write(answer);
+            exchange.close();
+        });
+        storage.start();
+        var provider = createProvider(realClient(), mock(KnownExtensionsService.class));
+        var config = createConfig();
+        config.baseUrl = "http://127.0.0.1:" + storage.getAddress().getPort() + "/";
+        config.basePath = "/";
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (received.contains("PUT /akte.txt")) return false;
+            request.run();
+            return true;
+        })) {
+            assertEquals(7L, provider.storeDocument(config, "/akte.txt", new ByteArrayInputStream(new byte[7]), StorageItemMetadata.empty()).getSizeInBytes());
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> provider.retrieveDocument(config, "/akte.txt"));
+        } finally {
+            storage.stop(0);
+        }
+
+        assertEquals("PROPFIND /akte.txt", received.getLast());
+        assertEquals(1, received.stream().filter("PROPFIND /akte.txt"::equals).count());
     }
 
     private static WebDavStorageProviderDefinitionV1.WebDavClient realClient() {

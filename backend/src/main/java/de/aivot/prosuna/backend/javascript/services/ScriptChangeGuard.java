@@ -14,9 +14,10 @@ public final class ScriptChangeGuard {
     private ScriptChangeGuard() {
     }
 
-    /** Rejects changes by scripts on this thread until the returned scope is closed. Scopes must not be nested. */
+    /** Rejects changes by scripts on this thread until the returned scope is closed. A scope within another changes nothing. */
     @Nonnull
     public static Scope readOnly() {
+        if (READ_ONLY.get() != null) return () -> {};
         READ_ONLY.set(true);
         return READ_ONLY::remove;
     }

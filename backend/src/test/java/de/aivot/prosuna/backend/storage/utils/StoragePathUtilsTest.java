@@ -1,10 +1,14 @@
 package de.aivot.prosuna.backend.storage.utils;
 
+import de.aivot.prosuna.backend.plugins.core.v1.storage.S3StorageProviderDefinitionV1;
 import de.aivot.prosuna.backend.storage.exceptions.StorageException;
+import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
 
 class StoragePathUtilsTest {
     @Test
@@ -48,5 +52,20 @@ class StoragePathUtilsTest {
         assertThrows(StorageException.class, () -> StoragePathUtils.normalizeDocumentPath("/folder/%2"));
         assertThrows(StorageException.class, () -> StoragePathUtils.normalizeDocumentPath("/folder/%zz/file.txt"));
         assertThrows(StorageException.class, () -> StoragePathUtils.normalizeDocumentPath("/folder/%c3%28/file.txt"));
+    }
+
+    @Test
+    void resolveDocumentPathRejectsNamesAndPathsThatCannotBeIndexedOrStored() throws StorageException {
+        var provider = mock(StorageProviderDefinition.class, CALLS_REAL_METHODS);
+        var s3 = mock(S3StorageProviderDefinitionV1.class, CALLS_REAL_METHODS);
+        var longest = "/" + "a".repeat(255) + "/" + "b".repeat(255);
+
+        assertEquals(longest, StoragePathUtils.resolveDocumentPath(provider, longest));
+        assertThrows(StorageException.class, () -> StoragePathUtils.resolveDocumentPath(provider, longest + "b"));
+        assertThrows(StorageException.class, () -> StoragePathUtils.resolveDocumentPath(provider, "/a" + longest.substring(1)));
+        assertThrows(StorageException.class, () -> StoragePathUtils.resolveDocumentPath(provider, "/abc".repeat(513)));
+        // S3 limits the bytes of the whole path without its first slash.
+        assertEquals("/" + "ü/".repeat(341) + "a", StoragePathUtils.resolveDocumentPath(s3, "/" + "ü/".repeat(341) + "a"));
+        assertThrows(StorageException.class, () -> StoragePathUtils.resolveDocumentPath(s3, "/" + "ü/".repeat(341) + "ab"));
     }
 }

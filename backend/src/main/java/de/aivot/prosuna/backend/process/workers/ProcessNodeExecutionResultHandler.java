@@ -6,6 +6,7 @@ import de.aivot.prosuna.backend.communication.models.CommunicationMessageAttachm
 import de.aivot.prosuna.backend.communication.models.CommunicationMessageCallToAction;
 import de.aivot.prosuna.backend.communication.services.CommunicationService;
 import de.aivot.prosuna.backend.core.services.BusinessTime;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -30,6 +31,7 @@ import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentServic
 import de.aivot.prosuna.backend.process.services.ProcessNodeDefinitionService;
 import de.aivot.prosuna.backend.process.services.ProcessNodeService;
 import de.aivot.prosuna.backend.process.services.ProcessService;
+import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.process.services.ProcessWorkRequestService;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -42,18 +44,33 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import de.aivot.prosuna.backend.process.utils.ProcessHistoryLabels;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 @Service
 public class ProcessNodeExecutionResultHandler {
     private static final Logger logger = LoggerFactory.getLogger(ProcessNodeExecutionResultHandler.class);
+    private static final String TASK_ASSIGNED_TITLE = "Aufgabe zugewiesen";
+    private static final String TASK_REASSIGNED_TITLE = "Aufgabe neu zugewiesen";
+    private static final String TASK_ASSIGNMENT_REMOVED_TITLE = "Aufgabenzuweisung automatisch aufgehoben";
+    /** Every change of an assignment records one of these events in the same transaction. */
+    private static final List<String> TASK_ASSIGNMENT_TITLES = List.of(TASK_ASSIGNED_TITLE, TASK_REASSIGNED_TITLE,
+            TASK_ASSIGNMENT_REMOVED_TITLE, ProcessAssignmentService.TASK_ASSIGNMENT_CHANGED_TITLE);
 
     private final ProcessWorkRequestService workRequestService;
     private final CommunicationService communicationService;
@@ -71,6 +88,8 @@ public class ProcessNodeExecutionResultHandler {
     private final BusinessTime businessTime;
     private final DepartmentService departmentService;
     private final VDepartmentShadowedService shadowedDepartmentService;
+    private final ProcessTaskExecutionService execution;
+    private final ExecutorService assignmentMails = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("assignment-mail").factory());
     private final ProcessInstanceMailService processInstanceMailService;
     private final ProcessInstanceAttachmentService processInstanceAttachmentService;
     private final UserDeputyService deputyService;
@@ -95,7 +114,8 @@ public class ProcessNodeExecutionResultHandler {
                                              ProcessInstanceAttachmentService processInstanceAttachmentService,
                                              UserDeputyService deputyService,
                                              ProsunaConfig prosunaConfig,
-                                             VDepartmentShadowedService shadowedDepartmentService) {
+                                             VDepartmentShadowedService shadowedDepartmentService,
+                                             ProcessTaskExecutionService execution) {
         this.assignmentService = assignmentService;
         this.workRequestService = workRequestService;
         this.communicationService = communicationService;
@@ -116,6 +136,14 @@ public class ProcessNodeExecutionResultHandler {
         this.processInstanceAttachmentService = processInstanceAttachmentService;
         this.deputyService = deputyService;
         this.prosunaConfig = prosunaConfig;
+        this.execution = execution;
+    }
+
+    /** Assignments that were stored shortly before a shutdown are still announced. */
+    @PreDestroy
+    void finishAssignmentMails() throws InterruptedException {
+        assignmentMails.shutdown();
+        assignmentMails.awaitTermination(10, TimeUnit.SECONDS);
     }
 
     public <NodeConfig> void handleResult(@Nonnull ProcessNodeExecutionLogger logger,
@@ -394,7 +422,7 @@ public class ProcessNodeExecutionResultHandler {
                 previousAssignedUserId,
                 null,
                 null,
-                "Aufgabenzuweisung automatisch aufgehoben",
+                TASK_ASSIGNMENT_REMOVED_TITLE,
                 Map.of("previousAssignedUserId", previousAssignedUserId),
                 "Die Aufgabenzuweisung an %s wurde %s",
                 ProcessHistoryLabels.quotedUser(previousAssignedUser),
@@ -828,6 +856,7 @@ public class ProcessNodeExecutionResultHandler {
 
     private <NodeConfig> void handleAssigned(@Nonnull HandlerContext<NodeConfig, ProcessNodeExecutionResultTaskAssigned> context) throws ProcessNodeExecutionException {
         String previousAssignedUserId = context.processInstanceTask.getAssignedUserId();
+        context.result.selectAssignee(context.processInstance);
         var assignedUserId = context.result.getAssignedUserId();
 
         UserEntity assignedUser;
@@ -902,10 +931,10 @@ public class ProcessNodeExecutionResultHandler {
             logMessageTitle = "Zuweisung zur Aufgabe unverändert";
             logMessageDetails = "Die Aufgabe ist weiterhin %s zugewiesen.".formatted(assignedUserLabel);
         } else if (previousAssignedUserId == null) {
-            logMessageTitle = "Aufgabe zugewiesen";
+            logMessageTitle = TASK_ASSIGNED_TITLE;
             logMessageDetails = "Die Aufgabe wurde %s zugewiesen.".formatted(assignedUserLabel);
         } else {
-            logMessageTitle = "Aufgabe neu zugewiesen";
+            logMessageTitle = TASK_REASSIGNED_TITLE;
             String previousUserLabel = previousAssignedUser != null
                     ? ProcessHistoryLabels.quotedUser(previousAssignedUser)
                     : "der Person mit der ID " + StringUtils.quote(previousAssignedUserId);
@@ -935,29 +964,67 @@ public class ProcessNodeExecutionResultHandler {
             return;
         }
 
-        // The mail service skips the triggering user but still notifies their deputies, so always call it.
-        try {
-            processTaskMailService.sendAssigned(
-                    context.triggeringUser,
-                    assignedUser,
-                    context.processInstance,
-                    context.processInstanceTask,
-                    context.currentNode,
-                    context.provider,
-                    previousAssignedUserId != null
-            );
-        } catch (Exception e) {
-            context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
-                    e,
-                    "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
-            ).setHistoryMessage(
-                    "Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an %s konnte nicht versendet werden."
-                            .formatted(ProcessHistoryLabels.quotedUser(assignedUser))
-            ));
+        var previousUser = previousAssignedUser;
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null, null);
+            return;
+        }
+        var assignmentEventId = context.logger.latestEventId();
+        // The assignment can still roll back and may then be stored again, but a mail cannot be taken back. No mail is sent
+        // if only the acknowledgement of the commit is lost, because the assignment then counts as stored. This thread
+        // keeps its connection until the synchronization has ended, so another one waits for the mail server.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                assignmentMails.execute(() -> sendAssignmentMails(context, assignedUser, previousUser, previousAssignedUserId != null, assignmentEventId));
+            }
+        });
+    }
+
+    private void sendAssignmentMails(@Nonnull HandlerContext<?, ?> context, @Nonnull UserEntity assignedUser,
+                                     @Nullable UserEntity previousAssignedUser, boolean isReassignment,
+                                     @Nullable Long assignmentEventId) {
+        var handledUserIds = new HashSet<String>();
+        // Staff can change the deadline while a mail that names it is prepared. Everybody left then gets the new one.
+        var deadlineChanged = new AtomicBoolean(true);
+        while (deadlineChanged.getAndSet(false)) {
+            var task = processInstanceTaskRepository.findById(context.processInstanceTask.getId()).orElse(context.processInstanceTask);
+            // The mail service skips the triggering user but still notifies their deputies, so always call it.
+            try (var ignored = sendOnlyIf(context, current -> {
+                if (current.getStatus().isTerminal() || !assignedUser.getId().equals(current.getAssignedUserId())
+                        || assignmentChanges(context, assignmentEventId).anyMatch(change -> TASK_ASSIGNMENT_REMOVED_TITLE.equals(change.getTitle())
+                        || change.getConcernedUserId() != null && !assignedUser.getId().equals(change.getConcernedUserId()))) {
+                    return false;
+                }
+                deadlineChanged.set(!Objects.equals(task.getDeadline(), current.getDeadline()));
+                return !deadlineChanged.get();
+            })) {
+                processTaskMailService.sendAssigned(
+                        context.triggeringUser,
+                        assignedUser,
+                        context.processInstance,
+                        task,
+                        context.currentNode,
+                        context.provider,
+                        isReassignment,
+                        handledUserIds
+                );
+            } catch (ExternalRequestGuard.RefusedException e) {
+                logger.debug("The assignment of the task {} to the user {} or its deadline has changed, so the e-mail was not sent.", task.getId(), assignedUser.getId());
+            } catch (Exception e) {
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
+                        e,
+                        "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
+                ).setHistoryMessage(
+                        "Die E-Mail-Benachrichtigung für die zugewiesene Aufgabe an %s konnte nicht versendet werden."
+                                .formatted(ProcessHistoryLabels.quotedUser(assignedUser))
+                ));
+            }
         }
 
         if (previousAssignedUser != null) {
-            try {
+            try (var ignored = sendOnlyIf(context, task -> !previousAssignedUser.getId().equals(task.getAssignedUserId())
+                    && assignmentChanges(context, assignmentEventId).noneMatch(change -> previousAssignedUser.getId().equals(change.getConcernedUserId())))) {
                 processTaskMailService.sendUnassigned(
                         context.triggeringUser,
                         previousAssignedUser,
@@ -966,8 +1033,10 @@ public class ProcessNodeExecutionResultHandler {
                         context.currentNode,
                         context.provider
                 );
+            } catch (ExternalRequestGuard.RefusedException e) {
+                logger.debug("The task {} was assigned to the user {} again, so no e-mail was sent.", context.processInstanceTask.getId(), previousAssignedUser.getId());
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -976,6 +1045,36 @@ public class ProcessNodeExecutionResultHandler {
                 ));
             }
         }
+    }
+
+    /**
+     * The changes after the assignment that a notice describes. The current assignee alone does not show them: staff can
+     * reassign the task and then undo that, and both changes have their own notices.
+     */
+    @Nonnull
+    private static Stream<ProcessInstanceEventEntity> assignmentChanges(@Nonnull HandlerContext<?, ?> context, @Nullable Long assignmentEventId) {
+        return context.logger.eventsAfter(assignmentEventId, TASK_ASSIGNMENT_TITLES).stream();
+    }
+
+    /**
+     * Preparing a mail can take a while, and staff can reassign the task meanwhile. Their notices are sent under the
+     * lock on the instance, so an outdated mail would arrive after them. It is therefore checked again under this lock,
+     * directly before it is handed over.
+     */
+    @Nonnull
+    private ExternalRequestGuard.Scope sendOnlyIf(@Nonnull HandlerContext<?, ?> context, @Nonnull Predicate<ProcessInstanceTaskEntity> stillApplies) {
+        return ExternalRequestGuard.startWith(request -> {
+            try {
+                return Boolean.TRUE.equals(execution.inInstance(context.processInstance.getId(), () -> {
+                    if (processInstanceTaskRepository.findById(context.processInstanceTask.getId()).filter(stillApplies).isEmpty()) return false;
+                    request.run();
+                    return true;
+                }));
+            } catch (ResponseException e) {
+                // The instance was deleted meanwhile.
+                return false;
+            }
+        });
     }
 
     private static boolean isSameUser(@Nullable UserEntity user1, @Nullable UserEntity user2) {
@@ -1139,7 +1238,7 @@ public class ProcessNodeExecutionResultHandler {
                         previousAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -1158,7 +1257,7 @@ public class ProcessNodeExecutionResultHandler {
                         newlyAssignedUser.isPresent()
                 );
             } catch (Exception e) {
-                context.logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                context.logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(

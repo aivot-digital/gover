@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit;
  * <p>A redirect, a repetition and a token request are requests of their own, so each of them needs its own dispatch. A
  * transport that repeats requests or follows redirects by itself must not do so. {@link GuardedHttpClient} for the HTTP
  * client of the JDK and {@link GuardedOkHttpInterceptor} for OkHttp follow these rules. {@link HttpService} and the
- * storage providers for WebDAV and S3 use them, so their callers do not have to do anything.
+ * storage providers for WebDAV and S3 use them, and the mail and virus scanner services follow the rules as well, so
+ * their callers do not have to do anything.
  *
  * <p>A blocking protocol cannot hand a whole request over. There, everything before the command that triggers the action
  * is preparation: connect, log in and, for an e-mail, name its recipients. Only the write of this command belongs in
@@ -95,8 +96,8 @@ public final class ExternalRequestGuard {
     }
 
     /**
-     * Sends a request without a check, because it only finishes or undoes one that was already sent, e.g. deletes the file
-     * of a discarded upload. The end of the task must not prevent it.
+     * Sends a request without a check, because it only finishes or undoes one that was already sent, e.g. reads what an
+     * upload has created or deletes the file of a discarded one. The end of the task must not prevent it.
      */
     public static <T, E extends Exception> T followUp(@Nonnull Request<T, E> request) throws E {
         var gate = gate();

@@ -12,6 +12,8 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSe
 import de.aivot.prosuna.backend.process.services.FileUploadMultipartInputService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
+import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,7 +63,7 @@ class MediaAttachmentSetWriterTest {
             ProcessInstanceAttachmentEntity attachment = call.getArgument(0);
             copiedContents.add(new String(attachment.getFileBytes(), StandardCharsets.UTF_8));
             attachment.setKey(UUID.randomUUID());
-            attachment.setStorageProviderId(20).setStoragePathFromRoot("/stored/" + attachment.getKey());
+            attachment.setStoredFile(new StoredFile(new StorageProviderEntity().setId(20), "/stored/" + attachment.getKey()));
             createdAttachments.add(attachment);
             return attachment;
         });
@@ -206,8 +208,8 @@ class MediaAttachmentSetWriterTest {
         TransactionSynchronizationManager.getSynchronizations().forEach(
                 synchronization -> synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
 
-        verify(storage).deleteDocument(20, createdAttachments.getFirst().getStoragePathFromRoot());
-        verify(storage, never()).deleteDocument(eq(12), anyString());
+        verify(storage).deleteDocument(createdAttachments.getFirst().getStoredFile());
+        verify(storage, never()).deleteDocument(any(), anyString());
     }
 
     private void beforeCommit() {

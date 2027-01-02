@@ -4,6 +4,7 @@ import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.config.services.UserConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.filters.DepartmentMembershipFilter;
@@ -452,6 +453,8 @@ public class MailService {
             try {
                 mailSender.send(message);
             } catch (RuntimeException exception) {
+                // The mail client reports a refused e-mail like a failed one.
+                ExternalRequestGuard.requireNoneRefused();
                 meterRegistry.counter("prosuna.mails", "outcome", "failed").increment();
                 throw exception;
             }

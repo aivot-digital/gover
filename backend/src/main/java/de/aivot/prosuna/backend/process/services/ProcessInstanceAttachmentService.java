@@ -51,6 +51,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -61,6 +62,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
     private static final Duration DELETION_RETRY_DELAY = Duration.ofMinutes(5);
     /** An attempt decides about its attachments right after storing them, so this only applies if that never happens. */
     private static final Duration STAGED_LIFETIME = Duration.ofDays(1);
+    /** The storage may be the reason why the file could not be stored, so the element must not wait for it again. */
+    private static final Duration CLEANUP_LIMIT = Duration.ofMinutes(1);
 
     private final ProcessInstanceAttachmentRepository processInstanceAttachmentRepository;
     @Nullable
@@ -236,10 +239,7 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                 extension
         ));
 
-        // A provider can finish writing and then fail when retrieving metadata. Rollback cleanup
-        // needs the UUID-based target even if storeDocument never returns the effective path.
         entity.setStorageProviderId(defaultStorageProviderId);
-        entity.setStoragePathFromRoot(filePath);
         // endregion
 
         StorageDocument doc;
@@ -249,7 +249,8 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
                     .storeDocument(defaultStorageProviderId,
                             filePath,
                             entity.getFileBytes(),
-                            StorageItemMetadata.empty()); // TODO: Think of and specify metadata
+                            StorageItemMetadata.empty(), // TODO: Think of and specify metadata
+                            entity::setStoredFile);
             entity.setStoragePathFromRoot(doc.getPathFromRoot());
             savedEntity = insert(newSet, entity);
         } catch (ResponseException | RuntimeException exception) {
@@ -309,20 +310,28 @@ public class ProcessInstanceAttachmentService implements ReadEntityService<Proce
      * transaction, only its owner knows whether the attachment remains.
      */
     private void deleteUnreferencedFile(@Nonnull ProcessInstanceAttachmentEntity attachment) {
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+        var file = attachment.getStoredFile();
+        if (file == null || TransactionSynchronizationManager.isActualTransactionActive()) {
             return;
         }
+        // The task can have ended, which must not keep the file.
+        var deletion = ExternalRequestGuard.followUp(() -> ExternalRequestGuard.task(() -> {
+            storageService.deleteDocument(file);
+            return null;
+        }, CLEANUP_LIMIT));
         try {
             // The attachment can exist although storing it failed, if only the acknowledgement of the commit was lost.
-            if (!processInstanceAttachmentRepository.existsById(attachment.getKey())) {
-                // The task can have ended, which must not keep the file.
-                ExternalRequestGuard.followUp(() -> {
-                    storageService.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
-                    return null;
-                });
+            if (processInstanceAttachmentRepository.existsById(attachment.getKey())) {
+                return;
             }
-        } catch (ResponseException | RuntimeException exception) {
-            logger.warn("Failed to delete the file of the attachment {} that was not stored.", attachment.getKey(), exception);
+            Thread.ofVirtual().name("attachment-cleanup").start(deletion);
+            deletion.get();
+        } catch (InterruptedException exception) {
+            // The deletion goes on without this thread, but not longer than its limit.
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | RuntimeException exception) {
+            logger.warn("Failed to delete the file of an attachment that was not stored. It can remain at {} of the storage provider {} as configured in version {}.",
+                    file.pathFromRoot(), file.provider().getId(), file.provider().getLockVersion(), exception);
         }
     }
 

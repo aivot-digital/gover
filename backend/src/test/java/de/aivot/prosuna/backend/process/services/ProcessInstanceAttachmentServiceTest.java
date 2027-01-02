@@ -16,9 +16,11 @@ import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRe
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentSetRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
 import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -112,7 +115,7 @@ class ProcessInstanceAttachmentServiceTest {
                         .setAccessKey(processAccessKey.toString())));
         when(storageService.createFolder(eq(5), anyString()))
                 .thenReturn(new StorageFolder("/proc-7/42/attachments/", "attachments", List.of(), List.of(), false));
-        when(storageService.storeDocument(eq(5), anyString(), any(byte[].class), any(StorageItemMetadata.class)))
+        when(storageService.storeDocument(eq(5), anyString(), any(byte[].class), any(StorageItemMetadata.class), any()))
                 .thenReturn(new StorageDocument("/proc-7/42/attachments/file.pdf", "file.pdf", 4L, StorageItemMetadata.empty()));
         when(attachmentRepository.save(any(ProcessInstanceAttachmentEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -164,7 +167,7 @@ class ProcessInstanceAttachmentServiceTest {
         folderOrder.verify(storageService).createFolder(5, "/proc-7/42");
         folderOrder.verify(storageService).createFolder(5, "/proc-7/42/attachments");
         var storedPathCaptor = ArgumentCaptor.forClass(String.class);
-        verify(storageService).storeDocument(eq(5), storedPathCaptor.capture(), any(byte[].class), any(StorageItemMetadata.class));
+        verify(storageService).storeDocument(eq(5), storedPathCaptor.capture(), any(byte[].class), any(StorageItemMetadata.class), any());
         assertFalse(storedPathCaptor.getValue().contains(processAccessKey.toString()));
         assertEquals("/proc-7/42/attachments/file.pdf", savedAttachment.getStoragePathFromRoot());
         assertEquals(4L, savedAttachment.getSizeInBytes());
@@ -258,16 +261,19 @@ class ProcessInstanceAttachmentServiceTest {
 
     @Test
     void create_DoesNotLogSuccessWhenDocumentStorageFails() throws Exception {
-        when(storageService.storeDocument(eq(5), anyString(), any(byte[].class), any(StorageItemMetadata.class)))
-                .thenThrow(new IllegalStateException("Document storage failed"));
+        when(storageService.storeDocument(eq(5), anyString(), any(byte[].class), any(StorageItemMetadata.class), any()))
+                .thenAnswer(call -> {
+                    call.<Consumer<StoredFile>>getArgument(4).accept(new StoredFile(new StorageProviderEntity().setId(5), call.getArgument(1)));
+                    throw new IllegalStateException("Document storage failed");
+                });
 
         var attempted = attachment();
         assertThrows(IllegalStateException.class, () -> service.create(attempted));
 
         assertEquals(5, attempted.getStorageProviderId());
-        assertEquals("/proc-7/42/attachments/" + attempted.getKey() + ".pdf", attempted.getStoragePathFromRoot());
+        assertEquals("/proc-7/42/attachments/" + attempted.getKey() + ".pdf", attempted.getStoredFile().pathFromRoot());
         // The provider can have written the file before it failed.
-        verify(storageService).deleteDocument(5, attempted.getStoragePathFromRoot());
+        verify(storageService).deleteDocument(attempted.getStoredFile());
         verify(attachmentRepository, never()).save(any());
         verifyNoInteractions(eventRepository);
     }

@@ -63,7 +63,7 @@ class InstanceAssignmentResultHandlerTest {
             mock(ProcessNodeDefinitionService.class), mock(ProcessService.class),
             mock(DepartmentService.class), instanceMail, nodeService, null, mock(ProcessInstanceAttachmentService.class),
             mock(UserDeputyService.class),
-            new ProsunaConfig(), null);
+            new ProsunaConfig(), null, null);
 
     @BeforeEach
     void setUp() throws Exception {

@@ -1,6 +1,7 @@
 package de.aivot.prosuna.backend.process.entities;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.*;
@@ -95,6 +96,15 @@ public class ProcessInstanceAttachmentEntity {
     @Transient
     @JsonIgnore
     private byte[] fileBytes;
+
+    /**
+     * Where the file of this new attachment is or may be stored. It is set before the upload, so the file can be deleted
+     * there if the attachment is not saved in the end, even if the storage provider was changed meanwhile.
+     */
+    @Transient
+    @JsonIgnore
+    @Nullable
+    private StoredFile storedFile;
 
     // region Constructors
 
@@ -325,6 +335,16 @@ public class ProcessInstanceAttachmentEntity {
 
     public ProcessInstanceAttachmentEntity setFileBytes(byte[] fileBytes) {
         this.fileBytes = fileBytes;
+        return this;
+    }
+
+    @Nullable
+    public StoredFile getStoredFile() {
+        return storedFile;
+    }
+
+    public ProcessInstanceAttachmentEntity setStoredFile(@Nullable StoredFile storedFile) {
+        this.storedFile = storedFile;
         return this;
     }
 

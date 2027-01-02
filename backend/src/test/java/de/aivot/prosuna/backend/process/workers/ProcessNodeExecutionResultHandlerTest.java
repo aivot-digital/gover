@@ -1856,7 +1856,7 @@ class ProcessNodeExecutionResultHandlerTest {
     }
 
     @Test
-    void handleResult_KeepsTaskReassignmentWhenRemovalMailFails() throws ProcessNodeExecutionException {
+    void handleResult_KeepsTaskReassignmentWhenRemovalMailFails() throws Exception {
         var previousUser = user("user-1", "Previous User");
         var assignedUser = user("user-2", "Assigned User");
         var mailService = new RecordingProcessTaskMailService();
@@ -1876,12 +1876,12 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
         assertEquals(1, mailService.unassignedSendCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Previous User");
         assertEquals(1, logger.exceptionCount);
-        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Previous User");
     }
 
     @Test
-    void handleResult_DoesNotFail_WhenAssignmentMailFails() {
+    void handleResult_DoesNotFail_WhenAssignmentMailFails() throws Exception {
         var triggeringUser = user("user-1", "Trigger User");
         var assignedUser = user("user-2", "Assigned User");
         var mailService = new RecordingProcessTaskMailService();
@@ -1910,8 +1910,8 @@ class ProcessNodeExecutionResultHandlerTest {
         assertEquals(1, savedTasks.size());
         assertEquals(assignedUser.getId(), task.getAssignedUserId());
         assertEquals(1, mailService.sendCount);
+        assertNamedOnlyInTheHistory(logger.exceptions.removeFirst(), "Assigned User");
         assertEquals(1, logger.exceptionCount);
-        assertNamedOnlyInTheHistory(logger.exceptions.getFirst(), "Assigned User");
     }
 
     private static void assertNamedOnlyInTheHistory(ProcessNodeExecutionException exception, String name) {
@@ -2031,7 +2031,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 attachmentService,
                 mock(UserDeputyService.class),
                 prosunaConfig,
-                mock(VDepartmentShadowedService.class)
+                mock(VDepartmentShadowedService.class), null
         );
     }
 
@@ -2073,6 +2073,7 @@ class ProcessNodeExecutionResultHandlerTest {
                 savedTasks.add(entity);
                 yield entity;
             }
+            case "findById" -> Optional.empty();
             default -> null;
         });
     }
@@ -2301,7 +2302,8 @@ class ProcessNodeExecutionResultHandlerTest {
                                  ProcessInstanceTaskEntity processInstanceTask,
                                  ProcessNodeEntity currentNode,
                                  ProcessNodeDefinition provider,
-                                 boolean isReassignment) {
+                                 boolean isReassignment,
+                                 Set<String> handledUserIds) {
             sendCount++;
             lastAssignedUserId = assignedUser.getId();
             lastReassignment = isReassignment;
@@ -2404,6 +2406,11 @@ class ProcessNodeExecutionResultHandlerTest {
         @Override
         public void logException(Exception exception) {
             exceptionCount++;
+        }
+
+        @Override
+        public void logNotificationFailure(ProcessNodeExecutionException exception) {
+            logException(exception);
         }
     }
 

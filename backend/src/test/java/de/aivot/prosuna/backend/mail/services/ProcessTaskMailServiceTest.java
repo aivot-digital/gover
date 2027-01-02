@@ -3,6 +3,7 @@ package de.aivot.prosuna.backend.mail.services;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.any;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.user.services.UserDeputyService;
 import de.aivot.prosuna.backend.department.entities.DepartmentEntity;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
@@ -17,12 +18,16 @@ import de.aivot.prosuna.backend.process.services.ProcessService;
 import de.aivot.prosuna.backend.theme.entities.ThemeEntity;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -95,6 +100,46 @@ class ProcessTaskMailServiceTest {
         Map<String, Object> context = captor.getValue();
         assertNull(context.get("fileNumbersDisplay"));
         assertEquals("System", context.get("changeSource"));
+    }
+
+    /** E.g. because the task was reassigned while its mails were prepared. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anOutdatedCopyForADeputyIsNoFailureAndHidesNone(boolean failedForAssignee) throws Exception {
+        var mailService = mock(MailService.class);
+        var processService = mock(ProcessService.class);
+        var departmentService = mock(DepartmentService.class);
+        var deputies = mock(UserDeputyService.class);
+        var service = new ProcessTaskMailService(mailService, processService, departmentService, deputies);
+        when(processService.retrieve(17)).thenReturn(Optional.of(new ProcessEntity().setId(17).setDepartmentId(3)));
+        when(departmentService.retrieve(3)).thenReturn(Optional.of(new DepartmentEntity().setId(3)));
+        when(deputies.findActiveDeputies(java.util.Set.of("philipp"))).thenReturn(Map.of("philipp", List.of(
+                new UserEntity().setId("daniel"), new UserEntity().setId("jana"))));
+        var sent = new java.util.ArrayList<String>();
+        when(mailService.sendMailToUser(any(), any(UserEntity.class), any(), any(), any())).thenAnswer(call ->
+                ExternalRequestGuard.dispatch(() -> sent.add(call.<UserEntity>getArgument(1).getId())));
+        if (failedForAssignee) {
+            doThrow(new jakarta.mail.MessagingException("SMTP unavailable")).when(mailService).sendMailToUser(any(), eq("philipp"), any(), any(), any());
+        }
+        var applies = new java.util.concurrent.atomic.AtomicInteger(1);
+        var handled = new java.util.HashSet<String>();
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            if (applies.getAndDecrement() <= 0) return false;
+            request.run();
+            return true;
+        })) {
+            Executable send = () -> service.sendAssigned(null, new UserEntity().setId("philipp"),
+                    new ProcessInstanceEntity().setId(5L).setAssignedFileNumbers(List.of()),
+                    new ProcessInstanceTaskEntity().setId(8L).setProcessId(17).setStarted(java.time.Instant.now()),
+                    new ProcessNodeEntity().setName("Prüfung"), mock(ProcessNodeDefinition.class), false, handled);
+            if (failedForAssignee) assertThrows(jakarta.mail.MessagingException.class, send);
+            else assertDoesNotThrow(send);
+        }
+
+        assertEquals(List.of("daniel"), sent);
+        // Another attempt would only reach the deputy whose copy was refused.
+        assertEquals(java.util.Set.of("philipp", "daniel"), handled);
     }
 
     @Test

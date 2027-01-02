@@ -67,8 +67,8 @@ public class AiAttachmentService {
             var file = selected.file();
             var name = file.getFileName();
             var label = "Anlage " + (prepared.documents.size() + 1);
-            try (var input = storage.getDocumentContent(file.getStorageProviderId(), file.getStoragePathFromRoot())) {
-                var bytes = input.readNBytes(remainingBytes + 1);
+            try {
+                var bytes = storage.readDocument(file.getStorageProviderId(), file.getStoragePathFromRoot(), remainingBytes + 1);
                 remainingBytes -= bytes.length;
                 if (remainingBytes < 0) throw tooLarge();
                 var document = new LinkedHashMap<String, Object>();

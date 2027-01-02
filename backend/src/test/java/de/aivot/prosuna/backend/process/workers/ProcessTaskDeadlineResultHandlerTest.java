@@ -92,7 +92,7 @@ class ProcessTaskDeadlineResultHandlerTest {
             edges, users, mail, mock(ProcessNodeRepository.class), mock(ProcessNodeDefinitionService.class),
             processes, departments, null, nodes, new BusinessTime(ZoneId.of("Europe/Berlin"), clock),
             mock(ProcessInstanceAttachmentService.class), mock(UserDeputyService.class),
-            new ProsunaConfig(), null);
+            new ProsunaConfig(), null, null);
 
     @BeforeEach
     void setup() throws Exception {
@@ -235,11 +235,11 @@ class ProcessTaskDeadlineResultHandlerTest {
             assertEquals(NEW_DEADLINE, task.getDeadline());
             verify(tasks).save(task);
             return null;
-        }).when(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false));
+        }).when(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false), any());
 
         handle(ProcessNodeExecutionResultTaskAssigned.of("staff").setNewDeadlineKey("customer"));
 
-        verify(mail).sendAssigned(null, assignee, instance, task, node, definition, false);
+        verify(mail).sendAssigned(isNull(), same(assignee), same(instance), same(task), same(node), same(definition), eq(false), any());
         verify(tasks).save(task);
         assertDeadlineEvent(PREVIOUS_DEADLINE);
     }

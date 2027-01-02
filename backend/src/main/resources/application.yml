@@ -254,13 +254,12 @@ prosuna:
     batch-size: "${PROSUNA_PROCESS_WORK_BATCH_SIZE:100}"
     # Consumers lock the process instance, so work on the same instance never runs concurrently.
     concurrency: "${PROSUNA_PROCESS_WORK_CONCURRENCY:4}"
-  # Automatic elements that wait for external services, e.g. AI, HTTP and FIT-Connect elements, run on their own
-  # consumers without a database transaction. At shutdown they get this time to finish and to store their outcome.
-  # Elements that still run are then interrupted, and the shutdown continues without waiting for them again. If they can
-  # no longer store their failure, their tasks end like those of a crashed backend, about five minutes later. Spring
-  # limits this phase of the shutdown to five seconds more than this time, whatever
-  # spring.lifecycle.timeout-per-shutdown-phase says. These seconds are an upper bound, not time reserved for
-  # interrupted elements. The container platform must allow more time than both.
+  # Automatic elements that wait for external services share their own consumers and run without a database transaction.
+  # At shutdown they get this time to finish and to store their outcome. Elements that still run are then interrupted,
+  # and the shutdown continues without waiting for them again. If they can no longer store their failure, their tasks
+  # end like those of a crashed backend, about five minutes later. Spring limits this phase of the shutdown to five
+  # seconds more than this time, whatever spring.lifecycle.timeout-per-shutdown-phase says. These seconds are an upper
+  # bound, not time reserved for interrupted elements. The container platform must allow more time than both.
   process-execution:
     concurrency: "${PROSUNA_PROCESS_EXECUTION_CONCURRENCY:4}"
     shutdown-timeout: "${PROSUNA_PROCESS_EXECUTION_SHUTDOWN_TIMEOUT:PT25S}"
@@ -299,7 +298,7 @@ prosuna:
       retention-days: "${PROSUNA_SEARCH_RECENT_RETENTION_DAYS:90}"
   http:
     connectionTimeoutSeconds: "${PROSUNA_HTTP_CONNECTION_TIMEOUT_SECONDS:2}"
-    # 0 means that the client waits without a limit. The HTTP process element then ends a request after one day.
+    # 0 means that the client waits without a limit. The HTTP and PDF process elements then end a request after one day.
     readTimeoutSeconds: "${PROSUNA_HTTP_READ_TIMEOUT_SECONDS:60}"
     # The HTTP process element reads at most this much of a response that it does not store as a file.
     maxResponseSize: "${PROSUNA_HTTP_MAX_RESPONSE_SIZE:10MB}"

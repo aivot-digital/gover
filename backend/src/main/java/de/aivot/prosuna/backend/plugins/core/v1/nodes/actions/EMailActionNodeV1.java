@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import de.aivot.prosuna.backend.communication.utils.EmailAddressUtils;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.services.VDepartmentShadowedService;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
@@ -32,9 +33,11 @@ import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeExecutionType;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.exceptions.*;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionSummaryContext;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.models.*;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResultTaskAssigned;
@@ -56,15 +59,20 @@ import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.MediaType;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.mail.MailException;
+import org.springframework.mail.MailSendException;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.TimeoutException;
 
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.detail;
 import static de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown.section;
@@ -76,6 +84,8 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
     public static final String NODE_KEY = "mail";
 
     private static final String PORT_NAME = "output";
+    // The mail client only limits each network operation, and a large attachment needs many of them.
+    private static final Duration SEND_LIMIT = Duration.ofMinutes(10);
 
     private static final String OUTPUT_NAME_TO = "to";
     private static final String OUTPUT_NAME_CC = "cc";
@@ -186,6 +196,11 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return ProcessNodeType.Action;
     }
 
+    @Override
+    public boolean runsOutsideTransaction() {
+        return true;
+    }
+
     @Nonnull
     @Override
     public ProcessNodeExecutionType[] getExecutionTypes() {
@@ -231,9 +246,9 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
 
                 ### Was passiert bei der Ausführung?
 
-                Beim automatischen Versand stellt Prosuna die Nachricht aus den konfigurierten Angaben zusammen und übergibt sie mit den ausgewählten Anlagen an den Mailserver.
+                Beim automatischen Versand stellt Prosuna die Nachricht aus den konfigurierten Angaben zusammen und übergibt sie mit den ausgewählten Anlagen an den Mailserver. Adressen, Betreff und Datenschlüssel der Anlagensätze hält Prosuna vorher in den Elementdaten fest. Der Vorgangsverlauf zeigt währenddessen den aktuellen Schritt. Sie können den Vorgang in dieser Zeit sperren oder beenden.
 
-                Bei „Vor Versand prüfen und bearbeiten“ erhält eine berechtigte Person aus dem festgelegten Personenkreis eine Mitarbeitendenaufgabe. Sie prüft und bearbeitet Betreff und Nachricht und wählt anschließend „E-Mail versenden“. Die Adressen und Anhänge übernimmt Prosuna aus der Konfiguration des Prozesselements. Unvollständige Entwürfe können automatisch gespeichert werden. Für den Versand sind Betreff und Nachricht erforderlich.
+                Bei „Vor Versand prüfen und bearbeiten“ erhält eine berechtigte Person aus dem festgelegten Personenkreis eine Mitarbeitendenaufgabe. Sie prüft und bearbeitet Betreff und Nachricht und wählt anschließend „E-Mail versenden“. Die Adressen und Anhänge übernimmt Prosuna aus der Konfiguration des Prozesselements. Unvollständige Entwürfe können automatisch gespeichert werden. Für den Versand sind Betreff und Nachricht erforderlich. Während dieses Versands können Sie den Vorgang erst sperren oder beenden, wenn der Mailserver geantwortet hat.
 
                 Nach erfolgreicher Übergabe an den Mailserver wird der Vorgang über „E-Mail versendet“ fortgesetzt. Bei einem Fehler bleibt eine bereits zugewiesene Mitarbeitendenaufgabe offen. Bei automatischer Ausführung schlägt die Aufgabe fehl.
 
@@ -254,6 +269,10 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
                 Der E-Mail-Versand muss für die Prosuna-Instanz eingerichtet sein. Ein ausgewählter Anlagensatz muss im Vorgang vorhanden sein und Anlagen enthalten; andernfalls wird der Versand abgebrochen.
 
                 Dieses Element bestätigt die Übergabe an den Mailserver. Ob die E-Mail im Postfach angekommen oder gelesen wurde, prüft es nicht. Ein gemeldeter Versandfehler schließt eine bereits teilweise erfolgte Übermittlung nicht sicher aus.
+
+                Beim automatischen Versand bricht Prosuna die Übergabe an den Mailserver nach zehn Minuten ab. Auch dann und wenn der Vorgangsverlauf „Ergebnis unbekannt“ zeigt, kann die E-Mail bereits versendet worden sein. Prosuna wiederholt den Versand nicht automatisch. Prüfen Sie dies, bevor Sie die Aufgabe erneut ausführen, damit die E-Mail nicht doppelt versendet wird.
+
+                Low-Code-Skripte in der Konfiguration dieses Prozesselements können Daten nur lesen. Führen Sie Änderungen an Anlagensätzen und Datenobjekten sowie HTTP-POST-Anfragen aus Skripten in einem vorherigen Prozesselement aus.
 
                 Hier wählen Sie vollständige Anlagensätze. Einzelne Dateien auswählen, für den Versand umbenennen oder in der Mitarbeitendenaufgabe neue Anhänge hochladen können Sie mit diesem Element derzeit nicht.
                 """;
@@ -414,34 +433,34 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         return sendMail(subject,
                 contentMarkdown,
                 config,
-                context.getThisProcessInstance());
+                context.getThisProcessInstance(),
+                context);
     }
 
     private ProcessNodeExecutionResult initManual(@Nonnull ProcessNodeExecutionInitContext<EMailActionNodeConfig> context,
                                                   @Nonnull EMailActionNodeConfig config) throws ProcessNodeExecutionException {
         var manualContent = requireManualContent(config);
-        var assigneeUserId = assignmentContextAssigneeResolverService
-                .resolveAssignee(
-                        context.getThisNode().getProcessId(),
-                        context.getThisNode().getProcessVersion(),
-                        context.getThisProcessInstance().getId(),
-                        context.getThisNode().getId(),
-                        context.getThisTask().getId(),
-                        context.getThisTask().getPreviousProcessInstanceTaskId(),
-                        context.getThisProcessInstance().getAssignedUserId(),
-                        manualContent.assignmentContext,
-                        List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
-                )
-                .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
-                        "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
-                        StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
-                ));
 
         return ProcessNodeExecutionResultTaskAssigned
-                .of(assigneeUserId)
+                // The instance can have been reassigned since the element started.
+                .of(currentInstance -> assignmentContextAssigneeResolverService
+                        .resolveAssignee(
+                                context.getThisNode().getProcessId(),
+                                context.getThisNode().getProcessVersion(),
+                                currentInstance.getId(),
+                                context.getThisNode().getId(),
+                                context.getThisTask().getId(),
+                                context.getThisTask().getPreviousProcessInstanceTaskId(),
+                                currentInstance.getAssignedUserId(),
+                                manualContent.assignmentContext,
+                                List.of(ProcessPermissionProvider.PROCESS_INSTANCE_EDIT_TASK)
+                        )
+                        .orElseThrow(() -> new ProcessNodeExecutionExceptionInvalidAssignment(
+                                "Für die E-Mail-Aufgabe %s konnte keine berechtigte Person aus dem festgelegten Personenkreis ermittelt werden.",
+                                StringUtils.quote(context.getThisNode().getName() != null ? context.getThisNode().getName() : getName())
+                        )))
                 .setNewDeadlineKey(MESSAGE_DISPATCH_DEADLINE.key())
-                .setRuntimeData(new LinkedHashMap<>(context.getThisTask().getRuntimeData()))
-                .setProcessData(context.getCurrentProcessExecutionData().getProcessData());
+                .setRuntimeData(new LinkedHashMap<>(context.getThisTask().getRuntimeData()));
     }
 
     private static final String STAFF_TASK_SUBJECT_FIELD_ID = "subject";
@@ -524,7 +543,8 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         var res = sendMail(subject,
                 content,
                 config,
-                context.getThisProcessInstance());
+                context.getThisProcessInstance(),
+                null);
 
         return Optional.of(res);
     }
@@ -579,10 +599,12 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         }
     }
 
+    /** @param automatic the execution to send in, or {@code null} within the transaction of the staff member who sends */
     private ProcessNodeExecutionResult sendMail(@Nonnull String subject,
                                                 @Nonnull String contentMarkdown,
                                                 @Nonnull EMailActionNodeConfig config,
-                                                @Nonnull ProcessInstanceEntity processInstance) throws ProcessNodeExecutionException {
+                                                @Nonnull ProcessInstanceEntity processInstance,
+                                                @Nullable ProcessNodeExecutionInitContext<EMailActionNodeConfig> automatic) throws ProcessNodeExecutionException {
         var recipientsStr = StringUtils.toNullableTrimmedString(config.to);
 
         if (recipientsStr == null) {
@@ -633,6 +655,9 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
                 : themeService
                         .retrieve(department.getThemeId())
                         .orElseGet(systemService::retrieveDefaultTheme);
+        if (automatic != null && !attachmentSetDataKeys.isEmpty()) {
+            automatic.reportStep(ProcessTaskExecutionStep.PreparingAttachments);
+        }
         final var mailAttachments = loadMailAttachments(processInstance, attachmentSetDataKeys);
 
         var mailContext = new HashMap<String, Object>();
@@ -644,7 +669,15 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
             mailContext.put("signatureDepartment", signatureDepartment);
         }
 
-        try {
+        var metadata = new HashMap<String, Object>();
+        metadata.put(OUTPUT_NAME_TO, recipients);
+        metadata.put(OUTPUT_NAME_CC, recipientsCc);
+        metadata.put(OUTPUT_NAME_BCC, recipientsBcc);
+        metadata.put(OUTPUT_NAME_REPLY_TO, replyToAddress);
+        metadata.put(OUTPUT_NAME_SUBJECT, subject);
+        metadata.put(OUTPUT_NAME_ATTACHMENT_SET_DATA_KEYS, attachmentSetDataKeys);
+
+        ExternalRequestGuard.Request<Void, Exception> delivery = () -> {
             mailService.sendMail(
                     theme,
                     recipientsStr,
@@ -657,32 +690,83 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
                     mailAttachments.isEmpty() ? Optional.empty() : Optional.of(mailAttachments),
                     new MailSendOptions(signatureDepartment != null, null, null, replyToAddress)
             );
+            return null;
+        };
+        try {
+            if (automatic == null) {
+                delivery.send();
+            } else {
+                automatic.runExternalCall(metadata, ProcessTaskExecutionStep.SendingEmail, SEND_LIMIT, delivery);
+            }
+        } catch (InterruptedException | TimeoutException exception) {
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw deliveryUnknown(exception);
         } catch (MailException exception) {
+            if (wasPartlySent(exception)) {
+                throw new ProcessNodeExecutionExceptionUnknown(
+                        exception,
+                        "Der Mailserver hat die E-Mail nur für einen Teil der Adressen angenommen. Prüfen Sie die Adressen, bevor Sie den Versand wiederholen. Sonst erhalten einige Personen die E-Mail doppelt."
+                ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
+            }
+            if (mayHaveBeenSent(exception)) throw deliveryUnknown(exception);
             throw new ProcessNodeExecutionExceptionUnknown(
                     exception,
                     "Beim Versand der E-Mail ist ein Fehler aufgetreten."
             );
-        } catch (MessagingException | ResponseException | RuntimeException exception) {
+        } catch (ProcessNodeExecutionException exception) {
+            throw exception;
+        } catch (Exception exception) {
             throw new ProcessNodeExecutionExceptionInvalidConfiguration(
                     exception,
                     "Beim Vorbereiten oder Versenden der E-Mail ist ein Fehler aufgetreten."
             );
         }
 
-        var metadata = new HashMap<String, Object>();
-        metadata.put(OUTPUT_NAME_TO, recipients);
-        metadata.put(OUTPUT_NAME_CC, recipientsCc);
-        metadata.put(OUTPUT_NAME_BCC, recipientsBcc);
-        metadata.put(OUTPUT_NAME_REPLY_TO, replyToAddress);
-        metadata.put(OUTPUT_NAME_SUBJECT, subject);
         // Later steps insert the content into templates or pass it on, so it is the Markdown that was written, as for
         // Postfach messages. The HTML is only the mail's rendering of it.
         metadata.put(OUTPUT_NAME_CONTENT, contentMarkdown);
-        metadata.put(OUTPUT_NAME_ATTACHMENT_SET_DATA_KEYS, attachmentSetDataKeys);
 
         return new ProcessNodeExecutionResultTaskCompleted()
                 .setViaPort(PORT_NAME)
                 .setNodeData(metadata);
+    }
+
+    /** With {@code mail.smtp.sendpartial}, the mail server can accept the e-mail although it refuses some addresses. */
+    private static boolean wasPartlySent(@Nonnull MailException exception) {
+        if (!(exception instanceof MailSendException failure)) return false;
+
+        for (Throwable cause : failure.getMessageExceptions()) {
+            // The deepest cause only describes a refused address.
+            for (; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SendFailedException sendFailure
+                        && sendFailure.getValidSentAddresses() != null
+                        && sendFailure.getValidSentAddresses().length > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Once connected, a timeout or a lost connection leaves open whether the mail server has accepted the e-mail. */
+    private static boolean mayHaveBeenSent(@Nonnull MailException exception) {
+        if (!(exception instanceof MailSendException failure)) return false;
+
+        var sendFailures = Arrays.asList(failure.getMessageExceptions());
+        // The server has accepted the e-mail, only closing the connection failed.
+        if (sendFailures.isEmpty()) return failure.getCause() != null;
+        // Spring names the same exception twice if it could not connect at all.
+        if (sendFailures.contains(failure.getCause())) return false;
+        return sendFailures.stream()
+                .map(NestedExceptionUtils::getMostSpecificCause)
+                // The mail client reports a connection closed by the server like a reply, with this text.
+                .anyMatch(cause -> cause instanceof IOException || "[EOF]".equals(cause.getMessage()));
+    }
+
+    @Nonnull
+    private static ProcessNodeExecutionException deliveryUnknown(@Nonnull Exception cause) {
+        return new ProcessNodeExecutionExceptionUnknown(
+                cause,
+                "Der Versand der E-Mail wurde unterbrochen. Die E-Mail kann bereits versendet worden sein. Prüfen Sie dies, bevor Sie den Versand wiederholen."
+        ).setHistoryDetails(ProcessHistoryExecutionNotices.DETAILS);
     }
 
     @Nullable
@@ -757,17 +841,14 @@ public class EMailActionNodeV1 implements ProcessNodeDefinition<EMailActionNodeV
         var mailAttachments = new ArrayList<MailAttachmentBytes>();
         for (var attachmentSetDataKey : attachmentSetDataKeys) {
             for (var attachment : resolveProcessAttachmentsBySetDataKey(processInstance, attachmentSetDataKey)) {
-                try (var attachmentContent = storageService.getDocumentContent(
-                        attachment.getStorageProviderId(),
-                        attachment.getStoragePathFromRoot()
-                )) {
+                try {
                     var contentType = MediaTypeFactory
                             .getMediaType(attachment.getFileName())
                             .orElse(MediaType.APPLICATION_OCTET_STREAM);
                     mailAttachments.add(new MailAttachmentBytes(
                             attachment.getFileName(),
                             contentType,
-                            attachmentContent.readAllBytes()
+                            storageService.readDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot())
                     ));
                 } catch (IOException | ResponseException exception) {
                     throw new ProcessNodeExecutionExceptionInvalidConfiguration(

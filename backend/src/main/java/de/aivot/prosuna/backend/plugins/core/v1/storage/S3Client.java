@@ -20,12 +20,23 @@ import io.minio.messages.DeleteResult;
 import io.minio.messages.Item;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import okhttp3.Call;
+import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
+import okhttp3.Response;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * The client through which the S3 storage provider sends every request. It reports a connection that failed or broke
@@ -41,10 +52,21 @@ import java.util.function.Supplier;
  * connection. {@link #newHttpClient()} therefore records the failure where the request is sent.
  */
 final class S3Client {
+    /** How long each step of removing the parts of a failed upload may take. */
+    private static final int REMOVAL_TIMEOUT_SECONDS = 10;
+
     private final MinioClient client;
+    @Nullable
+    private final OkHttpClient httpClient;
 
     S3Client(@Nonnull MinioClient client) {
+        this(client, null);
+    }
+
+    /** With the HTTP client of the MinIO client, an interruption also ends the request that is waited for. */
+    S3Client(@Nonnull MinioClient client, @Nullable OkHttpClient httpClient) {
         this.client = client;
+        this.httpClient = httpClient;
     }
 
     /**
@@ -52,7 +74,8 @@ final class S3Client {
      * the MinIO client passes through unchanged, so that this client can report the whole failure.
      * <p>
      * One call of the MinIO client can send several requests, for example to look up the region of the bucket first, and
-     * it sends them on threads of its own. The last interceptor checks each of them, also each repetition.
+     * it sends them on threads of its own. The last interceptor checks each of them, also each repetition, and only lets
+     * the removal of uploaded parts pass.
      */
     @Nonnull
     static OkHttpClient newHttpClient() {
@@ -69,7 +92,7 @@ final class S3Client {
                         throw new FailedExchange(new IOException(e));
                     }
                 })
-                .addInterceptor(new GuardedOkHttpInterceptor())
+                .addInterceptor(new Exchanges())
                 .build();
     }
 
@@ -120,15 +143,45 @@ final class S3Client {
         return () -> new Entries<>(() -> client.removeObjects(args));
     }
 
-    private static <T> T send(@Nonnull Request<T> request) throws MinioException {
+    private <T> T send(@Nonnull Request<T> request) throws MinioException {
         try {
-            return request.send();
+            return httpClient == null ? request.send() : sendInterruptibly(httpClient, request);
         } catch (IllegalStateException e) {
             var connectionFailure = asConnectionFailure(e);
             if (connectionFailure == null) {
                 throw e;
             }
             throw connectionFailure;
+        }
+    }
+
+    /**
+     * The MinIO client ignores an interruption while it waits. A file that the caller has given up would still be sent,
+     * for as long as the storage accepts any of it.
+     */
+    private static <T> T sendInterruptibly(@Nonnull OkHttpClient httpClient, @Nonnull Request<T> request) throws MinioException {
+        var answer = new FutureTask<>(request::send);
+        Thread.ofVirtual().name("s3-request").start(answer);
+        try {
+            return answer.get();
+        } catch (InterruptedException e) {
+            for (var interceptor : httpClient.interceptors()) {
+                if (interceptor instanceof Exchanges exchanges) exchanges.giveUp();
+            }
+            // The removal of uploaded parts can have started already.
+            Stream.of(httpClient.dispatcher().queuedCalls(), httpClient.dispatcher().runningCalls())
+                    .flatMap(List::stream)
+                    .filter(call -> !removesParts(call.request()))
+                    .forEach(Call::cancel);
+            Thread.currentThread().interrupt();
+            throw new ConnectionFailedException(new InterruptedIOException("The request was interrupted"));
+        } catch (ExecutionException e) {
+            switch (e.getCause()) {
+                case MinioException failure -> throw failure;
+                case RuntimeException failure -> throw failure;
+                case Error failure -> throw failure;
+                default -> throw new IllegalStateException(e.getCause());
+            }
         }
     }
 
@@ -145,6 +198,59 @@ final class S3Client {
             return new ConnectionFailedException(connectionFailure);
         }
         return null;
+    }
+
+    private static boolean removesParts(@Nonnull okhttp3.Request request) {
+        return request.method().equals("DELETE") && request.url().queryParameter("uploadId") != null;
+    }
+
+    /**
+     * Sends the requests of one client, each checked by the {@link GuardedOkHttpInterceptor}, until the caller gives them
+     * up. The MinIO client reacts to a failed upload of several parts with a request that removes the parts which the
+     * storage has already received. This request is always sent: it only undoes the upload with its ID, and without it
+     * the parts would use space in the bucket although no file refers to them.
+     */
+    private static final class Exchanges implements Interceptor {
+        private final GuardedOkHttpInterceptor guard = new GuardedOkHttpInterceptor();
+        private final Set<Thread> waiting = new HashSet<>();
+        private boolean givenUp;
+
+        @Nonnull
+        @Override
+        public Response intercept(@Nonnull Chain chain) throws IOException {
+            if (removesParts(chain.request())) {
+                // Operators can disable the limits of the client, and the caller can still wait for this request.
+                return chain
+                        .withConnectTimeout(REMOVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .withWriteTimeout(REMOVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .withReadTimeout(REMOVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .proceed(chain.request());
+            }
+            begin();
+            try {
+                return guard.intercept(chain);
+            } finally {
+                end();
+            }
+        }
+
+        private synchronized void begin() throws IOException {
+            if (givenUp) throw new InterruptedIOException("The caller no longer waits for this request");
+            waiting.add(Thread.currentThread());
+        }
+
+        private synchronized void end() {
+            waiting.remove(Thread.currentThread());
+        }
+
+        /**
+         * Within an element, a thread waits for a request of its own, which only the interruption of this thread ends. The
+         * lock keeps the interruption from reaching a thread that already sends the next request.
+         */
+        private synchronized void giveUp() {
+            givenUp = true;
+            waiting.forEach(Thread::interrupt);
+        }
     }
 
     @FunctionalInterface

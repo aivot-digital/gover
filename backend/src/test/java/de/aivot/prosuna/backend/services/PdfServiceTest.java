@@ -1,9 +1,12 @@
 package de.aivot.prosuna.backend.services;
 
+import com.sun.net.httpserver.HttpServer;
 import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
 import de.aivot.prosuna.backend.enums.XBezahldienstPaymentMethod;
 import de.aivot.prosuna.backend.config.services.SystemConfigService;
 import de.aivot.prosuna.backend.core.configs.ProviderNameSystemConfigDefinition;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.core.services.HttpService;
 import de.aivot.prosuna.backend.department.entities.VDepartmentShadowedEntity;
 import de.aivot.prosuna.backend.department.repositories.VDepartmentShadowedRepository;
@@ -55,11 +58,14 @@ import org.springframework.util.MultiValueMap;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -134,6 +140,34 @@ class PdfServiceTest {
         resolvePdfDepartmentMethod = PdfService.class
                 .getDeclaredMethod("resolvePdfDepartment", FormLayoutElement.class, Integer.class);
         resolvePdfDepartmentMethod.setAccessible(true);
+    }
+
+    /** The document can contain case data, so an element must not send it after its task has ended. */
+    @Test
+    void generatePdfFromHtmlSendsNothingAfterTheTaskHasEnded() throws Exception {
+        var received = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            received.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        when(gotenbergConfig.getHost()).thenReturn("127.0.0.1");
+        when(gotenbergConfig.getPort()).thenReturn(String.valueOf(server.getAddress().getPort()));
+        var connection = new HttpServiceProperties();
+        connection.setConnectionTimeoutSeconds(1);
+        connection.setReadTimeoutSeconds(5);
+        ReflectionTestUtils.setField(pdfService, "httpService", new HttpService(connection));
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class,
+                    () -> pdfService.generatePdfFromHtml("<body>Bescheid</body>", null, null));
+        } finally {
+            server.stop(0);
+        }
+
+        assertEquals(0, received.get());
     }
 
     @Test

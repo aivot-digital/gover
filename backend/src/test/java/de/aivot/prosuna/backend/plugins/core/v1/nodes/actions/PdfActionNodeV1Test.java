@@ -3,9 +3,11 @@ package de.aivot.prosuna.backend.plugins.core.v1.nodes.actions;
 import de.aivot.prosuna.backend.asset.entities.AssetEntity;
 import de.aivot.prosuna.backend.asset.services.AssetService;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
+import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.elements.enums.InputModeEvaluationContext;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.DerivedRuntimeElementData;
+import de.aivot.prosuna.backend.elements.models.EffectiveElementValues;
 import de.aivot.prosuna.backend.elements.models.ElementDerivationRequest;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.FileUploadInputElementItem;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.HtmlTemplateInputElementResolver;
@@ -21,11 +23,11 @@ import de.aivot.prosuna.backend.javascript.services.JavascriptEngineFactoryServi
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.nocode.services.NoCodeEvaluationService;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
-import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceTaskEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessNodeEntity;
 import de.aivot.prosuna.backend.process.enums.ProcessInstanceStatus;
+import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessNodeConfigurationValidationPhase;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionIO;
@@ -40,7 +42,6 @@ import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecut
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeConfigurationValidationContext;
 import de.aivot.prosuna.backend.process.repositories.ProcessInstanceHistoryEventRepository;
 import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
-import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentSetService;
 import de.aivot.prosuna.backend.process.services.TemplateRenderService;
 import de.aivot.prosuna.backend.process.utils.ExecutionSummaryMarkdown;
 import de.aivot.prosuna.backend.services.PdfService;
@@ -54,15 +55,18 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,8 +78,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -91,33 +99,28 @@ class PdfActionNodeV1Test {
 
     private PdfService pdfService;
     private ProcessInstanceAttachmentService processInstanceAttachmentService;
-    private ProcessInstanceAttachmentSetService processInstanceAttachmentSetService;
     private AssetService assetService;
     private StorageService storageService;
+    private final HttpServiceProperties httpServiceProperties = new HttpServiceProperties();
     private PdfActionNodeV1 node;
 
     @BeforeEach
     void setUp() throws Exception {
         pdfService = mock(PdfService.class);
         processInstanceAttachmentService = mock(ProcessInstanceAttachmentService.class);
-        processInstanceAttachmentSetService = mock(ProcessInstanceAttachmentSetService.class);
         assetService = mock(AssetService.class);
         storageService = mock(StorageService.class);
 
         when(pdfService.generatePdfFromHtml(anyString(), anyString(), anyString()))
                 .thenReturn("pdf-bytes".getBytes(StandardCharsets.UTF_8));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class)))
+        when(processInstanceAttachmentService.create(any(), any()))
                 .thenAnswer(invocation -> {
-                    var attachment = invocation.getArgument(0, ProcessInstanceAttachmentEntity.class);
+                    var attachment = invocation.getArgument(1, ProcessInstanceAttachmentEntity.class);
                     return attachment
                             .setKey(UUID.randomUUID())
                             .setStorageProviderId(7)
                             .setStoragePathFromRoot("attachments/report.pdf");
                 });
-        when(processInstanceAttachmentSetService.create(any(ProcessInstanceAttachmentSetEntity.class)))
-                .thenAnswer(invocation -> invocation
-                        .getArgument(0, ProcessInstanceAttachmentSetEntity.class)
-                        .setId(321));
 
         node = createNode(new TemplateRenderService(new JavascriptEngineFactoryService(List.of())));
     }
@@ -164,8 +167,8 @@ class PdfActionNodeV1Test {
 
         var savedName = baseName + savedSuffix;
         assertEquals(savedName, result.getNodeData().get("fileName"));
-        verify(processInstanceAttachmentSetService).create(argThat(set -> savedName.equals(set.getName())));
-        verify(processInstanceAttachmentService).create(argThat(attachment -> savedName.equals(attachment.getFileName())));
+        verify(processInstanceAttachmentService).create(argThat(set -> savedName.equals(set.getName())),
+                argThat(attachment -> savedName.equals(attachment.getFileName())));
     }
 
     @ParameterizedTest
@@ -180,7 +183,7 @@ class PdfActionNodeV1Test {
                 () -> node.init(context(configuration, new ProcessExecutionData())));
 
         assertEquals(FILE_NAME_TOO_LONG, exception.getMessage());
-        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(pdfService, processInstanceAttachmentService);
     }
 
     @Test
@@ -217,7 +220,7 @@ class PdfActionNodeV1Test {
         var exception = assertThrows(ProcessNodeExecutionExceptionInvalidConfiguration.class,
                 () -> node.init(context(runtimeConfig, processData)));
         assertEquals(FILE_NAME_TOO_LONG, exception.getMessage());
-        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(pdfService, processInstanceAttachmentService);
     }
 
     @Test
@@ -270,7 +273,7 @@ class PdfActionNodeV1Test {
 
         assertInstanceOf(IllegalArgumentException.class, exception.getCause());
         assertTrue(exception.getMessage().contains("Prüfen Sie die Vorlagenausdrücke."));
-        verifyNoInteractions(pdfService, processInstanceAttachmentSetService, processInstanceAttachmentService);
+        verifyNoInteractions(pdfService, processInstanceAttachmentService);
     }
 
     @Test
@@ -313,6 +316,50 @@ class PdfActionNodeV1Test {
         verify(pdfService, never()).generatePdfFromHtml(anyString(), anyString(), anyString());
     }
 
+    /** The attachment does not exist yet if the conversion fails or is interrupted. */
+    @Test
+    void init_RecordsTheFileBeforeTheConversionAndReportsBothSteps() throws Exception {
+        var events = new CopyOnWriteArrayList<Object>();
+        doAnswer(call -> {
+            events.add("store");
+            return call.<ProcessInstanceAttachmentEntity>getArgument(1).setKey(UUID.randomUUID()).setStorageProviderId(1).setStoragePathFromRoot("/report.pdf");
+        }).when(processInstanceAttachmentService).create(any(), any());
+        when(pdfService.generatePdfFromHtml(anyString(), anyString(), anyString())).thenAnswer(call -> {
+            events.add("convert");
+            return new byte[1];
+        });
+
+        node.init(new ProcessNodeExecutionInitContext<>(logger(), processNode(), processInstance(), task(), null,
+                new ProcessExecutionData(), codeConfiguration("<html><body>Dokument</body></html>"), new EffectiveElementValues(),
+                (nodeData, call) -> {
+                    events.add(nodeData);
+                    call.run();
+                },
+                (step, current, total) -> events.add(step)));
+
+        assertTrue(node.runsOutsideTransaction());
+        assertEquals(Map.of("fileName", "report.pdf", "mimeType", "application/pdf"), events.getFirst());
+        // The call runs on a thread of its own, so it can start before or after the report.
+        assertEquals(Set.of(ProcessTaskExecutionStep.CreatingDocument, "convert"), Set.copyOf(events.subList(1, 3)));
+        assertEquals(List.of(ProcessTaskExecutionStep.StoringAttachments, "store"), events.subList(3, events.size()));
+    }
+
+    /** The client also limits its requests, unless the read timeout is 0. The limit must not end them earlier. */
+    @ParameterizedTest
+    @CsvSource({"2, 60, PT1M12S", "2, 0, P1DT12S"})
+    void init_FailsWithoutAnAttachmentIfTheLimitExpires(long connectionTimeout, long readTimeout, Duration limit) throws Exception {
+        httpServiceProperties.setConnectionTimeoutSeconds(connectionTimeout);
+        httpServiceProperties.setReadTimeoutSeconds(readTimeout);
+        var context = spy(context("<html><body>Dokument</body></html>"));
+        doThrow(new TimeoutException()).when(context).runExternalCall(any(), any(), any(), any());
+
+        var exception = assertThrows(ProcessNodeExecutionExceptionUnknown.class, () -> node.init(context));
+
+        verify(context).runExternalCall(any(), any(), eq(limit), any());
+        assertEquals("Die PDF-Erstellung wurde unterbrochen.", exception.getMessage());
+        verify(processInstanceAttachmentService, never()).create(any(), any());
+    }
+
     @Test
     void init_RendererFailureKeepsItsCauseWithoutExposingInternalDetails() throws Exception {
         var cause = new IOException("Gotenberg internal host rejected 100% of content");
@@ -323,13 +370,13 @@ class PdfActionNodeV1Test {
 
         assertEquals("Das PDF-Dokument konnte nicht erstellt werden.", exception.getMessage());
         assertSame(cause, exception.getCause());
-        verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
+        verify(processInstanceAttachmentService, never()).create(any(), any());
     }
 
     @Test
     void init_AttachmentFailureKeepsItsCauseWithoutExposingStorageDetails() throws Exception {
         var cause = ResponseException.internalServerError("internal storage path 100%", new IOException("storage unavailable"));
-        when(processInstanceAttachmentService.create(any(ProcessInstanceAttachmentEntity.class))).thenThrow(cause);
+        doThrow(cause).when(processInstanceAttachmentService).create(any(), any());
 
         var exception = assertThrows(ProcessNodeExecutionExceptionIO.class,
                 () -> node.init(context("<html><body>Dokument</body></html>")));
@@ -350,7 +397,7 @@ class PdfActionNodeV1Test {
             assertEquals("Die PDF-Erstellung wurde unterbrochen.", exception.getMessage());
             assertSame(cause, exception.getCause());
             assertTrue(Thread.currentThread().isInterrupted());
-            verify(processInstanceAttachmentService, never()).create(any(ProcessInstanceAttachmentEntity.class));
+            verify(processInstanceAttachmentService, never()).create(any(), any());
         } finally {
             Thread.interrupted();
         }
@@ -371,8 +418,8 @@ class PdfActionNodeV1Test {
                         .setStorageProviderId(11)
                         .setStoragePathFromRoot("templates/standardbrief.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/standardbrief.html"))
-                .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/standardbrief.html"))
+                .thenReturn(html.getBytes(StandardCharsets.UTF_8));
 
         var result = assertInstanceOf(ProcessNodeExecutionResultTaskCompleted.class, node.init(assetContext(assetKey)));
 
@@ -389,11 +436,11 @@ class PdfActionNodeV1Test {
                 "templateSourceSha256", DigestUtils.sha256Hex(html)
         )), result.getRuntimeData());
         verify(assetService).retrieve(assetKey);
-        verify(storageService).getDocumentContent(11, "templates/standardbrief.html");
+        verify(storageService).readDocument(11, "templates/standardbrief.html");
     }
 
     @Test
-    void passesThroughProcessDataAndRecordsOnlyTheSourceOfAnInlineTemplate() throws Exception {
+    void leavesProcessDataToThePlatformAndRecordsOnlyTheSourceOfAnInlineTemplate() throws Exception {
         var html = "<p>Grüße {{ $.person }} {{ $$.caseNumber }} {{ _.pruefung.result }}</p>";
         var configuration = codeConfiguration(html);
         configuration.contentHtmlSource = null;
@@ -405,7 +452,7 @@ class PdfActionNodeV1Test {
         var result = node.init(context(configuration, data));
 
         verify(pdfService).generatePdfFromHtml("<p>Grüße Lina DAV-42 Bestätigt</p>", "", "");
-        assertEquals(Map.of("person", "Lina"), result.getProcessData());
+        assertNull(result.getProcessData());
         assertEquals(ExecutionSummaryMarkdown.withMetadata(null, Map.of(
                 "templateSource", PdfActionNodeV1Config.CONTENT_HTML_SOURCE_FIELD_OPTION_CODE,
                 "templateSourceSha256", DigestUtils.sha256Hex(html)
@@ -439,8 +486,8 @@ class PdfActionNodeV1Test {
         when(assetService.retrieve(assetKey)).thenReturn(Optional.of(
                 new AssetEntity().setKey(assetKey).setStorageProviderId(11).setStoragePathFromRoot("templates/test.html")
         ));
-        when(storageService.getDocumentContent(11, "templates/test.html"))
-                .thenReturn(new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(11, "templates/test.html"))
+                .thenReturn(html.getBytes(StandardCharsets.UTF_8));
         var configuration = assetConfiguration(assetKey);
         configuration.contentHtmlTemplate.setSlots(Map.of("text", "{{ $.input }}", "richtext", "{{ $.input }}"));
         var data = new ProcessExecutionData()
@@ -559,8 +606,8 @@ class PdfActionNodeV1Test {
                 pdfService,
                 templateRenderService,
                 processInstanceAttachmentService,
-                processInstanceAttachmentSetService,
-                htmlTemplateInputElementResolver
+                htmlTemplateInputElementResolver,
+                httpServiceProperties
         );
     }
 

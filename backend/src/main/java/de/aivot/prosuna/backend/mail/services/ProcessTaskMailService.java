@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.mail.services;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.department.services.DepartmentService;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.mail.enums.MailTemplate;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +61,21 @@ public class ProcessTaskMailService {
                              @Nonnull ProcessNodeEntity currentNode,
                              @Nonnull ProcessNodeDefinition provider,
                              boolean isReassignment) throws MessagingException, IOException, ResponseException {
+        sendAssigned(triggeringUser, assignedUser, processInstance, processInstanceTask, currentNode, provider, isReassignment, new HashSet<>());
+    }
+
+    /**
+     * @param handledUserIds the people who are left out because an earlier call has already sent or tried to send them
+     *                       this notice. This call adds the others, except for those whose notice was refused.
+     */
+    public void sendAssigned(@Nullable UserEntity triggeringUser,
+                             @Nonnull UserEntity assignedUser,
+                             @Nonnull ProcessInstanceEntity processInstance,
+                             @Nonnull ProcessInstanceTaskEntity processInstanceTask,
+                             @Nonnull ProcessNodeEntity currentNode,
+                             @Nonnull ProcessNodeDefinition provider,
+                             boolean isReassignment,
+                             @Nonnull Set<String> handledUserIds) throws MessagingException, IOException, ResponseException {
         ProcessEntity process = processService
                 .retrieve(processInstanceTask.getProcessId())
                 .orElseThrow(() -> new MessagingException("Process with id " + processInstanceTask.getProcessId() + " not found"));
@@ -109,12 +126,15 @@ public class ProcessTaskMailService {
                 : " wurde in Prosuna eine Aufgabe zur Bearbeitung zugewiesen. ") + deputyNotice(assignedUser);
         // A failed mail to the assignee still reaches the caller, but must not keep the deputies from their copies.
         try {
-            if (!isTriggeringUser(triggeringUser, assignedUser)) {
+            if (!isTriggeringUser(triggeringUser, assignedUser) && handledUserIds.add(assignedUser.getId())) {
                 mailService.sendMailToUser(theme, assignedUser.getId(), subjectPrefix + title, MailTemplate.ProcessTaskAssigned, mailData);
             }
+        } catch (ExternalRequestGuard.RefusedException exception) {
+            handledUserIds.remove(assignedUser.getId());
+            throw exception;
         } finally {
             sendToDeputies(triggeringUser, assignedUser, theme, subjectPrefix + deputyTitle, MailTemplate.ProcessTaskAssigned,
-                    mailData, Map.of("title", deputyTitle, "assignmentIntro", deputyIntro));
+                    mailData, Map.of("title", deputyTitle, "assignmentIntro", deputyIntro), handledUserIds);
         }
     }
 
@@ -159,7 +179,7 @@ public class ProcessTaskMailService {
             }
         } finally {
             sendToDeputies(triggeringUser, previouslyAssignedUser, theme, subjectPrefix + deputyTitle, MailTemplate.ProcessTaskUnassigned,
-                    mailData, Map.of("title", deputyTitle, "intro", deputyIntro));
+                    mailData, Map.of("title", deputyTitle, "intro", deputyIntro), new HashSet<>());
         }
     }
 
@@ -187,17 +207,22 @@ public class ProcessTaskMailService {
                                 @Nonnull String subject,
                                 @Nonnull MailTemplate template,
                                 @Nonnull Map<String, Object> mailData,
-                                @Nonnull Map<String, Object> deputyData) {
+                                @Nonnull Map<String, Object> deputyData,
+                                @Nonnull Set<String> handledUserIds) {
         var deputies = deputyService.findActiveDeputies(Set.of(representedUser.getId()))
                 .getOrDefault(representedUser.getId(), List.of());
         for (var deputy : deputies) {
-            if (isTriggeringUser(triggeringUser, deputy)) {
+            if (isTriggeringUser(triggeringUser, deputy) || !handledUserIds.add(deputy.getId())) {
                 continue;
             }
             var data = new HashMap<>(mailData);
             data.putAll(deputyData);
             try {
                 mailService.sendMailToUser(theme, deputy, subject, template, data);
+            } catch (ExternalRequestGuard.RefusedException exception) {
+                // The notice is outdated for all of them. That is no failure and must not replace the one of the assignee's mail.
+                handledUserIds.remove(deputy.getId());
+                return;
             } catch (Exception exception) {
                 logger.warn("Could not send the deputy notification {} to user {}.", template.getKey(), deputy.getId(), exception);
             }

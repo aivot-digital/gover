@@ -118,7 +118,7 @@ class TextFileAttachmentWriter {
 
             @Override
             public void afterCompletion(int status) {
-                if (status == STATUS_ROLLED_BACK && attachment.getStoragePathFromRoot() != null) {
+                if (status == STATUS_ROLLED_BACK && attachment.getStoredFile() != null) {
                     deleteRolledBackFile(attachment);
                 }
             }
@@ -129,7 +129,7 @@ class TextFileAttachmentWriter {
         try {
             rollbackCleanup.executeWithoutResult(status -> {
                 try {
-                    storage.deleteDocument(attachment.getStorageProviderId(), attachment.getStoragePathFromRoot());
+                    storage.deleteDocument(attachment.getStoredFile());
                 } catch (ResponseException e) {
                     throw new IllegalStateException(e);
                 }

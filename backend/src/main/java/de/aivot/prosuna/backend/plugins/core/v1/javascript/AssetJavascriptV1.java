@@ -93,9 +93,7 @@ public class AssetJavascriptV1 implements JavascriptFunctionProvider {
 
         byte[] assetBytes;
         try {
-            var is = storageService
-                    .getDocumentContent(assetObj.getStorageProviderId(), assetObj.getStoragePathFromRoot());
-            assetBytes = is.readAllBytes();
+            assetBytes = storageService.readDocument(assetObj.getStorageProviderId(), assetObj.getStoragePathFromRoot());
         } catch (Exception e) {
             throw new IOException(e);
         }

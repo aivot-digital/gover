@@ -13,8 +13,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public class ProcessNodeExecutionLogger {
@@ -153,6 +155,21 @@ public class ProcessNodeExecutionLogger {
         return repository.existsByProcessInstanceTaskIdAndTitle(processInstanceTaskId, title);
     }
 
+    /** The last event of this task so far, to find out with {@link #eventsAfter} what has happened since. */
+    @Nullable
+    public Long latestEventId() {
+        return repository.findFirstByProcessInstanceTaskIdOrderByIdDesc(processInstanceTaskId)
+                .map(ProcessInstanceEventEntity::getId)
+                .orElse(null);
+    }
+
+    /** The events of this task with one of these titles that were recorded after the given one. */
+    @Nonnull
+    public List<ProcessInstanceEventEntity> eventsAfter(@Nullable Long eventId, @Nonnull Collection<String> titles) {
+        return eventId == null ? List.of()
+                : repository.findAllByProcessInstanceTaskIdAndIdGreaterThanAndTitleIn(processInstanceTaskId, eventId, titles);
+    }
+
     public void logException(@Nonnull ProcessNodeExecutionException exception) {
         if (exception.isAlreadyLogged()) {
             return;
@@ -171,17 +188,32 @@ public class ProcessNodeExecutionLogger {
         logExceptionInternal(exception);
     }
 
+    /**
+     * The latest error of a task is shown as its reason, and a notification can still fail after the task has. For a
+     * task this is therefore only a warning.
+     */
+    public void logNotificationFailure(@Nonnull ProcessNodeExecutionException exception) {
+        logExceptionInternal(exception, processInstanceTaskId == null ? ProcessNodeExecutionLogLevel.Error : ProcessNodeExecutionLogLevel.Warn,
+                true, "E-Mail-Benachrichtigung nicht versendet");
+    }
+
     private void logExceptionInternal(@Nonnull Exception exception) {
+        logExceptionInternal(exception, ProcessNodeExecutionLogLevel.Error, false, "Prozessausführungsfehler");
+    }
+
+    private void logExceptionInternal(@Nonnull Exception exception, @Nonnull ProcessNodeExecutionLogLevel level,
+                                      boolean isHistoryRelevant, @Nonnull String title) {
         logger
                 .atError()
                 .setMessage(exception.getMessage())
                 .setCause(exception)
                 .log();
 
-        saveExceptionEvent(exception);
+        saveExceptionEvent(exception, level, isHistoryRelevant, title);
     }
 
-    private void saveExceptionEvent(@Nonnull Exception exception) {
+    private void saveExceptionEvent(@Nonnull Exception exception, @Nonnull ProcessNodeExecutionLogLevel level,
+                                    boolean isHistoryRelevant, @Nonnull String title) {
         var message = exception.getMessage();
         var details = new HashMap<String, Object>();
         if (exception instanceof ProcessNodeExecutionException processException) {
@@ -201,12 +233,17 @@ public class ProcessNodeExecutionLogger {
         }
 
         saveEvent(
-                ProcessNodeExecutionLogLevel.Error,
+                level,
                 true,
                 true,
-                "Prozessausführungsfehler",
+                isHistoryRelevant,
+                title,
                 message == null ? exception.getClass().getSimpleName() : message,
-                details
+                details,
+                Instant.now(),
+                null,
+                null,
+                null
         );
     }
 

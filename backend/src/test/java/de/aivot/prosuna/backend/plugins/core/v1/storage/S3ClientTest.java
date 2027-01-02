@@ -18,15 +18,19 @@ import io.minio.errors.MinioException;
 import io.minio.messages.DeleteRequest;
 import io.minio.messages.ErrorResponse;
 import io.minio.messages.Item;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SSLHandshakeException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -40,6 +44,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
@@ -290,6 +298,115 @@ class S3ClientTest {
 
                 assertInstanceOf(expected.getValue(), exception.getCause());
             }
+        }
+    }
+
+    /** The library ignores the interruption, so the file would be sent for as long as the storage accepts any of it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInterruptionEndsAnUploadThatTheStorageDoesNotRead(boolean insideElement) throws Exception {
+        OkHttpClient httpClient;
+        try (var ignored = insideElement ? ExternalRequestGuard.startWith(request -> {
+            request.run();
+            return true;
+        }) : null) {
+            httpClient = S3Client.newHttpClient();
+        }
+        var connected = new CountDownLatch(1);
+        var givenUp = new CountDownLatch(1);
+        var disconnected = new CountDownLatch(1);
+        try (var storage = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = storage.accept()) {
+                    connected.countDown();
+                    givenUp.await();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException | InterruptedException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getLocalPort())
+                    .credentials("access-key", "secret-key").region("us-east-1").httpClient(httpClient).build(), httpClient);
+            var upload = new FutureTask<>(() -> assertThrows(S3Client.ConnectionFailedException.class,
+                    () -> client.putObject(PutObjectArgs.builder().bucket(BUCKET).object("object")
+                            .stream(new ByteArrayInputStream(new byte[9 * 1024 * 1024]), -1L, 10L * 1024 * 1024).build())));
+            var uploading = Thread.ofVirtual().start(upload);
+            assertTrue(connected.await(10, TimeUnit.SECONDS));
+
+            uploading.interrupt();
+
+            assertInstanceOf(InterruptedIOException.class, upload.get(10, TimeUnit.SECONDS).getCause());
+            givenUp.countDown();
+            assertTrue(disconnected.await(10, TimeUnit.SECONDS));
+        }
+    }
+
+    /** Without this request, the parts that the storage has already received would remain there and use space. */
+    @ParameterizedTest
+    @CsvSource({"true, true", "false, true", "false, false"})
+    void removesThePartsOfAnUploadThatWasGivenUp(boolean taskEnded, boolean insideElement) throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var uploading = new CountDownLatch(1);
+        var ended = new AtomicBoolean();
+        var aborted = new CountDownLatch(1);
+        var storage = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        storage.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        storage.createContext("/", exchange -> {
+            received.add(exchange.getRequestMethod() + " " + Stream.of(exchange.getRequestURI().getQuery().split("&")).sorted().toList());
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            switch (exchange.getRequestMethod()) {
+                case "POST" -> {
+                    var body = ("<InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>bucket</Bucket>"
+                            + "<Key>object</Key><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>").getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                case "PUT" -> {
+                    uploading.countDown();
+                    if (taskEnded) {
+                        ended.set(true);
+                    } else {
+                        try {
+                            aborted.await();
+                        } catch (InterruptedException exception) {
+                            throw new IOException(exception);
+                        }
+                    }
+                    exchange.getResponseHeaders().add("ETag", "\"part\"");
+                    exchange.sendResponseHeaders(200, -1);
+                }
+                default -> {
+                    exchange.sendResponseHeaders(204, -1);
+                    aborted.countDown();
+                }
+            }
+            exchange.close();
+        });
+        storage.start();
+        OkHttpClient httpClient;
+        try (var ignored = insideElement ? ExternalRequestGuard.startWith(request -> {
+            if (ended.get()) return false;
+            request.run();
+            return true;
+        }) : null) {
+            httpClient = S3Client.newHttpClient();
+        }
+        try {
+            var client = new S3Client(MinioClient.builder().endpoint("http://127.0.0.1:" + storage.getAddress().getPort())
+                    .credentials("access-key", "secret-key").region("us-east-1").httpClient(httpClient).build(), httpClient);
+            var upload = new FutureTask<>(() -> assertThrows(Exception.class, () -> client.putObject(PutObjectArgs.builder()
+                    .bucket(BUCKET).object("object").stream(new ByteArrayInputStream(new byte[11 * 1024 * 1024]), -1L, 10L * 1024 * 1024).build())));
+            var thread = Thread.ofVirtual().start(upload);
+            assertTrue(uploading.await(10, TimeUnit.SECONDS));
+            if (!taskEnded) thread.interrupt();
+
+            upload.get(10, TimeUnit.SECONDS);
+            assertTrue(aborted.await(10, TimeUnit.SECONDS), () -> "The parts remain after " + received);
+            assertEquals(List.of("POST [uploads=]", "PUT [partNumber=1, uploadId=upload-1]", "DELETE [uploadId=upload-1]"), received);
+        } finally {
+            aborted.countDown();
+            storage.stop(0);
         }
     }
 

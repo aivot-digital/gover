@@ -2,6 +2,7 @@ package de.aivot.prosuna.backend.mail.services;
 
 import de.aivot.prosuna.backend.asset.entities.VStorageIndexItemWithAssetEntity;
 import de.aivot.prosuna.backend.asset.repositories.VStorageIndexItemWithAssetRepository;
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -67,6 +69,22 @@ class MailLogoServiceTest {
         assertTrue(centerColor.getRed() >= 250);
         assertTrue(centerColor.getGreen() >= 195 && centerColor.getGreen() <= 205);
         assertTrue(centerColor.getBlue() <= 5);
+    }
+
+    /** The next e-mail of another task still needs the logo. */
+    @Test
+    void createSenderLogoDoesNotRememberAReadThatWasRefusedForAnEndedTask() throws Exception {
+        var image = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB), "png", image);
+        var fixture = createFixture("image/png", image.toByteArray());
+        var reads = fixture.storageService();
+        doAnswer(call -> ExternalRequestGuard.dispatch(() -> new ByteArrayInputStream(image.toByteArray()))).when(reads).getDocumentContent(1, "/appearance/logo");
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> false)) {
+            assertThrows(ExternalRequestGuard.RefusedException.class, () -> fixture.service().createSenderLogo(fixture.assetKey()));
+        }
+
+        assertTrue(fixture.service().createSenderLogo(fixture.assetKey()).isPresent());
     }
 
     @Test

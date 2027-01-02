@@ -332,6 +332,20 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
     void deleteFolder(@Nonnull T config, @Nonnull String pathFromRoot) throws StorageException;
 
     /**
+     * Ermittelt den Pfad, unter dem {@link #storeDocument} ein Dokument tatsächlich ablegt. Speicheranbieter, die Dateinamen beim Speichern anpassen, müssen diese Methode
+     * überschreiben. Der Pfad wird schon vor dem Speichern benötigt: Er wird festgehalten, damit Mitarbeitende die Datei nach einer Unterbrechung finden, und er ordnet
+     * gleichzeitige Uploads demselben Indexeintrag zu.
+     *
+     * @param pathFromRoot Der normalisierte Pfad, der an {@link #storeDocument} übergeben wird.
+     * @return Der Pfad, den das von {@link #storeDocument} zurückgegebene Dokument haben wird.
+     * @throws StorageException Wird geworfen, wenn das Speichersystem den Pfad nicht aufnehmen kann, z. B. weil ein Name zu lang ist.
+     */
+    @Nonnull
+    default String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
+        return pathFromRoot;
+    }
+
+    /**
      * Speichert ein Dokument im Speicheranbieter an dem angegebenen Pfad. Der Pfad ist relativ zum Stammverzeichnis des Speicheranbieters und muss mit einem Schrägstrich ("/")
      * beginnen. Beispielsweise würde der Pfad {@code "/ordner1/dokument.pdf"} ein neues Dokument namens "dokument.pdf" innerhalb von "ordner1" erstellen oder aktualisieren.
      * <p>
@@ -343,6 +357,9 @@ public interface StorageProviderDefinition<T> extends PluginComponent {
      * Nicht existierende Ordnerstrukturen sollten <u>nicht</u> unterstützt werden, d.h. wenn der Pfad {@code "/ordner1/ordner2/dokument.pdf"} angegeben wird, sollte zuerst
      * überprüft werden, ob "ordner1/ordner2" existiert, und wenn nicht, sollte eine {@link StorageException} mit einer aussagekräftigen Fehlermeldung geworfen werden, die klar
      * angibt, dass der übergeordnete Ordner "ordner1/ordner2" nicht existiert. Wenn "ordner1/ordner2" existiert, sollte dann "dokument.pdf" erstellt oder aktualisiert werden.
+     * <p>
+     * Dauert das Speichern zu lange, wird der aufrufende Thread unterbrochen. Die Implementierung muss dann die Verbindung schließen und, soweit möglich, unvollständige Dateien
+     * entfernen.
      *
      * @param config       Die Konfigurationsdaten für die Verbindung zum Speichersystem, die benötigt werden, um das Dokument zu speichern und darauf zuzugreifen.
      * @param pathFromRoot Der Pfad, relativ zum Stammverzeichnis des Speicheranbieters, an dem das Dokument erstellt oder aktualisiert werden soll. Der Pfad muss mit einem

@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.process.controllers;
 
+import de.aivot.prosuna.backend.javascript.exceptions.ScriptChangeRejectedException;
 import de.aivot.prosuna.backend.process.services.ProcessTaskExecutionService;
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
 import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
@@ -29,6 +30,7 @@ import de.aivot.prosuna.backend.process.models.TaskViewEvent;
 import de.aivot.prosuna.backend.process.models.executionResult.ProcessNodeExecutionResult;
 import de.aivot.prosuna.backend.process.models.processContext.ProcessNodeExecutionContextUIStaff;
 import de.aivot.prosuna.backend.process.services.*;
+import de.aivot.prosuna.backend.process.utils.ProcessHistoryExecutionNotices;
 import de.aivot.prosuna.backend.process.workers.ProcessNodeExecutionResultHandler;
 import de.aivot.prosuna.backend.user.entities.UserEntity;
 import de.aivot.prosuna.backend.user.services.UserService;
@@ -45,6 +47,8 @@ import tools.jackson.core.JacksonException;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -286,6 +290,13 @@ public class StaffProcessInstanceTaskViewController {
             throw e;
         } catch (Exception e) {
             afterRollback.set(() -> logger.logException(e));
+            // The task stays open, so staff must know before the next attempt that the external action may have taken place.
+            if (e instanceof ProcessNodeExecutionException failure && ProcessHistoryExecutionNotices.isNotice(failure.getHistoryDetails())) {
+                throw ResponseException.conflictWithDetails(
+                        Objects.requireNonNullElse(failure.getHistoryMessage(), failure.getMessage()),
+                        Map.of("reason", "check_before_repetition")
+                );
+            }
             throw ResponseException.internalServerError(e);
         }
 
@@ -467,7 +478,10 @@ public class StaffProcessInstanceTaskViewController {
                 processExecutionData, task
         );
         if (cfgRes.derivedRuntimeElementData().hasAnyError()) {
-            throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden.");
+            // Other errors can contain process data or internals.
+            var reason = cfgRes.derivedRuntimeElementData().hasError(ScriptChangeRejectedException.MESSAGE)
+                    ? " " + ScriptChangeRejectedException.MESSAGE : "";
+            throw ResponseException.internalServerError("Die dynamische Konfiguration des Prozesselements konnte nicht aufgelöst werden." + reason);
         }
 
         return new TaskViewData<>(

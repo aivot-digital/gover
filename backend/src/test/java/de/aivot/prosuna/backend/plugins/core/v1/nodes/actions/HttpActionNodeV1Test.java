@@ -85,7 +85,6 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.core.JacksonException;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -1569,8 +1568,8 @@ class HttpActionNodeV1Test {
         var path = "attachments/" + fileName;
         when(processInstanceAttachmentService.findAllByAttachmentSetId(setId))
                 .thenReturn(List.of(new ProcessInstanceAttachmentEntity().setFileName(fileName).setStorageProviderId(1).setStoragePathFromRoot(path)));
-        when(storageService.getDocumentContent(1, path))
-                .thenAnswer(invocation -> new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
+        when(storageService.readDocument(1, path))
+                .thenReturn(content.getBytes(StandardCharsets.UTF_8));
     }
 
     private HttpActionNodeV1Config certificateConfig(byte[] certificate, String secretKey) throws Exception {

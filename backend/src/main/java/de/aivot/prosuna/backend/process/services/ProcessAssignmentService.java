@@ -43,6 +43,8 @@ import static de.aivot.prosuna.backend.process.permissions.ProcessInstancePermis
 
 @Service
 public class ProcessAssignmentService {
+    /** Title of the event for every change of a task's assignment by staff. */
+    public static final String TASK_ASSIGNMENT_CHANGED_TITLE = "Zuweisung der Aufgabe geändert";
     private static final List<String> INSTANCE_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ);
     private static final List<String> TASK_ASSIGNMENT_PERMISSIONS = List.of(PROCESS_INSTANCE_READ, PROCESS_INSTANCE_EDIT_TASK);
     private final PermissionService permissions;
@@ -325,7 +327,7 @@ public class ProcessAssignmentService {
                         assignedUserId,
                         null,
                         null,
-                        "Zuweisung der Aufgabe geändert",
+                        TASK_ASSIGNMENT_CHANGED_TITLE,
                         ProcessHistoryInterventions.details(),
                         message
                 );
@@ -353,7 +355,7 @@ public class ProcessAssignmentService {
             try {
                 instanceMails.sendAssigned(actor, assignedUser, instance, previousUser != null);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über einen zugewiesenen Vorgang konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -367,7 +369,7 @@ public class ProcessAssignmentService {
             try {
                 instanceMails.sendUnassigned(actor, previousUser, instance, assignedUser != null);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Vorgangszuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(
@@ -393,7 +395,7 @@ public class ProcessAssignmentService {
         var node = nodes.findById(task.getProcessNodeId()).orElse(null);
         var nodeDefinition = node != null ? nodeDefinitions.getProcessNodeDefinition(node).orElse(null) : null;
         if (instance == null || node == null || nodeDefinition == null) {
-            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                     "Die E-Mail-Benachrichtigung über eine zugewiesene Aufgabe konnte nicht versendet werden, weil das Prozesselement der Aufgabe nicht geladen werden konnte."
             ));
             return;
@@ -402,7 +404,7 @@ public class ProcessAssignmentService {
         try {
             taskMails.sendAssigned(actor, assignedUser, instance, task, node, nodeDefinition, previousUser != null);
         } catch (Exception e) {
-            logger.logException(new ProcessNodeExecutionExceptionUnknown(
+            logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                     e,
                     "Die E-Mail-Benachrichtigung für eine zugewiesene Aufgabe konnte nicht versendet werden."
             ).setHistoryMessage(
@@ -415,7 +417,7 @@ public class ProcessAssignmentService {
             try {
                 taskMails.sendUnassigned(actor, previousUser, instance, task, node, nodeDefinition);
             } catch (Exception e) {
-                logger.logException(new ProcessNodeExecutionExceptionUnknown(
+                logger.logNotificationFailure(new ProcessNodeExecutionExceptionUnknown(
                         e,
                         "Die E-Mail-Benachrichtigung über das Ende einer Aufgabenzuweisung konnte nicht versendet werden."
                 ).setHistoryMessage(

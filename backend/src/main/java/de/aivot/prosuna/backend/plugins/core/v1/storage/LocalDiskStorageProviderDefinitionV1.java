@@ -1,5 +1,6 @@
 package de.aivot.prosuna.backend.plugins.core.v1.storage;
 
+import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.elements.annotations.ElementPOJOBindingProperty;
 import de.aivot.prosuna.backend.elements.annotations.InputElementPOJOBinding;
 import de.aivot.prosuna.backend.elements.annotations.LayoutElementPOJOBinding;
@@ -19,6 +20,7 @@ import de.aivot.prosuna.backend.storage.models.StorageItem;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
+import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
 import de.aivot.prosuna.backend.utils.StringUtils;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -26,14 +28,19 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedList;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 @Component
 public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefinition<LocalDiskStorageProviderDefinitionV1.Config> {
+    /** Names of unfinished uploads. Folders do not list them, as a synchronization would add them to the index. */
+    private static final String PARTIAL_UPLOAD_PREFIX = ".upload-";
+
     private final LocalDiskStorageProviderDefinitionPropertiesV1 properties;
     private final StorageProviderRepository storageProviderRepository;
 
@@ -286,7 +293,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var folderToCreatePathReal = getSecurePath(config.getRealRootPath(), pathFromRoot);
 
         try {
-            Files.createDirectories(folderToCreatePathReal);
+            ExternalRequestGuard.dispatch(() -> Files.createDirectories(folderToCreatePathReal));
             return withFileAttributes(new StorageFolder(
                     toSuffixWithSlash(toPrefixWithSlash(pathFromRoot)),
                     folderToCreatePathReal.getFileName().toString(),
@@ -352,7 +359,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
                 if (Files.isDirectory(childPathReal)) {
                     var subfolder = retrieveFolderRecursive(rootPathReal, childPathReal, pathFromRootToChild);
                     folderObject.addSubfolder(subfolder);
-                } else if (Files.isRegularFile(childPathReal)) {
+                } else if (Files.isRegularFile(childPathReal) && !filename.startsWith(PARTIAL_UPLOAD_PREFIX)) {
                     var attributes = readFileAttributes(childPathReal);
                     var document = withFileAttributes(new StorageDocument(pathFromRootToChild, filename, attributes.size(), StorageItemMetadata.empty()), attributes);
                     folderObject.addDocument(document);
@@ -414,7 +421,7 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
                             false
                     ), childPathReal);
                     folderObject.addSubfolder(subfolder);
-                } else if (Files.isRegularFile(childPathReal)) {
+                } else if (Files.isRegularFile(childPathReal) && !filename.startsWith(PARTIAL_UPLOAD_PREFIX)) {
                     var attributes = readFileAttributes(childPathReal);
 
                     var document = withFileAttributes(new StorageDocument(
@@ -585,6 +592,18 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
 
     @Nonnull
     @Override
+    public String resolveDocumentPath(@Nonnull String pathFromRoot) throws StorageException {
+        var fileNameIndex = pathFromRoot.lastIndexOf('/') + 1;
+        var resolvedPath = pathFromRoot.substring(0, fileNameIndex) + sanitizeFilename(pathFromRoot.substring(fileNameIndex));
+        for (var name : resolvedPath.split("/")) {
+            // File systems limit the bytes of a name, and folders keep their umlauts.
+            if (name.getBytes(StandardCharsets.UTF_8).length > 255) throw StoragePathUtils.nameTooLong(name);
+        }
+        return resolvedPath;
+    }
+
+    @Nonnull
+    @Override
     public StorageDocument storeDocument(@Nonnull Config config, @Nonnull String path, @Nonnull InputStream data, @Nonnull StorageItemMetadata metadata) throws StorageException {
         // Check if the parent directory exists
         var documentPathReal = getSecurePath(config.getRealRootPath(), path);
@@ -597,9 +616,17 @@ public class LocalDiskStorageProviderDefinitionV1 implements StorageProviderDefi
         var sanitizedFilename = sanitizeFilename(documentPathReal.getFileName().toString());
         var sanitizedDocumentPathReal = parentDirectoryReal.resolve(sanitizedFilename);
 
-        // Write the data to the file
+        // Write the data to another file first. If writing fails or is given up, no partial file remains and the
+        // previous one is kept. Another upload to the same path can neither be mixed up with this one nor be deleted.
+        var partialDocumentPathReal = parentDirectoryReal.resolve(PARTIAL_UPLOAD_PREFIX + UUID.randomUUID());
         try {
-            Files.copy(data, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.copy(data, partialDocumentPathReal);
+                ExternalRequestGuard.dispatch(() ->
+                        Files.move(partialDocumentPathReal, sanitizedDocumentPathReal, StandardCopyOption.REPLACE_EXISTING));
+            } finally {
+                Files.deleteIfExists(partialDocumentPathReal);
+            }
             var relativePathFromRoot = config.getRealRootPath().relativize(sanitizedDocumentPathReal).toString();
             relativePathFromRoot = toPrefixWithSlash(relativePathFromRoot);
             var attributes = readFileAttributes(sanitizedDocumentPathReal);

@@ -65,10 +65,14 @@ public interface ProcessNodeDefinition<NodeConfig> extends PluginComponent {
      * <p>While such an element runs, its task has the status {@link ProcessTaskStatus#Executing} and staff can lock or
      * terminate the instance. The element therefore must
      * <ul>
-     *     <li>be automatic and complete with a {@link ProcessNodeExecutionResultTaskCompleted},</li>
+     *     <li>run without staff until its result, which either completes the task with a
+     *     {@link ProcessNodeExecutionResultTaskCompleted} or assigns it with a
+     *     {@link ProcessNodeExecutionResultTaskAssigned}. Steps that staff trigger afterwards run in a transaction,</li>
      *     <li>limit the duration of its external calls, including the time a client spends on repetitions,</li>
      *     <li>leave the process data of its result empty. The platform continues from the stored data of the previous
      *     task and applies the output mappings, because the data passed to the element may be outdated by then,</li>
+     *     <li>leave the communication request of its result empty. Storing the result can be repeated, which would send
+     *     the message again,</li>
      *     <li>change the instance only through its result and attachments. Everything it stores itself is committed at
      *     once and remains if the execution fails. Only attachments and attachment sets with the ID of its task are
      *     deleted if its result is not used,</li>
