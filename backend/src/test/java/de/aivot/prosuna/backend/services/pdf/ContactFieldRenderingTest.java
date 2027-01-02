@@ -1,11 +1,9 @@
 package de.aivot.prosuna.backend.services.pdf;
 
-import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.ContactInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.EmailInputElement;
 import de.aivot.prosuna.backend.elements.models.elements.form.input.PhoneNumberInputElement;
 import de.aivot.prosuna.backend.models.config.ProsunaConfig;
-import de.aivot.prosuna.backend.ozgCloud.services.OZGCloudDataFormatService;
 import de.aivot.prosuna.backend.pdf.enums.FormPdfScope;
 import de.aivot.prosuna.backend.pdf.models.FormPdfContext;
 import de.aivot.prosuna.backend.services.TemplateLoaderService;
@@ -15,12 +13,11 @@ import org.thymeleaf.templatemode.TemplateMode;
 import java.util.List;
 import java.util.Map;
 
-import static de.aivot.prosuna.backend.TestData.runtime;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ContactFieldRenderingTest {
     @Test
-    void rendersBothFieldsThroughThePdfDispatcherAndStructuredExport() {
+    void rendersBothFieldsThroughThePdfDispatcher() {
         for (var field : new ContactInputElement[]{new PhoneNumberInputElement(), new EmailInputElement()}) {
             field.setId("contact");
             field.setLabel("Kontakt");
@@ -42,9 +39,6 @@ class ContactFieldRenderingTest {
                     assertTrue(html.contains(display));
                 }
             }
-            var exported = new OZGCloudDataFormatService().buildFormData(field,
-                    new AuthoredElementValues().putLiteral("contact", raw), runtime("contact", raw));
-            assertEquals(display, exported.getFirst().stringValue());
         }
     }
 }

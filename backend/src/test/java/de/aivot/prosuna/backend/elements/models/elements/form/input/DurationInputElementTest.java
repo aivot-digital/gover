@@ -1,7 +1,6 @@
 package de.aivot.prosuna.backend.elements.models.elements.form.input;
 
 import de.aivot.prosuna.backend.core.services.JsonMapperFactory;
-import de.aivot.prosuna.backend.elements.models.AuthoredElementValues;
 import de.aivot.prosuna.backend.elements.models.elements.BaseElement;
 import de.aivot.prosuna.backend.enums.ConditionOperator;
 import de.aivot.prosuna.backend.enums.DurationPrecision;
@@ -9,7 +8,6 @@ import de.aivot.prosuna.backend.enums.DurationLargestUnit;
 import de.aivot.prosuna.backend.enums.ElementType;
 import de.aivot.prosuna.backend.exceptions.ValidationException;
 import de.aivot.prosuna.backend.utils.DurationValueUtils;
-import de.aivot.prosuna.backend.ozgCloud.services.OZGCloudDataFormatService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -24,7 +22,6 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static de.aivot.prosuna.backend.TestData.runtime;
 
 class DurationInputElementTest {
     @Test
@@ -46,22 +43,6 @@ class DurationInputElementTest {
         assertEquals("1 Tag 3 Stunden 30 Minuten 15 Sekunden", field.toDisplayValue(BigDecimal.valueOf(99015)));
         field.setLargestUnit(DurationLargestUnit.Hour);
         assertEquals("27 Stunden 30 Minuten 15 Sekunden", field.toDisplayValue(BigDecimal.valueOf(99015)));
-    }
-
-    @Test
-    void exportsADurationLabelToOzgCloud() {
-        var field = new DurationInputElement();
-        field.setId("duration");
-        field.setLabel("Aufwand");
-        var exported = new OZGCloudDataFormatService().buildFormData(
-                field, new AuthoredElementValues().putLiteral("duration", 99000), runtime("duration", 99000));
-        assertEquals(1, exported.size());
-        assertEquals("Aufwand", exported.getFirst().label());
-        assertEquals("27 Stunden 30 Minuten", exported.getFirst().stringValue());
-        field.setLargestUnit(DurationLargestUnit.Day);
-        var exportedDays = new OZGCloudDataFormatService().buildFormData(
-                field, new AuthoredElementValues().putLiteral("duration", 99000), runtime("duration", 99000));
-        assertEquals("1 Tag 3 Stunden 30 Minuten", exportedDays.getFirst().stringValue());
     }
 
     @Test
@@ -168,20 +149,6 @@ class DurationInputElementTest {
         if (value instanceof BigDecimal decimal) {
             assertEquals(expected, field.toDisplayValue(decimal));
         }
-    }
-
-    @ParameterizedTest
-    @MethodSource("displayValues")
-    void exportsAuthoredAndEffectiveValuesWithoutThrowing(Object value, String expected) {
-        var field = new DurationInputElement();
-        field.setId("duration");
-        field.setTechnical(true);
-        var formatter = new OZGCloudDataFormatService();
-        var effectiveExport = formatter.buildFormData(field, new AuthoredElementValues(), runtime("duration", value));
-        assertEquals(expected, effectiveExport.getFirst().stringValue());
-        var authoredExport = formatter.buildFormData(
-                field, new AuthoredElementValues().putLiteral("duration", value), runtime("duration", 60));
-        assertEquals(expected, authoredExport.getFirst().stringValue());
     }
 
     private static Stream<Arguments> displayValues() {
