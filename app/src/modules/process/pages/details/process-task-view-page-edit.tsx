@@ -1,5 +1,5 @@
 import React, {type ReactNode, useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Alert, Box, Stack, Typography} from '@mui/material';
+import {Alert, Box, Button, Stack, Typography} from '@mui/material';
 import {Blocker, useBeforeUnload, useBlocker, useNavigate} from 'react-router-dom';
 import {StatusTable} from '../../../../components/status-table/status-table';
 import {type StatusTablePropsItem} from '../../../../components/status-table/status-table-props';
@@ -91,6 +91,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const isResolvingBlockedNavigationRef = useRef(false);
     const [submittingEvent, setSubmittingEvent] = useState(false);
     const [eventFailed, setEventFailed] = useState(false);
+    const [currentViewFailed, setCurrentViewFailed] = useState(false);
     // An event of this page can wait for an external service. Its error must still reach the form with its inputs and
     // usually arrives before the status of the task that has returned to staff. Until then, the backend rejects changes.
     const executing = (submittingEvent || eventFailed) && item?.task.status === ProcessTaskStatus.Executing &&
@@ -136,25 +137,25 @@ export function ProcessTaskViewPageEdit(): ReactNode {
 
     // Once the task is back, only another person can execute it again. The form must not stay open then.
     useEffect(() => {
+        setCurrentViewFailed(false);
         if (!eventFailed || item == null || item.task.status === ProcessTaskStatus.Executing) return;
         if (!isProcessTaskEditableByStaff(item.task.status, item.instance?.status)) {
             setEventFailed(false);
             return;
         }
 
-        // The failed event can have changed what staff see and can do, e.g. because it has already created a payment.
+        // The failed event can have changed what staff see and can do, e.g. because it has already created a payment. The
+        // inputs stay read-only until this is known. Every new read of the task tries again.
         let outdated = false;
         void new ProcessInstanceTaskApiService().getStaffTaskView(item.task.processInstanceId, item.task.id)
             .then((view) => {
                 if (outdated) return;
                 setTaskView(current => current && deepEquals(current.layout, view.layout) ? {...view, layout: current.layout} : view);
                 setRemovableAttachmentKeys(new Set(view.removableAttachmentKeys));
+                setEventFailed(false);
             })
-            .catch((error) => {
-                if (!outdated) dispatch(showApiErrorSnackbar(error, 'Die Aufgabenansicht konnte nicht geladen werden.'));
-            })
-            .finally(() => {
-                if (!outdated) setEventFailed(false);
+            .catch(() => {
+                if (!outdated) setCurrentViewFailed(true);
             });
         return () => { outdated = true; };
     }, [item]);
@@ -1032,10 +1033,18 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                     {repetitionWarning != null && <Alert severity="warning" sx={{mt: 4}}>{repetitionWarning}</Alert>}
 
                     {readOnly ? !submittingEvent && (
-                        <Alert severity="info" sx={{mt: 4}}>
+                        <Alert
+                            severity={currentViewFailed ? 'warning' : 'info'}
+                            sx={{mt: 4}}
+                            action={currentViewFailed
+                                ? <Button color="inherit" onClick={() => refresh({background: true})}>Erneut versuchen</Button>
+                                : undefined}
+                        >
                             {executing
                                 ? 'Die Aufgabe wird gerade ausgeführt. Bis zum Ende der Ausführung können Sie Ihre Eingaben nur ansehen.'
-                                : 'Der aktuelle Status der Aufgabe wird abgerufen. Bis dahin können Sie Ihre Eingaben nur ansehen.'}
+                                : currentViewFailed
+                                    ? 'Die aktuellen Aktionen der Aufgabe konnten nicht geladen werden. Bis sie geladen sind, können Sie Ihre Eingaben nur ansehen.'
+                                    : 'Der aktuelle Status der Aufgabe wird abgerufen. Bis dahin können Sie Ihre Eingaben nur ansehen.'}
                         </Alert>
                     ) : <Stack
                         direction="row"

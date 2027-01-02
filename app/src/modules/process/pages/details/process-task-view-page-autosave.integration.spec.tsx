@@ -552,6 +552,53 @@ describe('Task timestamps after autosave', () => {
         expect(input).not.toHaveAttribute('readonly');
     });
 
+    it.each(['recheck', 'button'])('keeps the inputs read-only until the current actions have been loaded again (%s)', async (repeatedBy) => {
+        const view = {
+            layout: generateElementWithDefaultValues(ElementType.GroupLayout),
+            data: {},
+            events: [{label: 'Versenden', event: 'send'}],
+            removableAttachmentKeys: [],
+        };
+        const {getView, putView} = await renderPage(ProcessTaskStatus.AwaitingStaff, view);
+        getView.mockRejectedValue({status: 503, message: 'Unavailable', displayableToUser: false});
+        putView.mockRejectedValueOnce({status: 504, message: 'Gateway Timeout', displayableToUser: false});
+        const input = screen.getByRole('textbox', {name: 'Betreff'});
+        fireEvent.change(input, {target: {value: 'Payment request'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Versenden'}));
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        const repeat = async () => {
+            await act(async () => {
+                if (repeatedBy === 'button') fireEvent.click(screen.getByRole('button', {name: 'Erneut versuchen'}));
+                else mocks.recheck?.();
+            });
+        };
+
+        // The task is back, but only its outdated actions are known. Every repetition can fail as well.
+        for (let views = 2; views < 4; views++) {
+            expect(getView).toHaveBeenCalledTimes(views);
+            expect(screen.getByRole('alert')).toHaveTextContent(
+                'Die aktuellen Aktionen der Aufgabe konnten nicht geladen werden. Bis sie geladen sind, können Sie Ihre Eingaben nur ansehen.');
+            expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+            expect(input).toHaveAttribute('readonly');
+            fireEvent.change(input, {target: {value: 'Late change'}});
+            await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+            expect(input).toHaveValue('Payment request');
+            expect(putView).toHaveBeenCalledOnce();
+            if (views === 3) {
+                getView.mockResolvedValue({...view, events: [{label: 'Nach Prüfung erneut versenden', event: 'send-after-review:1'}]});
+            }
+            await repeat();
+        }
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Nach Prüfung erneut versenden'})).toBeEnabled();
+        expect(screen.queryByRole('button', {name: 'Versenden'})).not.toBeInTheDocument();
+        expect(input).toHaveValue('Payment request');
+        expect(input).not.toHaveAttribute('readonly');
+    });
+
     it('saves an offline draft as soon as the status shows that the task is editable again', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const {getDetails, putView, getSavedDetails} = await renderPage(ProcessTaskStatus.InProgress, {
