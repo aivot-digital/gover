@@ -71,6 +71,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
+import de.aivot.prosuna.backend.process.filters.ProcessInstanceAttachmentSetFilter;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -1095,13 +1096,15 @@ class ProcessExecutionPostgresTest {
             beforeOutcome.add(tasksOfReadableAttachments(slow.lastInstanceId).size());
             beforeOutcome.add(attachmentRows.findAllByProcessInstanceIdAndRemovedAtIsNull(slow.lastInstanceId).size());
             beforeOutcome.add(tasksOfAttachmentsReadableByKey().size());
+            beforeOutcome.add(tasksOfReadableSets(slow.lastInstanceId).size());
             beforeOutcome.add(eventsTitled(slow.lastInstanceId, "Anlage erstellt"));
         };
         var id = startSlowCall();
 
         finishCalls();
 
-        assertEquals(List.of(0, 0, 0, 0), beforeOutcome);
+        assertEquals(List.of(0, 0, 0, 0, 0), beforeOutcome);
+        assertEquals(1, tasksOfReadableSets(id).size());
         assertEquals(1, tasksOfReadableAttachments(id).size());
         assertEquals(1, tasksOfAttachmentsReadableByKey().size());
         assertEquals(1, eventsTitled(id, "Anlage erstellt"));
@@ -1135,6 +1138,7 @@ class ProcessExecutionPostgresTest {
                 if (first) {
                     readableAfterwards.addAll(tasksOfReadableAttachments(slow.lastInstanceId));
                     readableAfterwards.addAll(tasksOfAttachmentsReadableByKey());
+                    readableAfterwards.addAll(tasksOfReadableSets(slow.lastInstanceId));
                 }
             }
         };
@@ -1143,13 +1147,16 @@ class ProcessExecutionPostgresTest {
         deliver(id);
         assertTrue(paused.await(5, TimeUnit.SECONDS));
 
-        // Neither the key nor the history gives the file away before the result is accepted.
+        // Neither the key, the name of its set nor the history gives the file away before the result is accepted.
         var staged = attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getKey).toList();
         assertEquals(duringUpload ? 0 : 1, staged.size());
         assertEquals(List.of(), tasksOfAttachmentsReadableByKey());
+        // A set created on its own is empty until the upload ends, and empty sets are visible.
+        assertEquals(duringUpload && separateSet ? 1 : 0, tasksOfReadableSets(id).size());
         assertEquals(0, eventsTitled(id, "Anlage erstellt"));
         interrupt(id);
         assertEquals(List.of(), tasksOfReadableAttachments(id));
+        assertEquals(List.of(), tasksOfReadableSets(id));
         restarts.restartFailedInstance(id, userId, () -> {});
         consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
         await().until(() -> taskStatuses(id).equals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed)));
@@ -1157,12 +1164,14 @@ class ProcessExecutionPostgresTest {
         var completed = List.of(sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id));
         assertEquals(completed, tasksOfReadableAttachments(id));
         assertEquals(completed, tasksOfAttachmentsReadableByKey());
+        assertEquals(completed, tasksOfReadableSets(id));
         resumed.countDown();
         finishCalls();
 
-        assertEquals(List.of(completed.getFirst(), completed.getFirst()), readableAfterwards);
+        assertEquals(List.of(completed.getFirst(), completed.getFirst(), completed.getFirst()), readableAfterwards);
         assertEquals(completed, tasksOfReadableAttachments(id));
         assertEquals(completed, tasksOfAttachmentsReadableByKey());
+        assertEquals(completed, tasksOfReadableSets(id));
         for (var key : staged) assertEquals(Optional.empty(), storedAttachments.retrieve(key));
         assertEquals(completed, sql.queryForList("select process_instance_task_id from process_instance_events where process_instance_id = ? and title = 'Anlage erstellt'", Long.class, id));
         assertEquals(completed, attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
@@ -1343,6 +1352,23 @@ class ProcessExecutionPostgresTest {
             throw new IllegalStateException(exception);
         }
         return readable;
+    }
+
+    /** The attachment sets that staff see in the list and get by their ID. */
+    private List<Long> tasksOfReadableSets(long instanceId) {
+        var service = new ProcessInstanceAttachmentSetService(attachmentSets);
+        try {
+            var listed = service.list(PageRequest.of(0, 10), ProcessInstanceAttachmentSetFilter.create().setProcessInstanceId(instanceId))
+                    .map(ProcessInstanceAttachmentSetEntity::getProcessInstanceTaskId).toList();
+            var byId = new ArrayList<Long>();
+            for (var set : attachmentSets.findAllByProcessInstanceId(instanceId)) {
+                service.retrieve(set.getId()).ifPresent(found -> byId.add(found.getProcessInstanceTaskId()));
+            }
+            assertEquals(listed, byId);
+            return listed;
+        } catch (ResponseException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {
