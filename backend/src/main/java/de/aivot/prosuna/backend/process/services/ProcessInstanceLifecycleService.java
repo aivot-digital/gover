@@ -260,10 +260,8 @@ public class ProcessInstanceLifecycleService {
             if (task.getDeadlineStrict() && !deadline.isAfter(now)) expired.add(task);
         }
         if (!byTask.isEmpty()) throw deadlinesChanged();
-        if (expired.stream().anyMatch(task -> task.getStatus() == ProcessTaskStatus.AwaitingPayment
-                || task.getStatus() == ProcessTaskStatus.Executing)) {
-            checkedPayments(allTasks, request);
-        }
+        // Not only waiting tasks have a payment. Staff can also have a task back whose payment request could not be sent.
+        if (!expired.isEmpty()) checkedPayments(allTasks, request);
         details.put("lockedAt", lock.getTimestamp());
         details.put("lockDuration", duration.toString());
         details.put("deadlines", changes);

@@ -364,8 +364,8 @@ class ProcessInstanceLifecycleServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ProcessTaskStatus.class, names = {"Executing", "AwaitingPayment"})
-    void paymentArrivingBeforeUnlockRequiresAnotherDecisionOnTheExpiredPaymentDeadline(ProcessTaskStatus status) {
+    @EnumSource(value = ProcessTaskStatus.class, names = {"Executing", "AwaitingPayment", "AwaitingStaff", "InProgress"})
+    void paymentArrivingBeforeUnlockRequiresAnotherDecisionOnTheExpiredPaymentDeadline(ProcessTaskStatus status) throws Exception {
         locked();
         task.setStatus(status).setDeadline(now).setDeadlineKey("payment").setDeadlineStrict(true);
         when(payments.review(List.of(task))).thenReturn(new ProcessTaskPaymentService.PaymentReview(Map.of(41L, payment()), List.of()));
@@ -373,7 +373,13 @@ class ProcessInstanceLifecycleServiceTest {
         var error = assertThrows(ResponseException.class, () -> run(InstanceUnlocked,
                 new DeadlineChange(41L, now, Strategy.Keep, null, true)));
         assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        assertEquals(Map.of("reason", "payments_changed", "paidTaskIds", List.of(41L), "pendingPaymentTaskIds", List.of()), error.getDetails());
         assertEquals(ProcessInstanceStatus.Locked, instance.getStatus());
         verifyNoInteractions(deadlines, requests, work, audit);
+
+        service.intervene(17L, actor, new ProcessInstanceInterventionRequest(InstanceUnlocked, ProcessInstanceStatus.Locked, 79L,
+                List.of(41L), List.of(), "Geprüft", List.of(new DeadlineChange(41L, now, Strategy.Keep, null, true))), null);
+        assertEquals(ProcessInstanceStatus.Running, instance.getStatus());
+        verify(deadlines).expireConfirmed(instance, task);
     }
 }
