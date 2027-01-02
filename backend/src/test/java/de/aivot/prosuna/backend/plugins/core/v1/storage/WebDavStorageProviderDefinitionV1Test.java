@@ -12,6 +12,7 @@ import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -31,6 +32,8 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -401,6 +404,35 @@ class WebDavStorageProviderDefinitionV1Test {
                     () -> assertThrows(StorageException.class, () -> provider.testConnection(config, false)));
 
             assertEquals(CONNECTION_FAILED + " Der Speicher hat nicht rechtzeitig geantwortet. WebDAV-Pfad: „/“.", exception.getMessage());
+        }
+    }
+
+    /** The timeout of the request ends with the start of the answer. Within a transaction, nothing else limits the read. */
+    @Test
+    void anAnswerThatStallsIsGivenUp() throws Exception {
+        var disconnected = new CountDownLatch(1);
+        try (var storage = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (var connection = storage.accept()) {
+                    connection.getOutputStream().write("HTTP/1.1 207 Multi-Status\r\nContent-Length: 500\r\n\r\n<".getBytes(StandardCharsets.US_ASCII));
+                    connection.getOutputStream().flush();
+                    connection.getInputStream().transferTo(OutputStream.nullOutputStream());
+                } catch (IOException ignored) {
+                    // Also the end of the connection
+                }
+                disconnected.countDown();
+            });
+            var config = createConfig();
+            config.baseUrl = "http://127.0.0.1:" + storage.getLocalPort() + "/dav/";
+            var client = realClient();
+            ReflectionTestUtils.setField(client, "answerLimit", Duration.ofMillis(300));
+            var provider = createProvider(client, mock(KnownExtensionsService.class));
+
+            var exception = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(StorageException.class, () -> provider.retrieveDocument(config, "/akte.txt")));
+
+            assertEquals(CONNECTION_FAILED + " Der Speicher hat nicht rechtzeitig geantwortet. WebDAV-Pfad: „/akte.txt“.", exception.getMessage());
+            assertTrue(disconnected.await(5, TimeUnit.SECONDS));
         }
     }
 
