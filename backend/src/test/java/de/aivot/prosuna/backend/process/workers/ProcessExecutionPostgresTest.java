@@ -123,6 +123,7 @@ import de.aivot.prosuna.backend.process.enums.ProcessNodeType;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskExecutionStep;
 import de.aivot.prosuna.backend.process.enums.ProcessTaskStatus;
 import de.aivot.prosuna.backend.process.enums.TemplateOutputFormat;
+import de.aivot.prosuna.backend.process.filters.ProcessInstanceAttachmentSetFilter;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionException;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionTimeout;
 import de.aivot.prosuna.backend.process.exceptions.ProcessNodeExecutionExceptionUnknown;
@@ -187,6 +188,7 @@ import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.services.KnownExtensionsService;
@@ -1423,8 +1425,9 @@ class ProcessExecutionPostgresTest {
     }
 
     /** Every element stores its attachments the same way, so a storage that hangs must not keep the execution slot. */
-    @Test
-    void elementGivesUpAnAttachmentThatTheStorageDoesNotAccept() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void elementGivesUpAnAttachmentThatTheStorageDoesNotAccept(boolean alreadyUploaded) throws Exception {
         storeLimit = Duration.ofMillis(300);
         storedAs = "together";
         storedAttachments = new ProcessInstanceAttachmentService(attachmentRows, files(), storageConfiguration("2"), instances,
@@ -1432,14 +1435,21 @@ class ProcessExecutionPostgresTest {
         when(definition.resolveDocumentPath(anyString())).thenCallRealMethod();
         when(definition.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
         var interrupted = new CountDownLatch(1);
-        when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(call -> {
+        Answer<?> hang = call -> {
             try {
-                return new CompletableFuture<StorageDocument>().get();
+                return new CompletableFuture<>().get();
             } catch (InterruptedException exception) {
                 interrupted.countDown();
                 throw new StorageException(exception, "interrupted");
             }
-        });
+        };
+        if (alreadyUploaded) {
+            // Its index entry needs another read, because the file has another path than expected.
+            when(definition.storeDocument(any(), anyString(), any(), any())).thenReturn(new StorageDocument("/renamed.pdf", "renamed.pdf", 1L, StorageItemMetadata.empty()));
+            when(definition.retrieveDocument(any(), anyString())).thenAnswer(hang);
+        } else {
+            when(definition.storeDocument(any(), anyString(), any(), any())).thenAnswer(hang);
+        }
         slow.storing = this::storeAttachment;
         slow.answer.countDown();
         var id = instance(slowNodeId);
@@ -1450,7 +1460,12 @@ class ProcessExecutionPostgresTest {
         assertEquals(List.of(ProcessTaskStatus.Failed), taskStatuses(id));
         assertEquals(0, attachmentRows.count());
         // A part of the file could have arrived.
-        verify(definition).deleteDocument(any(), anyString());
+        verify(definition).deleteDocument(any(), alreadyUploaded ? eq("/renamed.pdf") : anyString());
+        // The same thread takes the next job.
+        slow.storing = context -> {};
+        var next = instance(slowNodeId);
+        consumer.consumeExecution(startRequest(next));
+        assertEquals(List.of(ProcessTaskStatus.Completed), taskStatuses(next));
     }
 
     /** A script of the configuration can wait for another system, and staff can reassign the instance meanwhile. */
@@ -1765,13 +1780,15 @@ class ProcessExecutionPostgresTest {
             beforeOutcome.add(tasksOfReadableAttachments(slow.lastInstanceId).size());
             beforeOutcome.add(attachmentRows.findAllByProcessInstanceIdAndRemovedAtIsNull(slow.lastInstanceId).size());
             beforeOutcome.add(tasksOfAttachmentsReadableByKey().size());
+            beforeOutcome.add(tasksOfReadableSets(slow.lastInstanceId).size());
             beforeOutcome.add(eventsTitled(slow.lastInstanceId, "Anlage erstellt"));
         };
         var id = startSlowCall();
 
         finishCalls();
 
-        assertEquals(List.of(0, 0, 0, 0), beforeOutcome);
+        assertEquals(List.of(0, 0, 0, 0, 0), beforeOutcome);
+        assertEquals(1, tasksOfReadableSets(id).size());
         assertEquals(1, tasksOfReadableAttachments(id).size());
         assertEquals(1, tasksOfAttachmentsReadableByKey().size());
         assertEquals(1, eventsTitled(id, "Anlage erstellt"));
@@ -1805,6 +1822,7 @@ class ProcessExecutionPostgresTest {
                 if (first) {
                     readableAfterwards.addAll(tasksOfReadableAttachments(slow.lastInstanceId));
                     readableAfterwards.addAll(tasksOfAttachmentsReadableByKey());
+                    readableAfterwards.addAll(tasksOfReadableSets(slow.lastInstanceId));
                 }
             }
         };
@@ -1813,13 +1831,16 @@ class ProcessExecutionPostgresTest {
         deliver(id);
         assertTrue(paused.await(5, TimeUnit.SECONDS));
 
-        // Neither the key nor the history gives the file away before the result is accepted.
+        // Neither the key, the name of its set nor the history gives the file away before the result is accepted.
         var staged = attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getKey).toList();
         assertEquals(duringUpload ? 0 : 1, staged.size());
         assertEquals(List.of(), tasksOfAttachmentsReadableByKey());
+        // A set created on its own is empty until the upload ends, and empty sets are visible.
+        assertEquals(duringUpload && storedAs.equals("separately") ? 1 : 0, tasksOfReadableSets(id).size());
         assertEquals(0, eventsTitled(id, "Anlage erstellt"));
         interrupt(id);
         assertEquals(List.of(), tasksOfReadableAttachments(id));
+        assertEquals(List.of(), tasksOfReadableSets(id));
         restarts.restartFailedInstance(id, userId, () -> {});
         consumer.consume(sql.queryForObject("select id from process_work_requests where process_instance_id = ? and kind = 2", Long.class, id));
         await().until(() -> taskStatuses(id).equals(List.of(ProcessTaskStatus.Restarted, ProcessTaskStatus.Completed)));
@@ -1827,12 +1848,14 @@ class ProcessExecutionPostgresTest {
         var completed = List.of(sql.queryForObject("select max(id) from process_instance_tasks where process_instance_id = ?", Long.class, id));
         assertEquals(completed, tasksOfReadableAttachments(id));
         assertEquals(completed, tasksOfAttachmentsReadableByKey());
+        assertEquals(completed, tasksOfReadableSets(id));
         resumed.countDown();
         finishCalls();
 
-        assertEquals(List.of(completed.getFirst(), completed.getFirst()), readableAfterwards);
+        assertEquals(List.of(completed.getFirst(), completed.getFirst(), completed.getFirst()), readableAfterwards);
         assertEquals(completed, tasksOfReadableAttachments(id));
         assertEquals(completed, tasksOfAttachmentsReadableByKey());
+        assertEquals(completed, tasksOfReadableSets(id));
         for (var key : staged) assertEquals(Optional.empty(), storedAttachments.retrieve(key));
         assertEquals(completed, sql.queryForList("select process_instance_task_id from process_instance_events where process_instance_id = ? and title = 'Anlage erstellt'", Long.class, id));
         assertEquals(completed, attachmentRows.findAll().stream().map(ProcessInstanceAttachmentEntity::getProcessInstanceTaskId).toList());
@@ -2025,6 +2048,23 @@ class ProcessExecutionPostgresTest {
         slow.delegate = null;
     }
 
+    /** The attachment sets that staff see in the list and get by their ID. */
+    private List<Long> tasksOfReadableSets(long instanceId) {
+        var service = new ProcessInstanceAttachmentSetService(attachmentSets);
+        try {
+            var listed = service.list(PageRequest.of(0, 10), ProcessInstanceAttachmentSetFilter.create().setProcessInstanceId(instanceId))
+                    .map(ProcessInstanceAttachmentSetEntity::getProcessInstanceTaskId).toList();
+            var byId = new ArrayList<Long>();
+            for (var set : attachmentSets.findAllByProcessInstanceId(instanceId)) {
+                service.retrieve(set.getId()).ifPresent(found -> byId.add(found.getProcessInstanceTaskId()));
+            }
+            assertEquals(listed, byId);
+            return listed;
+        } catch (ResponseException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
     private void storeAttachment(ProcessNodeExecutionInitContext<Object> context) {
         var instanceId = context.getThisProcessInstance().getId();
         var taskId = context.getThisTask().getId();
@@ -2063,7 +2103,8 @@ class ProcessExecutionPostgresTest {
         var index = new JdbcTemplate(pool);
         var storage = mock(StorageService.class);
         when(storage.createFolder(any(), anyString())).thenReturn(new StorageFolder("/", "", List.of(), List.of(), false));
-        when(storage.storeDocument(any(), anyString(), any(byte[].class), any())).thenAnswer(call -> {
+        when(storage.storeDocument(any(), anyString(), any(byte[].class), any(), any())).thenAnswer(call -> {
+            call.<Consumer<StoredFile>>getArgument(4).accept(new StoredFile(new StorageProviderEntity().setId(1), call.getArgument(1)));
             // Like the clients of the storage providers.
             ExternalRequestGuard.dispatch(() -> null);
             onUpload.run();
@@ -2073,13 +2114,15 @@ class ProcessExecutionPostgresTest {
                     + "values (1, 0, ?, false, 'antwort.pdf', '{}')", path);
             return new StorageDocument(path, "antwort.pdf", 1L, StorageItemMetadata.empty());
         });
-        doAnswer(call -> {
+        Answer<?> deletion = call -> {
             ExternalRequestGuard.dispatch(() -> null);
-            String path = call.getArgument(1);
+            String path = call.getArgument(0) instanceof StoredFile file ? file.pathFromRoot() : call.getArgument(1);
             storedFiles.remove(path);
             index.update("delete from storage_index_items where path_from_root = ?", path);
             return null;
-        }).when(storage).deleteDocument(any(), anyString());
+        };
+        doAnswer(deletion).when(storage).deleteDocument(any(), anyString());
+        doAnswer(deletion).when(storage).deleteDocument(any());
         return storage;
     }
 

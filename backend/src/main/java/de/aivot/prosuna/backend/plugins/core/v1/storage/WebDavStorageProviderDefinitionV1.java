@@ -45,6 +45,7 @@ import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,6 +58,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Component
 public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinition<WebDavStorageProviderDefinitionV1.Config> {
@@ -930,6 +934,8 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
         private final HttpClient httpClient;
         private final String authorizationHeader;
         private final Duration readTimeout;
+        /** How long the rest of an answer without a file may take once it has started. */
+        private final Duration answerLimit = Duration.ofMinutes(10);
 
         WebDavClient(@Nonnull String username,
                      @Nonnull String password,
@@ -1115,13 +1121,20 @@ public class WebDavStorageProviderDefinitionV1 implements StorageProviderDefinit
 
         @Nonnull
         private HttpResponse<byte[]> sendBytes(@Nonnull HttpRequest request) throws StorageException {
+            var answer = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
             try {
-                return httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-            } catch (IOException e) {
-                throw connectionFailed(e);
+                // The timeout of the request ends with the start of the answer. An answer that stalls after that would
+                // otherwise be waited for forever.
+                return answer.get(readTimeout.plus(answerLimit).toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                throw connectionFailed(new HttpTimeoutException("The answer was not completed in time"));
+            } catch (ExecutionException e) {
+                throw connectionFailed(e.getCause() instanceof IOException failure ? failure : new IOException(e.getCause()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new StorageException(e, "Die Verbindung zum WebDAV-Speicher wurde unterbrochen.");
+            } finally {
+                answer.cancel(true);
             }
         }
 

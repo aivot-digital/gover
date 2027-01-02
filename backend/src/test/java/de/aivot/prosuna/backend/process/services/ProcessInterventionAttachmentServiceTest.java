@@ -3,6 +3,8 @@ package de.aivot.prosuna.backend.process.services;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
 import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentSetEntity;
+import de.aivot.prosuna.backend.storage.entities.StorageProviderEntity;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.services.StorageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +31,7 @@ class ProcessInterventionAttachmentServiceTest {
     private final ProcessInstanceAttachmentService attachments = mock(ProcessInstanceAttachmentService.class);
     private final StorageService storage = mock(StorageService.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+    private final StorageProviderEntity provider = new StorageProviderEntity().setId(3);
     private final ProcessInterventionAttachmentService service =
             new ProcessInterventionAttachmentService(uploads, sets, attachments, storage, transactions);
 
@@ -38,7 +41,7 @@ class ProcessInterventionAttachmentServiceTest {
         when(sets.create(any())).thenAnswer(call -> call.<ProcessInstanceAttachmentSetEntity>getArgument(0).setId(id.incrementAndGet()));
         when(attachments.create(any())).thenAnswer(call -> {
             var file = call.<ProcessInstanceAttachmentEntity>getArgument(0);
-            return file.setKey(UUID.randomUUID()).setStorageProviderId(3).setStoragePathFromRoot("/" + file.getFileName());
+            return file.setKey(UUID.randomUUID()).setStoredFile(stored("/" + file.getFileName()));
         });
         when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         TransactionSynchronizationManager.initSynchronization();
@@ -47,6 +50,10 @@ class ProcessInterventionAttachmentServiceTest {
     @AfterEach
     void clear() {
         TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    private StoredFile stored(String path) {
+        return new StoredFile(provider, path);
     }
 
     private MultipartFile file(String name) {
@@ -82,8 +89,8 @@ class ProcessInterventionAttachmentServiceTest {
     void removesExternalFilesWhenTheEventOrAnotherFileFails() throws Exception {
         service.store(42L, "user", "Nachweise", new MultipartFile[]{file("A.pdf"), file("B.pdf")}, new HashMap<>());
         TransactionSynchronizationManager.getSynchronizations().forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
-        verify(storage).deleteDocument(3, "/A.pdf");
-        verify(storage).deleteDocument(3, "/B.pdf");
+        verify(storage).deleteDocument(stored("/A.pdf"));
+        verify(storage).deleteDocument(stored("/B.pdf"));
     }
 
     @Test
@@ -99,12 +106,12 @@ class ProcessInterventionAttachmentServiceTest {
     @Test
     void removesTheWriteTargetWhenReadingMetadataFailsAfterTheUpload() throws Exception {
         doAnswer(call -> {
-            call.<ProcessInstanceAttachmentEntity>getArgument(0).setStorageProviderId(3).setStoragePathFromRoot("/target.pdf");
+            call.<ProcessInstanceAttachmentEntity>getArgument(0).setStoredFile(stored("/target.pdf"));
             throw ResponseException.internalServerError("Metadaten konnten nicht gelesen werden.");
         }).when(attachments).create(any());
         assertThrows(ResponseException.class, () -> service.store(42L, "user", "Nachweise",
                 new MultipartFile[]{file("A.pdf")}, new HashMap<>()));
         TransactionSynchronizationManager.getSynchronizations().forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
-        verify(storage).deleteDocument(3, "/target.pdf");
+        verify(storage).deleteDocument(stored("/target.pdf"));
     }
 }

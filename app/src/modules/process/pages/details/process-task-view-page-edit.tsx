@@ -116,7 +116,8 @@ export function ProcessTaskViewPageEdit(): ReactNode {
     const [derivedErrors, setDerivedErrors] = useState<DerivedRuntimeElementData | null>(null);
     const [unavailableRecipient, setUnavailableRecipient] = useState<{name?: string} | null>(null);
     // An external action may have taken place although its event failed, e.g. a mail that reached only some recipients.
-    const [repetitionWarning, setRepetitionWarning] = useState<string | null>(null);
+    // The warning belongs to the task, so it stays if the view is reloaded because the instance was locked and unlocked.
+    const [repetitionWarning, setRepetitionWarning] = useState<{taskId: number; message: string} | null>(null);
     const manualAssignment = item?.provider?.key === MANUAL_ASSIGNMENT_PROVIDER;
     const computedErrors = useMemo(() => {
         if (unavailableRecipient == null || taskView == null) return derivedErrors?.elementStates;
@@ -485,7 +486,6 @@ export function ProcessTaskViewPageEdit(): ReactNode {
         skipChangeBlockerRef.current = false;
         setPendingBlockedNavigation(null);
         setDerivedErrors(null);
-        setRepetitionWarning(null);
         rejectedRecipientRef.current = null;
         setUnavailableRecipient(null);
         if (pushUpdateTimeoutRef.current != null) {
@@ -772,6 +772,9 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 }, 1);
             })
             .catch((err) => {
+                // The instance may have been locked meanwhile, which starts another session of the same task.
+                const checkBeforeRepetition = isApiError(err) && err.details?.reason === 'check_before_repetition';
+                if (checkBeforeRepetition) setRepetitionWarning({taskId: item.task.id, message: err.message});
                 if (session !== taskSessionRef.current || handleBlockedTask(err)) {
                     return;
                 }
@@ -784,9 +787,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                 setEventFailed(true);
                 // The staff event that announces the new status can be lost.
                 refresh({background: true});
-                if (isApiError(err) && err.details?.reason === 'check_before_repetition') {
-                    setRepetitionWarning(err.message);
-                } else if (!isApiUnreachableError(err)) {
+                if (!checkBeforeRepetition && !isApiUnreachableError(err)) {
                     dispatch(showApiErrorSnackbar(err, 'Die Aufgabe konnte nicht verarbeitet werden.'));
                 }
             })
@@ -1030,7 +1031,7 @@ export function ProcessTaskViewPageEdit(): ReactNode {
                         </RemovableFileUploadAttachmentsProvider>
                     </Box>
 
-                    {repetitionWarning != null && <Alert severity="warning" sx={{mt: 4}}>{repetitionWarning}</Alert>}
+                    {repetitionWarning?.taskId === item.task.id && <Alert severity="warning" sx={{mt: 4}}>{repetitionWarning.message}</Alert>}
 
                     {readOnly ? !submittingEvent && (
                         <Alert

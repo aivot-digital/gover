@@ -2,11 +2,18 @@ package de.aivot.prosuna.backend.storage.services;
 
 import de.aivot.prosuna.backend.asset.repositories.AssetRepository;
 import de.aivot.prosuna.backend.av.services.AVService;
+import de.aivot.prosuna.backend.config.entities.SystemConfigEntity;
+import de.aivot.prosuna.backend.config.repositories.SystemConfigRepository;
 import de.aivot.prosuna.backend.core.jackson.JsonMapperTestUtils;
 import de.aivot.prosuna.backend.core.properties.HttpServiceProperties;
 import de.aivot.prosuna.backend.core.services.ExternalRequestGuard;
 import de.aivot.prosuna.backend.lib.exceptions.ResponseException;
 import de.aivot.prosuna.backend.plugins.core.v1.storage.WebDavStorageProviderDefinitionV1;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceAttachmentEntity;
+import de.aivot.prosuna.backend.process.entities.ProcessInstanceEntity;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceAttachmentRepository;
+import de.aivot.prosuna.backend.process.repositories.ProcessInstanceRepository;
+import de.aivot.prosuna.backend.process.services.ProcessInstanceAttachmentService;
 import de.aivot.prosuna.backend.secrets.entities.SecretEntity;
 import de.aivot.prosuna.backend.secrets.services.SecretService;
 import de.aivot.prosuna.backend.storage.entities.StorageIndexItemEntity;
@@ -34,6 +41,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
@@ -45,20 +53,24 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 
@@ -66,12 +78,15 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -134,8 +149,8 @@ class StorageServiceTransactionTest {
 
         provider.set(provider(1L));
         var providers = mock(StorageProviderRepository.class);
-        when(providers.findById(1)).thenAnswer(call -> Optional.of(provider.get()));
-        when(providers.findLockVersionForShare(1)).thenAnswer(call -> Optional.of(provider.get().getLockVersion()));
+        when(providers.findById(1)).thenAnswer(call -> Optional.ofNullable(provider.get()));
+        when(providers.findLockVersionForShare(1)).thenAnswer(call -> Optional.ofNullable(provider.get()).map(StorageProviderEntity::getLockVersion));
         var definitions = mock(StorageProviderDefinitionService.class);
         when(definitions.retrieveProviderDefinition("test", 1)).thenReturn(Optional.of(definition));
         var configurations = mock(StorageProviderConfigurationService.class);
@@ -373,6 +388,91 @@ class StorageServiceTransactionTest {
         assertEquals(List.of("/", "/a/", "/a/b/"), indexItems.findAll().stream().map(StorageIndexItemEntity::getPathFromRoot).sorted().toList());
     }
 
+    /** Without a saved attachment, nothing else would ever find the file again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"moved during the upload", "moved after the upload", "deleted during the upload", "given up", "not moved"})
+    void theFileOfAnAttachmentThatIsNotSavedIsDeletedWhereItWasStored(String situation) throws Exception {
+        when(definition.shouldResync("version 1", "version 2")).thenReturn(true);
+        when(definition.retrieveDocument(eq("version 2"), anyString())).thenReturn(Optional.empty());
+        when(definition.createFolder(any(), anyString())).thenAnswer(call -> new StorageFolder(call.getArgument(1), "", List.of(), List.of(), false));
+        var configuration = mock(SystemConfigRepository.class);
+        when(configuration.findById(any())).thenReturn(Optional.of(new SystemConfigEntity().setValue("1")));
+        var instances = mock(ProcessInstanceRepository.class);
+        when(instances.findById(42L)).thenReturn(Optional.of(new ProcessInstanceEntity().setId(42L).setProcessId(7)));
+        var rows = mock(ProcessInstanceAttachmentRepository.class);
+        when(rows.save(any())).thenAnswer(call -> {
+            if (situation.equals("moved after the upload")) provider.set(provider(2L));
+            throw new IllegalStateException("The attachment cannot be saved");
+        });
+        afterUpload = size -> {
+            switch (situation) {
+                case "moved during the upload" -> provider.set(provider(2L));
+                case "deleted during the upload" -> provider.set(null);
+                case "given up" -> {
+                    provider.set(provider(2L));
+                    assertThrows(InterruptedException.class, () -> new CountDownLatch(1).await());
+                    throw new IllegalStateException("interrupted");
+                }
+                default -> {}
+            }
+        };
+        if (situation.equals("given up")) ReflectionTestUtils.setField(service, "storeLimit", Duration.ofMillis(300));
+        var attachments = new ProcessInstanceAttachmentService(rows, service, configuration, instances, null, null, null, DataSize.ofMegabytes(1));
+        var attachment = ProcessInstanceAttachmentEntity.of("Bescheid.pdf", 1, 42L, null, new byte[4]);
+
+        assertThrows(Exception.class, () -> attachments.create(attachment));
+
+        // The provider names the path only with its answer.
+        var path = situation.equals("given up") ? "/proc-7/42/attachments/" + attachment.getKey() + ".pdf" : "/report.pdf";
+        verify(definition).deleteDocument("version 1", path);
+        verify(definition, times(1)).deleteDocument(any(), anyString());
+        // The index describes the new place if there is one, and its synchronization marks the file as missing.
+        assertEquals(situation.equals("moved after the upload"), indexItems.findAll().stream().anyMatch(item -> !item.getDirectory()));
+    }
+
+    /** The timeout of the HTTP client ends with the start of the answer, so the rest of it could be waited for forever. */
+    @Test
+    void readingTheCurrentStateOfAFileSharesTheLimitOfItsUpload() throws Exception {
+        var reads = new AtomicInteger();
+        var disconnected = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            var path = exchange.getRequestURI().getPath();
+            var answer = webDavAnswer(path);
+            if (path.equals("/report.pdf") && exchange.getRequestMethod().equals("PROPFIND") && reads.incrementAndGet() == 2) {
+                exchange.sendResponseHeaders(207, 0);
+                try {
+                    while (true) {
+                        exchange.getResponseBody().write(' ');
+                        exchange.getResponseBody().flush();
+                        Thread.sleep(50);
+                    }
+                } catch (IOException | InterruptedException exception) {
+                    disconnected.countDown();
+                    return;
+                }
+            }
+            exchange.sendResponseHeaders(exchange.getRequestMethod().equals("PUT") ? 201 : 207, answer.length);
+            exchange.getResponseBody().write(answer);
+            exchange.close();
+        });
+        server.start();
+        useWebDav(server);
+        afterUpload = size -> provider.set(provider(2L));
+        ReflectionTestUtils.setField(service, "storeLimit", Duration.ofSeconds(2));
+
+        try {
+            var failure = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(StorageService.StoringAbortedException.class, this::store));
+
+            assertEquals("Das Speichern der Datei „/report.pdf“ wurde nach 0 Minuten abgebrochen.", failure.getTitle());
+            assertTrue(disconnected.await(5, TimeUnit.SECONDS));
+        } finally {
+            server.stop(0);
+        }
+        assertEquals(Map.of("index", 0L, "assets", 0L), storedRows());
+    }
+
     private static StorageProviderEntity provider(Long lockVersion) {
         return new StorageProviderEntity()
                 .setId(1)
@@ -401,15 +501,36 @@ class StorageServiceTransactionTest {
             var path = exchange.getRequestURI().getPath();
             received.add(exchange.getRequestMethod() + " " + path);
             exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
-            var answer = """
-                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop>%s</d:prop></d:propstat></d:response></d:multistatus>
-                    """.formatted(path, path.endsWith("/") ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:getcontentlength>4</d:getcontentlength>")
-                    .getBytes(StandardCharsets.UTF_8);
+            var answer = webDavAnswer(path);
             exchange.sendResponseHeaders(exchange.getRequestMethod().equals("PUT") ? 201 : 207, answer.length);
             exchange.getResponseBody().write(answer);
             exchange.close();
         });
         server.start();
+        useWebDav(server);
+
+        try (var ignored = ExternalRequestGuard.startWith(request -> {
+            request.run();
+            return true;
+        })) {
+            store();
+        } finally {
+            server.stop(0);
+        }
+
+        assertEquals(List.of("PROPFIND /", "PUT /report.pdf", "PROPFIND /report.pdf"), received);
+        assertEquals(Map.of("index", 1L, "assets", 1L), storedRows());
+    }
+
+    private static byte[] webDavAnswer(String path) {
+        return """
+                <d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop>%s</d:prop></d:propstat></d:response></d:multistatus>
+                """.formatted(path, path.endsWith("/") ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:getcontentlength>4</d:getcontentlength>")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Lets the provider store and read its files on a WebDAV server. */
+    private void useWebDav(HttpServer server) throws Exception {
         var secret = new SecretEntity();
         var secrets = mock(SecretService.class);
         when(secrets.retrieve(any(UUID.class))).thenReturn(Optional.of(secret));
@@ -423,20 +544,12 @@ class StorageServiceTransactionTest {
         config.basePath = "/";
         config.username = "user";
         config.passwordSecret = UUID.randomUUID().toString();
-        doAnswer(call -> webDav.storeDocument(config, call.getArgument(1), call.getArgument(2), call.getArgument(3)))
-                .when(definition).storeDocument(any(), any(), any(), any());
-
-        try (var ignored = ExternalRequestGuard.startWith(request -> {
-            request.run();
-            return true;
-        })) {
-            store();
-        } finally {
-            server.stop(0);
-        }
-
-        assertEquals(List.of("PROPFIND /", "PUT /report.pdf", "PROPFIND /report.pdf"), received);
-        assertEquals(Map.of("index", 1L, "assets", 1L), storedRows());
+        doAnswer(call -> {
+            var document = webDav.storeDocument(config, call.getArgument(1), call.getArgument(2), call.getArgument(3));
+            afterUpload.accept(document.getSizeInBytes());
+            return document;
+        }).when(definition).storeDocument(any(), any(), any(), any());
+        doAnswer(call -> webDav.retrieveDocument(config, call.getArgument(1))).when(definition).retrieveDocument(any(), anyString());
     }
 
     private void record(String request) {

@@ -15,6 +15,7 @@ import de.aivot.prosuna.backend.storage.models.StorageDocument;
 import de.aivot.prosuna.backend.storage.models.StorageFolder;
 import de.aivot.prosuna.backend.storage.models.StorageItemMetadata;
 import de.aivot.prosuna.backend.storage.models.StorageProviderDefinition;
+import de.aivot.prosuna.backend.storage.models.StoredFile;
 import de.aivot.prosuna.backend.storage.repositories.StorageIndexItemRepository;
 import de.aivot.prosuna.backend.storage.repositories.StorageProviderRepository;
 import de.aivot.prosuna.backend.storage.utils.StoragePathUtils;
@@ -59,6 +60,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 @Service
 public class StorageService {
@@ -168,7 +170,7 @@ public class StorageService {
                     );
         }
 
-        var createdFolder = storeWithin("Das Anlegen des Ordners %s".formatted(StringUtils.quote(normalizedPath)), () -> {
+        var createdFolder = storeWithin(new Deadline(storeLimit), "Das Anlegen des Ordners %s".formatted(StringUtils.quote(normalizedPath)), () -> {
             try {
                 return definition.createFolder(config, normalizedPath);
             } catch (StorageException e) {
@@ -470,7 +472,7 @@ public class StorageService {
         try (Closeable ignored = () -> {
             if (opened.get() != null) opened.get().close();
         }) {
-            return runWithin(readLimit, "Das Lesen der Datei", () -> {
+            return runWithin(new Deadline(readLimit), "Das Lesen der Datei", () -> {
                 if (opened.get() == null) opened.set(getDocumentContent(providerId, path));
                 try (var content = opened.get()) {
                     return content.readNBytes(maxBytes);
@@ -485,15 +487,15 @@ public class StorageService {
      *
      * @throws IOException if the call fails with it, if the limit has expired or if this thread was interrupted
      */
-    private static <T> T runWithin(@Nonnull Duration limit,
+    private static <T> T runWithin(@Nonnull Deadline deadline,
                                    @Nonnull String action,
                                    @Nonnull ExternalRequestGuard.Request<T, ?> call) throws ResponseException, IOException {
-        var task = ExternalRequestGuard.task(call, limit);
+        var task = ExternalRequestGuard.task(call, deadline.remaining());
         Thread.ofVirtual().name("storage-call").start(task);
         try {
             return task.get();
         } catch (CancellationException exception) {
-            throw new IOException("%s wurde nach %d Minuten abgebrochen.".formatted(action, limit.toMinutes()), exception);
+            throw new IOException("%s wurde nach %d Minuten abgebrochen.".formatted(action, deadline.limit().toMinutes()), exception);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IOException(action + " wurde unterbrochen.", exception);
@@ -510,20 +512,33 @@ public class StorageService {
     }
 
     /**
-     * Runs a request that stores something within {@link #storeLimit}. Within a transaction, only the limits of the
-     * provider's own client apply: the request needs this thread, because another one would need a second connection to
-     * load the password.
+     * Runs a request that stores something, or reads what was stored, until the deadline. Within a transaction, only the
+     * limits of the provider's own client apply: the request needs this thread, because another one would need a second
+     * connection to load the password.
      */
-    private <T> T storeWithin(@Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
+    private <T> T storeWithin(@Nonnull Deadline deadline, @Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
         if (TransactionSynchronizationManager.isActualTransactionActive()) return request.send();
-        return storeOnOwnThread(action, request);
+        return storeOnOwnThread(deadline, action, request);
     }
 
-    private <T> T storeOnOwnThread(@Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
+    private <T> T storeOnOwnThread(@Nonnull Deadline deadline, @Nonnull String action, @Nonnull ExternalRequestGuard.Request<T, ResponseException> request) throws ResponseException {
         try {
-            return runWithin(storeLimit, action, request);
+            return runWithin(deadline, action, request);
         } catch (IOException exception) {
             throw new StoringAbortedException(exception);
+        }
+    }
+
+    /** The end of a limit that all requests of one action share. */
+    private record Deadline(@Nonnull Duration limit, long endsAt) {
+        private Deadline(@Nonnull Duration limit) {
+            this(limit, System.nanoTime() + limit.toNanos());
+        }
+
+        /** Negative after the end, which cancels a request at once. */
+        @Nonnull
+        private Duration remaining() {
+            return Duration.ofNanos(endsAt - System.nanoTime());
         }
     }
 
@@ -564,7 +579,7 @@ public class StorageService {
                                          @Nonnull InputStream content,
                                          @Nonnull StorageItemMetadata metadata) throws ResponseException {
         var normalizedPath = normalizeInputDocumentPath(path);
-        return storeDocument(retrieveProvider(providerId), normalizedPath, content, metadata);
+        return storeDocument(retrieveProvider(providerId), normalizedPath, content, metadata, ignored -> {});
     }
 
     /**
@@ -578,13 +593,14 @@ public class StorageService {
                                          @Nonnull InputStream content,
                                          @Nonnull StorageItemMetadata metadata) throws ResponseException {
         var normalizedPath = normalizeInputDocumentPath(path);
-        return storeDocument(retrieveUnchangedProvider(providerId, expectedLockVersion), normalizedPath, content, metadata);
+        return storeDocument(retrieveUnchangedProvider(providerId, expectedLockVersion), normalizedPath, content, metadata, ignored -> {});
     }
 
     private <T> StorageDocument storeDocument(@Nonnull StorageProviderEntity provider,
                                               @Nonnull String normalizedPath,
                                               @Nonnull InputStream content,
-                                              @Nonnull StorageItemMetadata metadata) throws ResponseException {
+                                              @Nonnull StorageItemMetadata metadata,
+                                              @Nonnull Consumer<StoredFile> onStoring) throws ResponseException {
         StorageProviderDefinition<T> definition = retrieveDefinition(provider);
         var config = createConfig(provider, definition);
 
@@ -629,12 +645,14 @@ public class StorageService {
             return null;
         };
         var insideTransaction = TransactionSynchronizationManager.isActualTransactionActive();
+        var deadline = new Deadline(storeLimit);
         // The scan needs no database, so its limit also applies within a transaction.
-        if (insideTransaction) storeOnOwnThread(action, scan);
+        if (insideTransaction) storeOnOwnThread(deadline, action, scan);
 
         // Store the document in the storage provider.
+        onStoring.accept(new StoredFile(provider, targetPath));
         var indexedBefore = new AtomicReference<Instant>();
-        var createdDocument = storeWithin(action, () -> {
+        var createdDocument = storeWithin(deadline, action, () -> {
             if (!insideTransaction) scan.send();
             indexedBefore.set(findIndexedAt(provider, targetPath));
             try {
@@ -651,7 +669,9 @@ public class StorageService {
         var createdDocumentFilteredMetadata = filterMetadataByRegisteredAttributes(provider, createdDocument.getMetadata());
         createdDocument.setMetadata(createdDocumentFilteredMetadata);
 
-        indexStoredDocument(provider, createdDocument, targetPath, indexedBefore.get());
+        var createdPath = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
+        onStoring.accept(new StoredFile(provider, createdPath));
+        indexStoredDocument(provider, createdDocument, createdPath, targetPath, indexedBefore.get(), deadline, action);
 
         return createdDocument;
     }
@@ -664,9 +684,11 @@ public class StorageService {
      */
     private void indexStoredDocument(@Nonnull StorageProviderEntity provider,
                                      @Nonnull StorageDocument createdDocument,
+                                     @Nonnull String path,
                                      @Nonnull String expectedPath,
-                                     @Nullable Instant indexedBefore) throws ResponseException {
-        var path = normalizeInputDocumentPath(createdDocument.getPathFromRoot());
+                                     @Nullable Instant indexedBefore,
+                                     @Nonnull Deadline deadline,
+                                     @Nonnull String action) throws ResponseException {
         // Without the entry of the actual path, it is unknown whether another upload has changed it.
         var indexed = path.equals(expectedPath) && indexDocumentIfUnchanged(provider, createdDocument, path, indexedBefore);
         var current = provider;
@@ -678,23 +700,25 @@ public class StorageService {
                 );
             }
             current = retrieveProvider(provider.getId());
-            indexed = indexCurrentDocument(current, path);
+            indexed = indexCurrentDocument(current, path, deadline, action);
         }
         // The caller would refer to a file that lies at the previous place.
         if (isPlaceChanged(provider, current)) throw new StorageProviderChangedException(provider);
     }
 
     /** Makes the index entry describe what the provider holds now. Returns false if it was changed meanwhile. */
-    private <T> boolean indexCurrentDocument(@Nonnull StorageProviderEntity provider, @Nonnull String path) throws ResponseException {
+    private <T> boolean indexCurrentDocument(@Nonnull StorageProviderEntity provider, @Nonnull String path,
+                                             @Nonnull Deadline deadline, @Nonnull String action) throws ResponseException {
         StorageProviderDefinition<T> definition = retrieveDefinition(provider);
         var config = createConfig(provider, definition);
         var indexedAt = findIndexedAt(provider, path);
-        Optional<StorageDocument> storedDocument;
-        try {
-            storedDocument = ExternalRequestGuard.followUp(() -> definition.retrieveDocument(config, path));
-        } catch (StorageException e) {
-            throw wrapStorageException(e);
-        }
+        Optional<StorageDocument> storedDocument = ExternalRequestGuard.followUp(() -> storeWithin(deadline, action, () -> {
+            try {
+                return definition.retrieveDocument(config, path);
+            } catch (StorageException e) {
+                throw wrapStorageException(e);
+            }
+        }));
         if (storedDocument.isEmpty()) {
             // The file was deleted meanwhile, or it lies at the previous place of the provider.
             return indexedAt == null || writeIndex(provider,
@@ -764,6 +788,20 @@ public class StorageService {
                                          @Nonnull byte[] content,
                                          @Nonnull StorageItemMetadata metadata) throws ResponseException {
         return storeDocument(providerId, path, new ByteArrayInputStream(content), metadata);
+    }
+
+    /**
+     * Stores a file like {@link #storeDocument(Integer, String, InputStream, StorageItemMetadata)} and tells the caller its
+     * place before the upload, and again if the provider has named the actual path. Storing can also fail after the
+     * provider has received the file. The caller can then delete it with {@link #deleteDocument(StoredFile)}.
+     */
+    public StorageDocument storeDocument(@Nonnull Integer providerId,
+                                         @Nonnull String path,
+                                         @Nonnull byte[] content,
+                                         @Nonnull StorageItemMetadata metadata,
+                                         @Nonnull Consumer<StoredFile> onStoring) throws ResponseException {
+        var normalizedPath = normalizeInputDocumentPath(path);
+        return storeDocument(retrieveProvider(providerId), normalizedPath, new ByteArrayInputStream(content), metadata, onStoring);
     }
 
     @Nonnull
@@ -911,6 +949,28 @@ public class StorageService {
                         provider.getId(),
                         normalizedPath
                 ));
+    }
+
+    /**
+     * Deletes a file at the place that has received it, also if the provider was changed or deleted since. If the provider
+     * points to another place by now, the index describes that place, and its synchronization corrects the entry.
+     */
+    public void deleteDocument(@Nonnull StoredFile file) throws ResponseException {
+        deleteAtPlace(file.provider(), file.pathFromRoot());
+
+        var current = storageProviderRepository.findById(file.provider().getId()).orElse(null);
+        if (current != null && !isPlaceChanged(file.provider(), current)) {
+            storageIndexItemRepository.deleteById(StorageIndexItemEntityId.of(current.getId(), file.pathFromRoot()));
+        }
+    }
+
+    private <T> void deleteAtPlace(@Nonnull StorageProviderEntity provider, @Nonnull String path) throws ResponseException {
+        StorageProviderDefinition<T> definition = retrieveDefinition(provider);
+        try {
+            definition.deleteDocument(createConfig(provider, definition), path);
+        } catch (StorageException e) {
+            throw wrapStorageException(e);
+        }
     }
 
     private void upsertDocumentIndexItem(@Nonnull StorageProviderEntity provider,

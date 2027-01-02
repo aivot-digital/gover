@@ -44,6 +44,7 @@ function renderPage({strict = false}: {strict?: boolean} = {}) {
     const controlRef = createRef<GenericDetailsPageControlRef<Events>>();
     const fetchData = vi.fn<PageProps['fetchData']>().mockImplementation(async (_, id) => ({id, name: 'Initial'}));
     const fetchDetail = vi.fn().mockResolvedValue('Initial detail');
+    const onItemChange = vi.fn();
     const onRefresh = vi.fn();
     const onChanged = vi.fn();
     const onOtherChanged = vi.fn();
@@ -92,6 +93,7 @@ function renderPage({strict = false}: {strict?: boolean} = {}) {
             initializeItem={() => ({id: '', name: ''})}
             fetchData={fetchData}
             fetchAdditionalData={{detail: fetchDetail}}
+            onItemChange={onItemChange}
             getTabTitle={item => item.name}
             tabs={[{path: '/details/:id', label: 'Details'}]}
         />,
@@ -104,7 +106,7 @@ function renderPage({strict = false}: {strict?: boolean} = {}) {
     const tree = <RouterProvider router={router} />;
     const rendered = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
     return {
-        ...rendered, router, controlRef, fetchData, fetchDetail, onRefresh,
+        ...rendered, router, controlRef, fetchData, fetchDetail, onItemChange, onRefresh,
         onChanged, onOtherChanged, onMount, onUnmount, onRender,
     };
 }
@@ -310,6 +312,7 @@ describe('Generic details page events', () => {
         expect(screen.queryByLabelText('Draft')).not.toBeInTheDocument();
         if (status === 404) {
             expect(screen.getByText('Der Eintrag wurde nicht gefunden')).toBeInTheDocument();
+            expect(page.onItemChange).toHaveBeenLastCalledWith(null);
         } else {
             expect(screen.getByRole('alert')).toHaveTextContent(`Failure ${status}`);
         }
