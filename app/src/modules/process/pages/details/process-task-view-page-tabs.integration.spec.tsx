@@ -23,7 +23,6 @@ vi.mock('../../../staff-events/hooks/use-staff-event', () => ({
 vi.mock('../../../../components/page-wrapper/page-wrapper', () => ({
     PageWrapper: ({children}: PropsWithChildren) => children,
 }));
-vi.mock('../../../../components/generic-page-header/generic-page-header', () => ({GenericPageHeader: () => null}));
 vi.mock('../../../search/hooks/use-record-recent-search-item', () => ({useRecordRecentSearchItem: () => {}}));
 vi.mock('../../../../hooks/use-api', () => {
     const api = {};
@@ -124,6 +123,41 @@ describe('Task edit tab availability', () => {
         await act(async () => staff.recheck.onRecheck());
         expect(getDetails).toHaveBeenCalledTimes(3);
         expect(staff.recheck.enabled).toBe(false);
+    });
+
+    it('stops rechecking and shows no outdated status once the task no longer exists', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {details, getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+        getDetails.mockRejectedValueOnce({status: 404, message: 'Missing', displayableToUser: false});
+
+        await act(async () => staff.recheck.onRecheck());
+
+        expect(screen.getByRole('heading', {name: 'Aufgabe nicht gefunden'})).toBeInTheDocument();
+        expect(screen.queryByText('Wird ausgeführt')).not.toBeInTheDocument();
+        expect(staff.recheck.enabled).toBe(false);
+
+        getDetails.mockResolvedValue(details);
+        await act(async () => staff.refresh());
+        expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+        expect(staff.recheck.enabled).toBe(true);
+    });
+
+    it('keeps the task and rechecks it after a temporary failure', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const {getDetails} = await renderPage(ProcessTaskStatus.Executing);
+        getDetails.mockRejectedValue({status: 503, message: 'Unavailable', displayableToUser: false});
+        vi.useFakeTimers();
+        try {
+            await act(async () => staff.recheck.onRecheck());
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(getDetails).toHaveBeenCalledTimes(5);
+            expect(screen.getByRole('alert')).toHaveTextContent('Aktualisierung fehlgeschlagen');
+            expect(screen.getByText('Wird ausgeführt')).toBeInTheDocument();
+            expect(staff.recheck.enabled).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('honors denied access even if the parallel permission request failed first', async () => {

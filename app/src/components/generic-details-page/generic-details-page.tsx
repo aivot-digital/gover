@@ -246,11 +246,9 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
     useEffect(() => {
         const currentProps = propsRef.current;
 
-        if (id == null) {
+        const clearItem = () => {
             setItem(undefined);
             setAdditionalData(undefined);
-            setNotFound(false);
-            setLoadError(undefined);
             if (currentProps.itemRef != null) {
                 currentProps.itemRef.current = null;
             }
@@ -263,6 +261,12 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
             if (currentProps.onAdditionalDataChange != null) {
                 currentProps.onAdditionalDataChange(null);
             }
+        };
+
+        if (id == null) {
+            clearItem();
+            setNotFound(false);
+            setLoadError(undefined);
             return;
         }
 
@@ -319,6 +323,8 @@ export function GenericDetailsPage<ItemType, ID, AdditionalData, Events extends 
                 scope.loaded = false;
                 setBackgroundRefreshFailed(false);
                 if (isApiError(error) && error.status === 404) {
+                    // The header and the page around it must not go on with the last state of an item that is gone.
+                    clearItem();
                     setNotFound(true);
                     setLoadError(undefined);
                     return;
